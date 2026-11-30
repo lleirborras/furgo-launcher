@@ -1,4 +1,4 @@
-# Replace @lleirborras with the repository owner handle (scripts/gh-bootstrap.sh does this).
+# Owner handle was set by scripts/gh-bootstrap.sh.
 # Changes to the machinery that runs the agents need a human.
 /.github/            @lleirborras
 /docs/workflow/      @lleirborras
