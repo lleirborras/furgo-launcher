@@ -214,7 +214,7 @@ Where tests run:
 | Screens | JVM screenshot tests after ADR-0002 and the screenshot ADR | after those ADRs |
 | Budgets, keys, sleep, OBD with a real adapter | reference units, recorded by tester or owner | never |
 
-The lowest emulator profile is at minSdk (proposed API 26, HD-02) and runs locally; CI stays on API 29 (`docs/workflow/ci-cd.md`).
+The lowest emulator profile is at minSdk (API 26, ADR-0003 accepted) and runs locally; CI stays on API 29 (`docs/workflow/ci-cd.md`).
 
 ## 15. Architect parameters requested by the specs
 

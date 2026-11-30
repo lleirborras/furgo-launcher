@@ -10,7 +10,7 @@ The owner answered HD-01 to HD-14 and HD-16. Items marked "recommendation" mean 
 |---|---|
 | HD-01 applicationId | `com.furgo.launcher`; OBD provider `com.furgo.launcher.obd`. Proposed by the orchestrator; confirmed by the owner 2026-11-30. Follows the owner's `com.furgo.nostartstop` convention. |
 | HD-02 minSdk | API 26 |
-| HD-03 stack ADRs | Recommendation: accept ADR-0003, 0012, 0016 before night one; accept 0011 and 0005 for the state and signal issues. Acceptance still has to be written into each ADR (backlog T-002, T-012, T-117). |
+| HD-03 stack ADRs | ADR-0003, 0012 and 0016 accepted 2026-11-30 (backlog T-002). Owner also confirmed targetSdk 35 and compileSdk 36. ADR-0011 and 0005 are still proposed (backlog T-012, T-117). |
 | HD-04 visibility | Public. Licence file must exist before the first push (HD-08). |
 | HD-05 spend | Chosen by the orchestrator: $60 total per night, $6 per builder run, $2 per reviewer run, `--max-prs 25` on night one. Not enforceable until `smoke.sh` confirms the cost field. |
 | HD-06 reviewer identity | Recommendation: one identity with the verdict gate; GitHub App before wider use. |
