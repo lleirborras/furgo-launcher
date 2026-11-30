@@ -125,10 +125,13 @@ test('mergePr squashes and deletes the branch, and skips an already merged PR', 
     state = 'MERGED';
     return ok();
   });
-  assert.equal((await gh.mergePr(4)).already, false);
+  const sha = 'a'.repeat(40);
+  assert.equal((await gh.mergePr(4, sha)).already, false);
   const merge = calls.find((c) => c.args[1] === 'merge').args;
   assert.ok(merge.includes('--squash') && merge.includes('--delete-branch'));
-  assert.equal((await gh.mergePr(4)).already, true);
+  assert.equal(merge[merge.indexOf('--match-head-commit') + 1], sha);
+  assert.equal((await gh.mergePr(4, sha)).already, true);
+  await assert.rejects(gh.mergePr(4), /head sha/);
 });
 
 test('checks parses JSON even when gh exits non-zero', async () => {

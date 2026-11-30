@@ -144,3 +144,72 @@ test('createWorktree reuses an existing local branch', async () => {
   assert.equal(wt.branch, 'agent/issue-8-clash');
   assert.equal(fs.existsSync(wt.dir), true);
 });
+
+const newWt = (n, slug) => git.createWorktree({ repoDir: repo, wtRoot, issueNumber: n, slug, baseRef: 'origin/main' });
+
+test('diffStat counts symlinks', async () => {
+  const wt = await newWt(30, 'sym');
+  fs.symlinkSync('/etc/passwd', path.join(wt.dir, 'link'));
+  await git.commitAll(wt.dir, 'symlink');
+  const st = await git.diffStat(wt.dir, 'origin/main');
+  assert.equal(st.symlinks, 1);
+  assert.equal(st.gitlinks, 0);
+});
+
+test('a branch-supplied .gitattributes cannot hide a binary file', async () => {
+  const wt = await newWt(31, 'attrs');
+  fs.writeFileSync(path.join(wt.dir, '.gitattributes'), '* diff\n');
+  fs.writeFileSync(path.join(wt.dir, 'x.bin'), Buffer.from([0, 1, 2, 0, 255, 0, 7]));
+  await git.commitAll(wt.dir, 'attrs and binary');
+  const st = await git.diffStat(wt.dir, 'origin/main');
+  assert.equal(st.binary, 1, 'x.bin must still be seen as binary');
+});
+
+test('diffStat parses a path with a newline and counts it once', async () => {
+  const wt = await newWt(32, 'nl');
+  fs.writeFileSync(path.join(wt.dir, 'a\nb.txt'), 'x\ny\n');
+  await git.commitAll(wt.dir, 'newline path');
+  const st = await git.diffStat(wt.dir, 'origin/main');
+  assert.equal(st.files, 1);
+  assert.equal(st.lines, 2);
+  assert.deepEqual(await git.diffFiles(wt.dir, 'origin/main'), ['a\nb.txt']);
+});
+
+test('diffStat fails closed on an unparseable numstat record', async () => {
+  const bad = createGit({ exec: async (cmd, args, o) => (args.includes('--numstat') ? { code: 0, stdout: 'x\ty\tf\0', stderr: '' } : defaultExec(cmd, args, o)) });
+  const wt = await newWt(33, 'bad');
+  fs.writeFileSync(path.join(wt.dir, 'f.txt'), 'x\n');
+  await git.commitAll(wt.dir, 'f');
+  await assert.rejects(bad.diffStat(wt.dir, 'origin/main'), GitError);
+});
+
+test('guards read an explicit sha, not HEAD, and push publishes exactly that sha', async () => {
+  const wt = await newWt(34, 'sha');
+  fs.writeFileSync(path.join(wt.dir, 'one.txt'), 'one\n');
+  await git.commitAll(wt.dir, 'one');
+  const guarded = await git.headSha(wt.dir);
+  const idGuarded = await git.patchId(wt.dir, 'origin/main');
+  fs.writeFileSync(path.join(wt.dir, 'two.txt'), 'two\n');
+  await git.commitAll(wt.dir, 'two');
+  assert.deepEqual(await git.diffFiles(wt.dir, 'origin/main', guarded), ['one.txt']);
+  assert.equal((await git.diffStat(wt.dir, 'origin/main', guarded)).files, 1);
+  assert.doesNotMatch(await git.diff(wt.dir, 'origin/main', guarded), /two/);
+  assert.equal(await git.patchId(wt.dir, 'origin/main', guarded), idGuarded);
+  assert.equal(await git.symbolicRef(wt.dir), 'refs/heads/agent/issue-34-sha');
+  assert.equal(await git.revParse(wt.dir, 'refs/heads/agent/issue-34-sha'), await git.headSha(wt.dir));
+  await git.push({ dir: wt.dir, branch: 'agent/issue-34-sha', sha: guarded });
+  assert.equal(sh(origin, 'rev-parse', 'refs/heads/agent/issue-34-sha').trim(), guarded);
+  await assert.rejects(git.push({ dir: wt.dir, branch: 'agent/issue-34-sha', sha: 'HEAD' }), GitError);
+});
+
+test('patchId equals the pr-gate.yml computation for ordinary diffs', async () => {
+  const wt = await newWt(35, 'pid');
+  fs.writeFileSync(path.join(wt.dir, 'a.txt'), 'one\nchanged\n');
+  fs.mkdirSync(path.join(wt.dir, 'd'));
+  fs.writeFileSync(path.join(wt.dir, 'd', 'n.kt'), 'val a = 1\n');
+  await git.commitAll(wt.dir, 'edit and add');
+  const base = sh(wt.dir, 'merge-base', 'HEAD', 'origin/main').trim();
+  const gate = execFileSync('sh', ['-c', `git diff ${base} HEAD | git patch-id --stable | cut -d' ' -f1`], { cwd: wt.dir, encoding: 'utf8' }).trim();
+  assert.match(gate, /^[0-9a-f]{40}$/);
+  assert.equal(await git.patchId(wt.dir, 'origin/main'), gate);
+});

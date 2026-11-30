@@ -262,29 +262,31 @@ export async function main(argv, deps = {}) {
     lane.dir = wt.dir;
   }
 
-  async function currentPatchId(lane) {
-    if (lane.dir && fs.existsSync(lane.dir)) return git.patchId(lane.dir, BASE_REF);
+  async function currentPatchId(lane, prHeadSha) {
+    const local = lane.dir && fs.existsSync(lane.dir);
+    if (local && (prHeadSha === undefined || (await git.headSha(lane.dir)) === prHeadSha)) return git.patchId(lane.dir, BASE_REF);
     return git.patchIdFromDiff(repoDir, await gh.getPrDiff(lane.pr));
   }
 
   async function verifyAndGuard(lane, builderResult, vars) {
     // Guard first, so the driver itself never runs verify commands for a rejected diff. The builder session
     // can still run ./gradlew in the worktree before this point; that needs a sandbox (see INDEX Concerns).
+    const guardedSha = await git.headSha(lane.dir);
     if (!(await git.isClean(lane.dir))) throw new NeedsHuman('builder left uncommitted changes');
-    const stat = await git.diffStat(lane.dir, BASE_REF);
+    const stat = await git.diffStat(lane.dir, BASE_REF, guardedSha);
     if (stat.gitlinks > 0) throw new NeedsHuman('diff contains a gitlink (submodule); it needs a human');
+    if (stat.symlinks > 0) throw new NeedsHuman('diff contains a symlink; it needs a human');
     if (stat.binary > 0) throw new NeedsHuman(`diff contains ${stat.binary} binary file(s); binary changes need a human`);
     if (stat.lines > MAX_DIFF_LINES || stat.bytes > MAX_DIFF_BYTES || stat.files > MAX_DIFF_FILES) {
       throw new NeedsHuman(`diff too large to guard: ${stat.lines} changed lines, ${stat.bytes} bytes, ${stat.files} files`);
     }
-    const files = await git.diffFiles(lane.dir, BASE_REF);
-    const diffText = await git.diff(lane.dir, BASE_REF);
+    const files = await git.diffFiles(lane.dir, BASE_REF, guardedSha);
+    const diffText = await git.diff(lane.dir, BASE_REF, guardedSha);
     if (files.length === 0) throw new NeedsHuman('builder produced no diff');
     const { violations } = checkDiff({ files, diffText, meta: lane.issue.meta, acceptedAdrIds: vars.acceptedAdrIds });
     if (violations.length) {
       throw new NeedsHuman(`guardrail violation: ${violations.map((v) => `${v.rule} (${v.detail})`).join('; ')}`);
     }
-    const guardedSha = await git.headSha(lane.dir);
     const tails = [];
     for (const cmd of lane.issue.meta.verify) {
       const r = await exec('bash', ['-lc', cmd], { cwd: lane.dir, timeoutMs: 30 * 60000 });
@@ -292,12 +294,14 @@ export async function main(argv, deps = {}) {
       tails.push({ cmd, exit: r.code, tail });
       if (r.code !== 0) throw new NeedsHuman(`verify failed after builder reported done: \`${cmd}\` exit ${r.code}\n${tail}`);
     }
-    // Verify runs builder-written code: anything it committed or left behind was never guarded.
-    if ((await git.headSha(lane.dir)) !== guardedSha || !(await git.isClean(lane.dir))) {
-      throw new NeedsHuman('worktree changed during verify (new commit or uncommitted files); it was not guarded');
-    }
+    // Verify runs builder-written code: anything it committed, moved or left behind was never guarded.
+    const changed = (why) => new NeedsHuman(`worktree changed during verify (${why}); it was not guarded`);
+    if ((await git.headSha(lane.dir)) !== guardedSha) throw changed('new commit');
+    if ((await git.symbolicRef(lane.dir).catch(() => null)) !== `refs/heads/${lane.branch}`) throw changed('HEAD left the branch');
+    if ((await git.revParse(lane.dir, `refs/heads/${lane.branch}`)) !== guardedSha) throw changed('branch ref moved');
+    if (!(await git.isClean(lane.dir))) throw changed('uncommitted files');
     lane.verification = tails;
-    return builderResult;
+    return guardedSha;
   }
 
   function prBody(lane, result) {
@@ -343,8 +347,8 @@ export async function main(argv, deps = {}) {
     const vars = await issueVars(lane);
     const result = await agent(lane, 'builder', fillTemplate(templates.builder, vars), { cwd: lane.dir });
     if (result.status !== 'done') throw new NeedsHuman(`builder returned ${result.status}: ${result.reason ?? result.summary}`);
-    await verifyAndGuard(lane, result, vars);
-    await git.push({ dir: lane.dir, branch: lane.branch });
+    const guardedSha = await verifyAndGuard(lane, result, vars);
+    await git.push({ dir: lane.dir, branch: lane.branch, sha: guardedSha });
     const pr = await gh.createPr({ branch: lane.branch, title: lane.issue.title, body: prBody(lane, result) });
     lane.pr = pr.number;
     recordOutcome(state, { kind: 'pr_opened' });
@@ -441,10 +445,10 @@ export async function main(argv, deps = {}) {
     const before = lane.patchId;
     const result = await agent(lane, 'builder', fillTemplate(templates['builder-iteration'], vars), { cwd: lane.dir });
     if (result.status !== 'done') throw new NeedsHuman(`builder iteration returned ${result.status}: ${result.reason ?? result.summary}`);
-    await verifyAndGuard(lane, result, vars);
-    const after = await git.patchId(lane.dir, BASE_REF);
+    const guardedSha = await verifyAndGuard(lane, result, vars);
+    const after = await git.patchId(lane.dir, BASE_REF, guardedSha);
     if (after === before) throw new NeedsHuman('feedback iteration changed nothing');
-    await git.push({ dir: lane.dir, branch: lane.branch });
+    await git.push({ dir: lane.dir, branch: lane.branch, sha: guardedSha });
     lane.patchId = after;
     lane.feedback = null;
     lane.ciRerun = false;
@@ -483,10 +487,11 @@ export async function main(argv, deps = {}) {
   }
 
   async function stepMerge(lane) {
-    const patchId = await currentPatchId(lane);
+    const pr = await gh.getPullRequest(lane.pr);
+    if (!pr.headRefOid) throw new NeedsHuman('cannot merge: the PR head sha is unknown');
+    const patchId = await currentPatchId(lane, pr.headRefOid);
     const gate = evaluateGate({ comments: await gh.listComments(lane.pr), botLogin, patchId });
     if (gate.state !== 'success') { lane.phase = 'review'; return; }
-    const pr = await gh.getPullRequest(lane.pr);
     if (pr.mergeStateStatus === 'BEHIND') {
       try { await gh.updateBranch(lane.pr); } catch (e) { throw new NeedsHuman(`update-branch failed: ${e.message}`); }
       log(`#${lane.pr} updated from main`);
@@ -495,7 +500,7 @@ export async function main(argv, deps = {}) {
     }
     const checks = await gh.checks(lane.pr);
     if (!(checks.length && checks.every((c) => c.bucket === 'pass' || c.bucket === 'skipping'))) { lane.phase = 'ci'; return; }
-    await gh.mergePr(lane.pr);
+    await gh.mergePr(lane.pr, pr.headRefOid);
     for (let i = 0; i < 20; i++) {
       if ((await gh.getPullRequest(lane.pr)).state === 'MERGED') break;
       if (i === 19) throw new NeedsHuman('merge was not confirmed');
