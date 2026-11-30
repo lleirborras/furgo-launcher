@@ -81,7 +81,7 @@ T-057 also needs T-033, T-039 and T-041 from M1, which are overnight work and fi
 | T-001 | Bootstrap Android project and green CI | infra | M | low | false | T-002 |
 | T-002 | Accept ADR-0003 and ADR-0012: build baseline, modules and dependency policy (done 2026-11-30) | infra | S | med | false | |
 | T-003 | Fail the build on Android imports in core packages | infra | S | low | true | T-001, T-002 |
-| T-004 | Fail the build when the launcher declares the record-audio permission | system | S | low | true | T-001, T-002 |
+| T-004 | Fail the build when the launcher declares the record-audio permission | system | M | low | true | T-001, T-002 |
 | T-005 | Fail the build on Play services, analytics, advertising and crash-reporting artifacts | system | S | med | true | T-001, T-002 |
 | T-006 | Keep harness code out of release builds | infra | S | med | true | T-001, T-002 |
 | T-007 | Fail the build when the release APK exceeds the size budget | infra | S | low | true | T-001, T-002 |

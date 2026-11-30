@@ -144,3 +144,13 @@ test('unicode paths and content', () => {
   const f = 'app/src/main/java/x/home/Cuadrícula日本.kt'
   assert.deepEqual(checkDiff({ files: [f], diffText: diff(f, ['val s = "ñ ✓"']), meta, acceptedAdrIds: [] }), { violations: [] })
 })
+
+test('dependency: build-config files and wider configuration names', () => {
+  for (const f of ['gradle.properties', 'settings.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties', 'app/gradle/verification-metadata.xml']) {
+    assert.deepEqual(rules(check({ files: [f], acceptedAdrIds: ['ADR-0012'] })), ['dependency-change'], f)
+  }
+  for (const line of ['    runtimeOnly("x:y:1")', '    debugImplementation(libs.x)', '    classpath("x:y:1")', '    id("com.x.plugin")']) {
+    const r = check({ diffText: diff('app/build.gradle.kts', [line]), files: ['app/build.gradle.kts'] })
+    assert.deepEqual(rules(r).filter((x) => x === 'dependency-change'), ['dependency-change'], line)
+  }
+})

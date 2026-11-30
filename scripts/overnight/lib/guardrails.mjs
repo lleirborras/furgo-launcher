@@ -1,6 +1,7 @@
 // Choices where the spec is silent:
 // - acceptedAdrIds: ADR ids (e.g. 'ADR-0003') that the PR body references AND that are accepted;
-//   the caller filters. Any non-empty list clears the dependency rule.
+//   the caller filters. A non-empty list clears only the build.gradle* dependency-line rule;
+//   catalog, verification and build-config files always go to needs-human (ADR-0012).
 // - Actions follow implementation-workflow.md section 7: protected paths, dependencies and
 //   out-of-hint files -> needs-human; size, secrets and skip/TODO markers -> block.
 // - Size limits: S 300, M 800 changed lines (added + removed); any other size uses the M limit.
@@ -27,7 +28,9 @@ const MARKERS = [
   ['TODO:', /TODO:/],
 ]
 
-const DEP_LINE = /(?<![\w"'.])(?:implementation|api|ksp|kapt|testImplementation)(?:\s*\(|\s+["'\w])/
+const DEP_LINE = /(?<![\w"'.])(?:\w*[Ii]mplementation|\w*[Aa]pi|\w*Only|ksp|kapt|classpath|coreLibraryDesugaring|id)(?:\s*\(|\s+["'\w])/
+
+const DEP_CONFIG_FILE = /(^|\/)(libs\.versions\.toml|verification-metadata\.xml|gradle\.properties|settings\.gradle(\.kts)?)$|^gradle\/wrapper\//
 
 const basename = (p) => p.slice(p.lastIndexOf('/') + 1)
 const norm = (p) => p.replace(/^\.?\//, '')
@@ -107,7 +110,7 @@ export function checkDiff({ files, diffText, meta, acceptedAdrIds = [] }) {
   // ADR-0012: any catalog or verification-metadata change needs a human, whatever ADR the issue cites.
   for (const f of files) {
     const n = norm(f)
-    if (n === 'gradle/libs.versions.toml' || n === 'gradle/verification-metadata.xml') {
+    if (DEP_CONFIG_FILE.test(n)) {
       add('dependency-change', `${f} changed (ADR-0012: needs a human)`, 'needs-human')
     }
   }
