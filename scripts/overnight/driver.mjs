@@ -32,6 +32,10 @@ class AgentFailure extends Error {
 }
 class UsageError extends Error {}
 
+const MAX_DIFF_LINES = 20000;
+const MAX_DIFF_BYTES = 5 * 1024 * 1024;
+const MAX_DIFF_FILES = 1000;
+
 export function parseArgs(argv) {
   const o = { maxHours: 8, maxParallel: 3, maxPrs: 25, budgetUsd: 50, dryRun: false, once: false };
   const num = (flag, v) => {
@@ -264,15 +268,15 @@ export async function main(argv, deps = {}) {
   }
 
   async function verifyAndGuard(lane, builderResult, vars) {
-    const tails = [];
-    for (const cmd of lane.issue.meta.verify) {
-      const r = await exec('bash', ['-lc', cmd], { cwd: lane.dir, timeoutMs: 30 * 60000 });
-      const tail = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').slice(-15).join('\n');
-      tails.push({ cmd, exit: r.code, tail });
-      if (r.code !== 0) throw new NeedsHuman(`verify failed after builder reported done: \`${cmd}\` exit ${r.code}\n${tail}`);
-    }
-    lane.verification = tails;
+    // Guard first, so the driver itself never runs verify commands for a rejected diff. The builder session
+    // can still run ./gradlew in the worktree before this point; that needs a sandbox (see INDEX Concerns).
     if (!(await git.isClean(lane.dir))) throw new NeedsHuman('builder left uncommitted changes');
+    const stat = await git.diffStat(lane.dir, BASE_REF);
+    if (stat.gitlinks > 0) throw new NeedsHuman('diff contains a gitlink (submodule); it needs a human');
+    if (stat.binary > 0) throw new NeedsHuman(`diff contains ${stat.binary} binary file(s); binary changes need a human`);
+    if (stat.lines > MAX_DIFF_LINES || stat.bytes > MAX_DIFF_BYTES || stat.files > MAX_DIFF_FILES) {
+      throw new NeedsHuman(`diff too large to guard: ${stat.lines} changed lines, ${stat.bytes} bytes, ${stat.files} files`);
+    }
     const files = await git.diffFiles(lane.dir, BASE_REF);
     const diffText = await git.diff(lane.dir, BASE_REF);
     if (files.length === 0) throw new NeedsHuman('builder produced no diff');
@@ -280,6 +284,19 @@ export async function main(argv, deps = {}) {
     if (violations.length) {
       throw new NeedsHuman(`guardrail violation: ${violations.map((v) => `${v.rule} (${v.detail})`).join('; ')}`);
     }
+    const guardedSha = await git.headSha(lane.dir);
+    const tails = [];
+    for (const cmd of lane.issue.meta.verify) {
+      const r = await exec('bash', ['-lc', cmd], { cwd: lane.dir, timeoutMs: 30 * 60000 });
+      const tail = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').slice(-15).join('\n');
+      tails.push({ cmd, exit: r.code, tail });
+      if (r.code !== 0) throw new NeedsHuman(`verify failed after builder reported done: \`${cmd}\` exit ${r.code}\n${tail}`);
+    }
+    // Verify runs builder-written code: anything it committed or left behind was never guarded.
+    if ((await git.headSha(lane.dir)) !== guardedSha || !(await git.isClean(lane.dir))) {
+      throw new NeedsHuman('worktree changed during verify (new commit or uncommitted files); it was not guarded');
+    }
+    lane.verification = tails;
     return builderResult;
   }
 

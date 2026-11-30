@@ -1,6 +1,6 @@
 # [infra] Add the screenshot test rule for every head-unit profile in day and night themes
 
-Labels: type:chore, area:infra, size:M, risk:med, overnight
+Labels: type:chore, area:infra, size:M, risk:med, needs-human
 
 ```agent-meta
 id: T-058
@@ -10,7 +10,7 @@ depends_on: [T-009, T-056, T-057]
 area: infra
 size: M
 risk: med
-overnight: true
+overnight: false
 files_hint:
   - app/src/test/**/screenshot/**
   - gradle/libs.versions.toml
@@ -34,3 +34,5 @@ Home, drawer and settings goldens (T-253 and each screen issue). Size checks (T-
 
 ## Notes
 Library per the T-056 ADR; the dependency is on the ADR-0012 allow-list once T-056 closes. Split on 2026-11-30 (critique): JVM screenshot libraries render fonts differently per host OS, and a builder must not approve its own home goldens.
+
+Not overnight: it edits build or supply-chain files, which the driver always sends to a human (ADR-0012, fail closed). Relax once CI verifies dependencies.

@@ -57,13 +57,44 @@ export function createGit({ exec = defaultExec } = {}) {
 
     async diff(dir, baseRef) {
       const base = await mergeBase(dir, baseRef);
-      return (await git(dir, ['diff', base, 'HEAD'])).stdout;
+      return (await git(dir, ['diff', '--text', '--no-ext-diff', '--no-textconv', '--no-renames', base, 'HEAD'])).stdout;
+    },
+
+    // Cheap size check before the full diff is read into memory: changed lines, binary files, file count
+    // and the total size of the changed blobs (so one huge single-line file is caught as well).
+    async diffStat(dir, baseRef) {
+      const base = await mergeBase(dir, baseRef);
+      const out = (await git(dir, ['-c', 'core.quotePath=false', 'diff', '--numstat', '--no-ext-diff', '--no-textconv', '--no-renames', base, 'HEAD'])).stdout;
+      let lines = 0;
+      let binary = 0;
+      let files = 0;
+      for (const l of out.split('\n').filter(Boolean)) {
+        files++;
+        const [x, y] = l.split('\t');
+        if (x === '-' || y === '-') binary++;
+        else lines += Number(x) + Number(y);
+      }
+      const raw = (await git(dir, ['diff', '--raw', '-z', '--no-renames', '--no-abbrev', base, 'HEAD'])).stdout;
+      const shas = [];
+      let gitlinks = 0;
+      for (const rec of raw.split('\0')) {
+        const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) /.exec(rec);
+        if (!m) continue;
+        if (m[1] === '160000' || m[2] === '160000') gitlinks++;
+        for (const sha of [m[3], m[4]]) if (!/^0+$/.test(sha)) shas.push(sha);
+      }
+      let bytes = 0;
+      if (shas.length) {
+        const sizes = (await git(dir, ['cat-file', '--batch-check=%(objectsize)'], { input: `${shas.join('\n')}\n` })).stdout;
+        for (const s of sizes.split('\n').filter(Boolean)) bytes += Number(s) || 0;
+      }
+      return { lines, binary, files, bytes, gitlinks };
     },
 
     async diffFiles(dir, baseRef) {
       const base = await mergeBase(dir, baseRef);
-      const out = (await git(dir, ['diff', '--name-only', base, 'HEAD'])).stdout;
-      return out.split('\n').filter(Boolean);
+      const out = (await git(dir, ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames', base, 'HEAD'])).stdout;
+      return out.split('\0').filter(Boolean);
     },
 
     async status(dir) {

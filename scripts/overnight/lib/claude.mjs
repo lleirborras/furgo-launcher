@@ -43,6 +43,8 @@ export function defaultExec(cmd, args, { cwd, input, timeoutMs, env } = {}) {
         try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
       }, timeoutMs);
     }
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (e) => {

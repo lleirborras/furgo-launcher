@@ -36,29 +36,6 @@ test('protected paths', () => {
   assert.equal(check({ files: ['docs/specs/a.md', 'app/scripts/x.kt', 'my.environment'] }).violations.length, 0)
 })
 
-test('dependency: libs.versions.toml', () => {
-  const r = check({ files: ['gradle/libs.versions.toml', HOME] })
-  assert.deepEqual(rules(r), ['dependency-change'])
-  assert.equal(r.violations[0].action, 'needs-human')
-  assert.deepEqual(check({ files: ['gradle/libs.versions.toml'], acceptedAdrIds: ['ADR-0003'] }).violations, [])
-})
-
-test('dependency: added lines in build.gradle', () => {
-  for (const line of ['    implementation("com.x:y:1.0")', "    implementation 'com.x:y:1.0'", '    api(libs.foo)', '    ksp(libs.room)', '    kapt libs.x', '    testImplementation(libs.junit)']) {
-    const r = check({ diffText: diff('app/build.gradle.kts', [line]), files: ['app/build.gradle.kts'] })
-    assert.deepEqual(rules(r).filter((x) => x === 'dependency-change'), ['dependency-change'], line)
-  }
-  const ok = check({ diffText: diff('app/build.gradle.kts', ['    implementation(libs.x)']), files: ['app/build.gradle.kts'], acceptedAdrIds: ['ADR-0001'] })
-  assert.equal(ok.violations.length, 0)
-})
-
-test('dependency: removed lines, other lines and other files do not count', () => {
-  const d = diff('app/build.gradle.kts', ['    minSdk = 26', '    buildConfigField("String", "api", "x")'], ['    implementation(libs.old)'])
-  assert.equal(check({ diffText: d, files: ['app/build.gradle.kts'] }).violations.length, 0)
-  const other = diff('app/src/main/java/x/home/Foo.kt', ['    implementation(libs.x)'])
-  assert.equal(check({ diffText: other }).violations.length, 0)
-})
-
 test('diff size: S limit 300, M limit 800', () => {
   const lines = (n) => Array.from({ length: n }, (_, i) => `val a${i} = ${i}`)
   assert.equal(check({ diffText: diff(HOME, lines(300)) }).violations.length, 0)
@@ -141,4 +118,33 @@ test('CRLF diff text and multi-file attribution', () => {
 test('unicode paths and content', () => {
   const f = 'app/src/main/java/x/home/Cuadrícula日本.kt'
   assert.deepEqual(checkDiff({ files: [f], diffText: diff(f, ['val s = "ñ ✓"']), meta, acceptedAdrIds: [] }), { violations: [] })
+})
+
+test('dependency: build and supply-chain files always need a human, whatever ADR is cited', () => {
+  const files = ['build.gradle', 'app/build.gradle.kts', 'settings.gradle.kts', 'deps.gradle', 'gradle/libs.versions.toml', 'gradle/extra.versions.toml',
+    'gradle/verification-metadata.xml', 'gradle.properties', 'gradle/gradle-daemon-jvm.properties', 'gradle/wrapper/gradle-wrapper.properties', 'gradlew', 'gradlew.bat',
+    'buildSrc/src/main/kotlin/x.kt', 'build-logic/a/b.kt', '.gitattributes', '.gitmodules', 'app/libs/evil.aar', 'libs/X.JAR', 'app/release.AAB', 'signing/release.p12', 'x.keystore', 'tools/wake/scenario.sh', 'local.properties', 'app/lint-baseline.xml', 'app/proguard-rules.pro', 'x.main.kts', 'signing/app.pk8', 'certs/ca.CRT', 'gradle.lockfile', 'app/dependencies.lockfile', '.tool-versions', '.java-version', 'mise.toml']
+  for (const f of files) {
+    const r = check({ files: [f], acceptedAdrIds: ['ADR-0003', 'ADR-0012'] })
+    assert.ok(rules(r).includes('dependency-change'), f)
+    assert.ok(r.violations.every((v) => v.action === 'needs-human'), f)
+  }
+})
+
+test('dependency: ordinary source, resources and docs are unaffected', () => {
+  for (const f of ['app/src/main/java/x/home/Foo.kt', 'app/src/test/java/x/FooTest.kt', 'app/src/main/res/xml/network_security_config.xml', 'docs/specs/a.md', 'app/gradle_notes.txt', 'my.gradle.notes.md']) {
+    assert.equal(check({ files: [f] }).violations.length, 0, f)
+  }
+})
+
+test('non-ASCII paths: names from git -z reach the rules unquoted', () => {
+  for (const f of ['libs/é.jar', 'buildSrc/é/x.kt', 'ünï/build.gradle.kts', '.github/workflows/é.yml']) {
+    assert.ok(check({ files: [f] }).violations.length > 0, f)
+  }
+})
+
+test('protected paths match case-insensitively', () => {
+  for (const f of ['Scripts/overnight/x.mjs', '.GitHub/workflows/ci.yml', '.Claude/agents/a.md', 'Docs/Workflow/x.md']) {
+    assert.ok(rules(check({ files: [f] })).includes('protected-path'), f)
+  }
 })

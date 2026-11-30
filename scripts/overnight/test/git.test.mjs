@@ -32,6 +32,37 @@ before(() => {
 
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 
+test('diffFiles returns non-ASCII and special names byte-exact and unquoted', async () => {
+  const wt = await git.createWorktree({ repoDir: repo, wtRoot, issueNumber: 18, slug: 'names', baseRef: 'origin/main' });
+  fs.mkdirSync(path.join(wt.dir, 'é'), { recursive: true });
+  fs.writeFileSync(path.join(wt.dir, 'é', 'build.gradle.kts'), 'x\n');
+  fs.writeFileSync(path.join(wt.dir, 'a b"c.txt'), 'y\n');
+  await git.commitAll(wt.dir, 'names');
+  const files = (await git.diffFiles(wt.dir, 'origin/main')).sort();
+  assert.deepEqual(files, ['a b"c.txt', 'é/build.gradle.kts'].sort());
+});
+
+test('diffStat counts a committed binary file and its size', async () => {
+  const wt = await git.createWorktree({ repoDir: repo, wtRoot, issueNumber: 19, slug: 'bin', baseRef: 'origin/main' });
+  fs.writeFileSync(path.join(wt.dir, 'x.png'), Buffer.from([0, 1, 2, 0, 255, 0, 7]));
+  await git.commitAll(wt.dir, 'binary');
+  const st = await git.diffStat(wt.dir, 'origin/main');
+  assert.equal(st.binary, 1);
+  assert.equal(st.files, 1);
+  assert.ok(st.bytes >= 7);
+});
+
+test('diffStat counts a gitlink and the pre-image size of a deletion', async () => {
+  const wt = await git.createWorktree({ repoDir: repo, wtRoot, issueNumber: 20, slug: 'link', baseRef: 'origin/main' });
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wt.dir, encoding: 'utf8' }).trim();
+  execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${sha},sub`], { cwd: wt.dir });
+  execFileSync('git', ['rm', '-q', 'a.txt'], { cwd: wt.dir });
+  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-q', '-m', 'gitlink and delete'], { cwd: wt.dir });
+  const st = await git.diffStat(wt.dir, 'origin/main');
+  assert.equal(st.gitlinks, 1);
+  assert.ok(st.bytes > 0);
+});
+
 test('createWorktree makes the branch and directory, patchId and diffFiles see commits', async () => {
   const wt = await git.createWorktree({ repoDir: repo, wtRoot, issueNumber: 7, slug: 'thing', baseRef: 'origin/main' });
   assert.equal(wt.branch, 'agent/issue-7-thing');
@@ -45,6 +76,8 @@ test('createWorktree makes the branch and directory, patchId and diffFiles see c
   await git.commitAll(wt.dir, 'add b');
   assert.equal(await git.isClean(wt.dir), true);
   assert.deepEqual(await git.diffFiles(wt.dir, 'origin/main'), ['b.txt']);
+  const st = await git.diffStat(wt.dir, 'origin/main');
+  assert.ok(st.lines >= 1 && st.binary === 0 && st.files === 1 && st.bytes > 0);
   assert.match(await git.diff(wt.dir, 'origin/main'), /\+two/);
   const id = await git.patchId(wt.dir, 'origin/main');
   assert.match(id, /^[0-9a-f]{40}$/);

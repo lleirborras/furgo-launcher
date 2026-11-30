@@ -1,6 +1,6 @@
 # [vehicle] Create the :vehicle-obd module and parse ELM327 responses
 
-Labels: type:feature, area:vehicle, size:M, risk:low, overnight
+Labels: type:feature, area:vehicle, size:M, risk:low, needs-human
 
 ```agent-meta
 id: T-207
@@ -10,7 +10,7 @@ depends_on: [T-001, T-002, T-206]
 area: vehicle
 size: M
 risk: low
-overnight: true
+overnight: false
 files_hint:
   - settings.gradle.kts
   - vehicle-obd/build.gradle*
@@ -35,3 +35,5 @@ Value decoding (T-208).
 
 ## Notes
 If the reviewer rejects the alias task, a human adds `:vehicle-obd:test` to `ci.yml`. Evidence: `docs/research/obd2.md` 3.1 (clone reply variants).
+
+Not overnight: it edits build or supply-chain files, which the driver always sends to a human (ADR-0012, fail closed). Relax once CI verifies dependencies.

@@ -16,7 +16,13 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$REPO" ] || { echo "--repo owner/name is required" >&2; exit 2; }
 OWNER="${REPO%%/*}"
+case "$OWNER" in *[!A-Za-z0-9-]*|-*|*-|"") echo "invalid owner login: $OWNER" >&2; exit 64;; esac
+NAME="${REPO#*/}"
+case "$REPO" in */*) ;; *) echo "--repo must be owner/name" >&2; exit 64;; esac
+case "$NAME" in *[!A-Za-z0-9._-]*|.|..|"") echo "invalid repo name: $NAME" >&2; exit 64;; esac
 [ -n "$BOT" ] || BOT="$(gh api user --jq .login)"
+BOTCHK="${BOT%\[bot\]}"
+case "$BOTCHK" in *[!A-Za-z0-9-]*|-*|*-|"") echo "invalid bot login: $BOT" >&2; exit 64;; esac
 
 run() {
   if [ "$APPLY" -eq 1 ]; then "$@"; else printf '+ '; printf '%q ' "$@"; printf '\n'; fi
@@ -40,7 +46,7 @@ echo "== variable AGENT_BOT_LOGIN (login the orchestrator's token acts as; the g
 run gh variable set AGENT_BOT_LOGIN --repo "$REPO" --body "$BOT"
 
 echo "== CODEOWNERS placeholder (edits the local file; commit it yourself)"
-if [ "$APPLY" -eq 1 ]; then sed -i '' "/^#/!s/@REPO_OWNER/@$OWNER/g" .github/CODEOWNERS; else echo "+ sed s/@REPO_OWNER/@$OWNER/ .github/CODEOWNERS"; fi
+if [ "$APPLY" -eq 1 ]; then sed -i '' "/^#/!s/@REPO_OWNER/@$OWNER/g" .github/CODEOWNERS; else echo "+ sed -i '' '/^#/!s/@REPO_OWNER/@$OWNER/g' .github/CODEOWNERS"; fi
 
 echo "== branch protection on $BRANCH (requires the workflows to have run once so the checks exist)"
 PROT=$(cat <<'JSON'

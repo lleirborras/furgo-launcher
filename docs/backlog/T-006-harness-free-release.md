@@ -1,6 +1,6 @@
 # [infra] Keep harness code out of release builds
 
-Labels: type:chore, area:infra, size:S, risk:med, overnight
+Labels: type:chore, area:infra, size:S, risk:med, needs-human
 
 ```agent-meta
 id: T-006
@@ -10,7 +10,7 @@ depends_on: [T-001, T-002]
 area: infra
 size: S
 risk: med
-overnight: true
+overnight: false
 files_hint:
   - app/build.gradle*
 verify:
@@ -30,3 +30,5 @@ CI wiring (a human adds the task to `ci.yml`). Gating of shipped demo and simula
 
 ## Notes
 No new dependency. The task name is a proposal. Module names per architecture.md section 3.
+
+Not overnight: it edits build or supply-chain files, which the driver always sends to a human (ADR-0012, fail closed). Relax once CI verifies dependencies.

@@ -1,6 +1,6 @@
 // Choices where the spec is silent:
 // - acceptedAdrIds: ADR ids (e.g. 'ADR-0003') that the PR body references AND that are accepted;
-//   the caller filters. Any non-empty list clears the dependency rule.
+//   the caller filters. It no longer relaxes anything: build and supply-chain files always go to needs-human (ADR-0012).
 // - Actions follow implementation-workflow.md section 7: protected paths, dependencies and
 //   out-of-hint files -> needs-human; size, secrets and skip/TODO markers -> block.
 // - Size limits: S 300, M 800 changed lines (added + removed); any other size uses the M limit.
@@ -27,13 +27,27 @@ const MARKERS = [
   ['TODO:', /TODO:/],
 ]
 
-const DEP_LINE = /(?<![\w"'.])(?:implementation|api|ksp|kapt|testImplementation)(?:\s*\(|\s+["'\w])/
+// ADR-0012, fail closed: build and supply-chain files are never changed unattended. Line-matching on build
+// scripts was tried and abandoned: every review pass found another way to hide a dependency, a repository
+// or a remote script. Relax this only once CI verifies dependencies (gradle/verification-metadata.xml on main).
+const ALWAYS_HUMAN_FILE = new RegExp([
+  '\\.(jar|aar|so|dex|apk|aab|class|war|klib|oat|vdex|odex|zip|tar|tgz|gz|7z|keystore|jks|p12|pfx|bks|pem|pk8|p8|key|der|crt|cer)$',
+  '(^|/)(verification-metadata\\.xml|gradle\\.properties|gradle-daemon-jvm\\.properties|gradlew(\\.bat)?|\\.gitattributes|\\.gitmodules|libs\\.versions\\.toml)$',
+  '^gradle/wrapper/',
+  '(^|/)([^/]*\\.lockfile|\\.java-version|\\.tool-versions|mise\\.toml|\\.mise\\.toml|\\.sdkmanrc)$',
+  '^tools/',
+  '(^|/)(local\\.properties|lint(-baseline)?\\.xml|detekt[^/]*\\.(yml|yaml|xml)|\\.editorconfig|\\.ktlint[^/]*)$',
+  '[^/]*proguard[^/]*\\.pro$|(^|/)consumer-rules\\.pro$|\\.main\\.kts$',
+  '^(buildSrc|build-logic)/',
+  '(^|/)[^/]*\\.versions\\.toml$',
+  '(^|/)[^/]+\\.gradle(\\.kts)?$',
+].join('|'), 'i')
 
 const basename = (p) => p.slice(p.lastIndexOf('/') + 1)
 const norm = (p) => p.replace(/^\.?\//, '')
 
 function protectedReason(path) {
-  const p = norm(path)
+  const p = norm(path).toLowerCase()
   const base = basename(p)
   if (p.startsWith('.github/')) return '.github/'
   if (p.startsWith('.claude/')) return '.claude/'
@@ -104,17 +118,8 @@ export function checkDiff({ files, diffText, meta, acceptedAdrIds = [] }) {
     if (why) add('protected-path', `${f} (${why})`, 'needs-human')
   }
 
-  if (acceptedAdrIds.length === 0) {
-    for (const f of files) {
-      if (norm(f) === 'gradle/libs.versions.toml') add('dependency-change', `${f} changed without an accepted ADR`, 'needs-human')
-    }
-    const seen = new Set()
-    for (const { file, text } of added) {
-      if (file && basename(file).startsWith('build.gradle') && DEP_LINE.test(text) && !seen.has(file)) {
-        seen.add(file)
-        add('dependency-change', `${file} adds a dependency without an accepted ADR`, 'needs-human')
-      }
-    }
+  for (const f of files) {
+    if (ALWAYS_HUMAN_FILE.test(norm(f))) add('dependency-change', `${f} changed (ADR-0012: build and supply-chain files need a human)`, 'needs-human')
   }
 
   const limit = SIZE_LIMIT[meta?.size] ?? SIZE_LIMIT.M
