@@ -1,0 +1,51 @@
+name: Feature slice
+description: One buildable slice of a spec (agent-readable schema; see docs/workflow/issue-schema.md)
+title: "[area] "
+labels: ["type:feature"]
+body:
+  - type: textarea
+    id: meta
+    attributes:
+      label: agent-meta
+      description: Paste the YAML block. The orchestrator parses it. Fields are defined in docs/workflow/issue-schema.md.
+      value: |
+        ```agent-meta
+        id: T-000
+        spec: docs/specs/<feature>.md
+        requirements: [REQ-XXX-001]
+        depends_on: []
+        area: core
+        size: S
+        risk: low
+        overnight: false
+        files_hint: []
+        verify:
+          - ./gradlew :app:testDebugUnitTest
+        ```
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: One or two sentences. What changes for the driver.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Observable, testable checklist. Cite requirement IDs.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Links to specs, ADRs, design screens. No new decisions here.

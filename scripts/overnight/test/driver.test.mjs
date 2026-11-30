@@ -1,0 +1,462 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { main, parseArgs, fillTemplate, slugify, waitForChecks, listAdrs } from '../driver.mjs';
+import { GH_WRITE_METHODS } from '../lib/gh.mjs';
+
+const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'prompts');
+const PASS_CHECK = [{ name: 'ci-ok', state: 'SUCCESS', bucket: 'pass', link: 'https://github.com/o/r/actions/runs/9/job/1' }];
+
+function metaBody(id, { deps = [], area = 'core', files = ['app/src/core/**'] } = {}) {
+  return [
+    '```agent-meta', `id: ${id}`, 'spec: docs/specs/x.md', 'requirements: [REQ-CORE-001]', `depends_on: [${deps.join(', ')}]`,
+    `area: ${area}`, 'size: S', 'risk: low', 'overnight: true', 'files_hint:', ...files.map((f) => `  - ${f}`),
+    'verify:', '  - ./gradlew test', '```', '', '## Goal', 'Do it.', '', '## Acceptance criteria', '- [ ] It works (REQ-CORE-001)', '',
+  ].join('\n');
+}
+
+function makeWorld() {
+  const w = {
+    issues: new Map(), prs: new Map(), comments: new Map(), version: new Map(), agents: [], writes: [], gitWrites: [],
+    pushes: [], drafts: [], createdIssues: [], mergeOrder: [], sleeps: [], t: Date.UTC(2026, 11, 1, 0, 0), nextPr: 100,
+    files: ['app/src/core/X.kt'], reviewer: () => 'PASS', builder: null, checksPlan: null, execFail: null, branchesWithoutPr: [],
+  };
+  w.addIssue = (number, { labels = ['overnight'], deps, area, files, title } = {}) => {
+    w.issues.set(number, { number, title: title ?? `[core] Task ${number}`, body: metaBody(`T-${String(number).padStart(3, '0')}`, { deps, area, files }), labels: [...labels], state: 'open' });
+  };
+  w.addPr = (number, branch, labels = []) => w.prs.set(number, { number, headRefName: branch, state: 'OPEN', labels, mergeStateStatus: 'CLEAN', isDraft: false });
+  const issueOfPr = (n) => Number(/issue-(\d+)/.exec(w.prs.get(n).headRefName)[1]);
+  const target = (n) => w.issues.get(n) ?? w.prs.get(n);
+  const botComment = (n, body) => { (w.comments.get(n) ?? w.comments.set(n, []).get(n)).push({ user: { login: 'bot' }, body }); };
+
+  const gh = {
+    listIssues: async () => [...w.issues.values()].map((i) => ({ ...i, labels: [...i.labels] })),
+    getIssue: async (n) => ({ ...w.issues.get(n), labels: [...w.issues.get(n).labels] }),
+    listPullRequests: async () => [...w.prs.values()].filter((p) => p.state === 'OPEN').map((p) => ({ ...p })),
+    getPullRequest: async (n) => ({ ...w.prs.get(n) }),
+    getPrDiff: async (n) => `+++ b/x\n+version ${w.version.get(issueOfPr(n))}\n`,
+    getPrFiles: async () => w.files,
+    listComments: async (n) => [...(w.comments.get(n) ?? [])],
+    getViewerLogin: async () => 'bot',
+    listAgentBranches: async () => w.branchesWithoutPr,
+    checks: async (n) => (w.checksPlan ? w.checksPlan(n) : PASS_CHECK),
+    failedLogTail: async () => 'job log tail',
+    addLabels: async (n, labels) => { const t = target(n); t.labels = [...new Set([...t.labels, ...labels])]; },
+    removeLabels: async (n, labels) => { const t = target(n); t.labels = t.labels.filter((l) => !labels.includes(l)); },
+    setStatusLabel: async (n, status) => {
+      const t = target(n);
+      t.labels = [...t.labels.filter((l) => !l.startsWith('status:')), ...(status ? [`status:${status}`] : [])];
+    },
+    comment: async (n, body) => { botComment(n, body); return { posted: true }; },
+    createPr: async ({ branch }) => {
+      const number = w.nextPr++;
+      w.addPr(number, branch);
+      return { number, url: `https://github.com/o/r/pull/${number}`, existing: false };
+    },
+    convertToDraft: async (n) => { w.drafts.push(n); w.prs.get(n).isDraft = true; },
+    updateBranch: async () => {},
+    mergePr: async (n) => { w.prs.get(n).state = 'MERGED'; w.issues.get(issueOfPr(n)).state = 'closed'; w.mergeOrder.push(n); return { merged: true }; },
+    rerunFailed: async () => {},
+    createIssue: async (i) => { w.createdIssues.push(i); return { number: 999, url: 'u' }; },
+    closeIssue: async (n) => { w.issues.get(n).state = 'closed'; },
+  };
+  for (const name of GH_WRITE_METHODS) {
+    const fn = gh[name];
+    gh[name] = async (...args) => { w.writes.push(name); return fn(...args); };
+  }
+
+  const dirIssue = (dir) => Number(/issue-(\d+)/.exec(dir)?.[1]);
+  const git = {
+    fetch: async () => {},
+    createWorktree: async ({ wtRoot, issueNumber, slug, branch }) => {
+      w.gitWrites.push('createWorktree');
+      const dir = path.join(wtRoot, `issue-${issueNumber}`);
+      fs.mkdirSync(dir, { recursive: true });
+      if (!w.version.has(issueNumber)) w.version.set(issueNumber, 1);
+      return { dir, branch: branch ?? `agent/issue-${issueNumber}-${slug}` };
+    },
+    removeWorktree: async ({ dir }) => { w.gitWrites.push('removeWorktree'); fs.rmSync(dir, { recursive: true, force: true }); },
+    patchId: async (dir) => `pid-${dirIssue(dir)}-${w.version.get(dirIssue(dir))}`,
+    patchIdFromDiff: async () => 'pid-from-diff',
+    diff: async () => '+++ b/app/src/core/X.kt\n+val x = 1\n',
+    diffFiles: async () => w.files,
+    isClean: async () => true,
+    headSha: async () => 'sha1',
+    commitAll: async () => { w.gitWrites.push('commitAll'); },
+    push: async ({ branch }) => { w.gitWrites.push('push'); w.pushes.push(branch); },
+  };
+
+  const builderOk = (summary = 'done') => ({ status: 'done', summary, commands: [{ cmd: './gradlew test', exit: 0, tail: 'BUILD SUCCESSFUL' }], files_changed: w.files });
+  const runAgent = async ({ role, prompt }) => {
+    const issue = Number(/GitHub issue #(\d+)/.exec(prompt)[1]);
+    w.agents.push({ role, issue, prompt });
+    if (role === 'builder') {
+      if (/feedback iteration/.test(prompt)) w.version.set(issue, w.version.get(issue) + 1);
+      const custom = w.builder?.(issue, w.agents.filter((a) => a.role === 'builder' && a.issue === issue).length);
+      if (custom) return custom;
+      return { ok: true, result: builderOk(), costUsd: 0.5, durationMs: 1 };
+    }
+    const version = w.version.get(issue);
+    const verdict = w.reviewer(issue, role, version);
+    const findings = verdict === 'PASS' ? [] : [{ severity: role === 'reviewer' ? 'major' : 'high', file: 'X.kt', line: 1, requirement: 'REQ-CORE-001', summary: verdict === 'FAIL' ? `bug in v${version}` : verdict, fix: 'fix it' }];
+    return { ok: true, result: { role, verdict: verdict === 'PASS' ? 'PASS' : 'FAIL', findings, next_owner: 'builder' }, costUsd: 0.25, durationMs: 1 };
+  };
+
+  return { w, gh, git, runAgent };
+}
+
+async function run(world, args = [], extra = {}) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'overnight-driver-'));
+  const repoDir = path.join(base, 'repo');
+  const wtRoot = path.join(base, 'wt');
+  fs.mkdirSync(repoDir);
+  if (extra.beforeRun) extra.beforeRun({ repoDir, wtRoot });
+  const lines = [];
+  const { w } = world;
+  const result = await main(['--repo', 'o/r', '--repo-dir', repoDir, '--wt-root', wtRoot, '--bot-login', 'bot', ...args], {
+    gh: world.gh,
+    git: world.git,
+    runAgent: world.runAgent,
+    exec: async (cmd, a) => (w.execFail?.(a) ?? { code: 0, stdout: 'ok', stderr: '' }),
+    preflight: async () => ({ code: 0, stdout: '', stderr: '' }),
+    now: () => w.t,
+    sleep: async (ms) => { w.t += ms; w.sleeps.push(ms); await new Promise((r) => setTimeout(r, 1)); },
+    out: (s) => lines.push(s),
+    ...extra.deps,
+  });
+  return { ...result, repoDir, wtRoot, lines: lines.join('') };
+}
+
+const issuePrs = (w) => [...w.prs.values()].filter((p) => !p.headRefName.startsWith('agent/report-'));
+const labelsOf = (w, n) => w.issues.get(n).labels;
+const botBodies = (w, n) => (w.comments.get(n) ?? []).map((c) => c.body);
+
+test('ready -> builder -> PR -> both reviewers PASS -> merged, then the dependent is unblocked and merged', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.addIssue(2, { deps: [1], area: 'widgets', files: ['app/src/widgets/**'] });
+  const res = await run(world);
+
+  assert.equal(res.stopReason, 'no work left');
+  assert.equal(w.issues.get(1).state, 'closed');
+  assert.equal(w.issues.get(2).state, 'closed');
+  assert.equal(w.mergeOrder.length, 2);
+  assert.deepEqual(w.agents.filter((a) => a.role === 'builder').map((a) => a.issue), [1, 2]);
+  const pr = w.prs.get(100);
+  assert.ok(pr.labels.includes('gate:review-pass') && pr.labels.includes('gate:security-pass'));
+  const verdicts = botBodies(w, 100).filter((b) => b.includes('agent-verdict'));
+  assert.equal(verdicts.length, 2);
+  assert.ok(verdicts.every((b) => b.includes('"patch_id":"pid-1-1"')));
+  assert.ok(!labelsOf(w, 2).includes('blocked'));
+  assert.deepEqual(w.pushes.filter((b) => !b.startsWith('agent/report-')), ['agent/issue-1-task-1', 'agent/issue-2-task-2']);
+  assert.equal(w.createdIssues.length, 1);
+  assert.match(w.createdIssues[0].title, /^Nightly run run-20261201-0000$/);
+  assert.match(w.createdIssues[0].body, /merged: 2/);
+  assert.ok(fs.existsSync(path.join(res.wtRoot, 'run-20261201-0000.log')));
+  assert.match(res.lines, /#1 PR #100 opened/);
+  assert.match(res.lines, /#1 -> status:ready/);
+});
+
+test('builder prompt carries the issue, verify commands, hard rules, and schema', async () => {
+  const world = makeWorld();
+  world.w.addIssue(1);
+  await run(world);
+  const p = world.w.agents.find((a) => a.role === 'builder').prompt;
+  assert.match(p, /GitHub issue #1: \[core\] Task 1/);
+  assert.match(p, /`\.\/gradlew test`/);
+  assert.match(p, /docs\/specs\/x\.md/);
+  assert.match(p, /Never ask a question/);
+  assert.match(p, /"status": "done \| needs_human \| blocked"/);
+});
+
+test('reviewer FAIL -> one feedback iteration -> new patch id -> PASS -> merged', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.reviewer = (issue, role, version) => (role === 'reviewer' && version === 1 ? 'FAIL' : 'PASS');
+  const res = await run(world);
+
+  assert.equal(w.issues.get(1).state, 'closed');
+  assert.equal(w.agents.filter((a) => a.role === 'builder').length, 2);
+  assert.equal(w.agents.filter((a) => a.role === 'reviewer').length, 2);
+  const iter = w.agents.filter((a) => a.role === 'builder')[1].prompt;
+  assert.match(iter, /feedback iteration 1 of 2/);
+  assert.match(iter, /bug in v1/);
+  assert.match(iter, /Suggested fix: fix it/);
+  assert.ok(botBodies(w, 100).some((b) => b.includes('<!-- agent-iteration: 1 -->')));
+  assert.ok(botBodies(w, 100).some((b) => b.includes('"patch_id":"pid-1-2"') && b.includes('"verdict":"PASS"')));
+  assert.ok(res.events.some((e) => e.kind === 'iteration'));
+  assert.match(res.lines, /reviewer FAIL/);
+});
+
+test('loop cap: a third FAIL after two iterations is needs-human and the PR becomes a draft', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.reviewer = (issue, role) => (role === 'reviewer' ? 'FAIL' : 'PASS');
+  const res = await run(world);
+
+  assert.equal(w.agents.filter((a) => a.role === 'builder').length, 3);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.ok(!labelsOf(w, 1).some((l) => l.startsWith('status:')));
+  assert.deepEqual(w.drafts, [100]);
+  assert.equal(w.issues.get(1).state, 'open');
+  assert.equal(w.mergeOrder.length, 0);
+  assert.ok(botBodies(w, 1).some((b) => /loop cap reached/.test(b)));
+  assert.match(res.events.find((e) => e.kind === 'needs_human').detail, /loop cap/);
+});
+
+test('same blocker twice in a row is needs-human before the cap', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.runAgentOriginal = world.runAgent;
+  const original = world.runAgent;
+  world.runAgent = async (args) => {
+    const r = await original(args);
+    if (args.role === 'reviewer') r.result.findings[0].summary = 'always the same';
+    return r;
+  };
+  w.reviewer = (issue, role) => (role === 'reviewer' ? 'FAIL' : 'PASS');
+  await run(world);
+  assert.equal(w.agents.filter((a) => a.role === 'builder').length, 2);
+  assert.ok(botBodies(w, 1).some((b) => /same blocker/.test(b)));
+});
+
+test('builder needs_human: label, comment, no PR, no push', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.builder = () => ({ ok: true, result: { status: 'needs_human', summary: 's', reason: 'spec contradicts ADR', commands: [], files_changed: [] }, costUsd: 0.1, durationMs: 1 });
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
+  assert.deepEqual(w.pushes.filter((b) => !b.startsWith('agent/report-')), []);
+  assert.ok(botBodies(w, 1).some((b) => b.includes('spec contradicts ADR')));
+});
+
+test('guardrail violation (protected path) is needs-human without a push', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.files = ['app/src/core/X.kt', '.github/workflows/ci.yml'];
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
+  assert.ok(botBodies(w, 1).some((b) => /protected-path/.test(b)));
+});
+
+test('verify re-run failing after a builder claim of done is needs-human', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.execFail = (a) => (a[1] === './gradlew test' ? { code: 1, stdout: '', stderr: 'FAILED' } : null);
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
+});
+
+test('CI infrastructure failure is rerun once and then merges', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  let calls = 0;
+  w.checksPlan = () => (++calls === 1 ? [{ name: 'ci-ok', state: 'CANCELLED', bucket: 'cancel', link: 'https://github.com/o/r/actions/runs/9/job/1' }] : PASS_CHECK);
+  const res = await run(world);
+  assert.equal(w.issues.get(1).state, 'closed');
+  assert.ok(w.writes.includes('rerunFailed'));
+  assert.ok(res.events.some((e) => e.kind === 'ci_infra_failure'));
+});
+
+test('CI test failure after one rerun feeds the feedback loop', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const failing = [{ name: 'unit', state: 'FAILURE', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/9/job/1' }];
+  w.checksPlan = () => (w.version.get(1) === 1 ? failing : PASS_CHECK);
+  await run(world);
+  assert.equal(w.issues.get(1).state, 'closed');
+  assert.equal(w.agents.filter((a) => a.role === 'builder').length, 2);
+  assert.match(w.agents.filter((a) => a.role === 'builder')[1].prompt, /CI failed after one rerun[\s\S]*job log tail/);
+});
+
+test('circuit breaker: three agent crashes pause 20 minutes, three more stop the run', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  for (let n = 1; n <= 8; n++) w.addIssue(n, { area: 'core', files: ['app/src/core/**'] });
+  w.builder = () => ({ ok: false, error: 'timeout', costUsd: 0, durationMs: 1 });
+  const res = await run(world, ['--max-parallel', '1']);
+
+  assert.match(res.stopReason, /^circuit-breaker/);
+  assert.ok(w.sleeps.includes(20 * 60 * 1000));
+  assert.equal(w.agents.filter((a) => a.role === 'builder').length, 12);
+  assert.equal(new Set(w.agents.map((a) => a.issue)).size, 6);
+  assert.deepEqual(w.mergeOrder, []);
+  assert.equal(res.state.maxParallel, 1);
+});
+
+test('STOP file present at start: no agents, no builders', async () => {
+  const world = makeWorld();
+  world.w.addIssue(1);
+  const res = await run(world, [], { beforeRun: ({ repoDir }) => fs.writeFileSync(path.join(repoDir, 'STOP'), '') });
+  assert.equal(res.stopReason, 'stop-file');
+  assert.equal(world.w.agents.length, 0);
+  assert.deepEqual(world.w.writes, []);
+});
+
+test('STOP file created mid-run stops after the in-flight step and cleans up', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  let repoDirSeen;
+  w.builder = () => { fs.writeFileSync(path.join(repoDirSeen, 'STOP'), ''); return null; };
+  const res = await run(world, [], { beforeRun: ({ repoDir }) => { repoDirSeen = repoDir; } });
+  assert.equal(res.stopReason, 'stop-file');
+  assert.equal(w.agents.length, 1);
+  assert.equal(w.issues.get(1).state, 'open');
+  assert.match(fs.readFileSync(path.join(res.wtRoot, 'run-20261201-0000-report.md'), 'utf8'), /Unfinished/);
+});
+
+test('--dry-run reads GitHub, spawns no agents, and performs no writes', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.addIssue(2, { labels: ['overnight', 'status:in-progress'], area: 'widgets', files: ['app/src/widgets/**'] });
+  w.addIssue(3, { deps: [1], area: 'nav', files: ['app/src/nav/**'] });
+  w.branchesWithoutPr = ['agent/issue-9-old'];
+  const res = await run(world, ['--dry-run']);
+
+  assert.equal(res.stopReason, 'dry-run');
+  assert.deepEqual(w.writes, []);
+  assert.deepEqual(w.gitWrites, []);
+  assert.deepEqual(w.agents, []);
+  assert.match(res.lines, /dry-run: would call gh\.setStatusLabel/);
+  assert.match(res.lines, /would start builder/);
+  assert.match(res.lines, /reconcile: .*status:in-progress without a PR/);
+  assert.match(res.lines, /agent branch agent\/issue-9-old has no open PR/);
+  assert.deepEqual(labelsOf(w, 1), ['overnight']);
+});
+
+test('--once advances every lane one step and exits', async () => {
+  const world = makeWorld();
+  world.w.addIssue(1);
+  const res = await run(world, ['--once']);
+  assert.equal(res.stopReason, 'once');
+  assert.equal(world.w.agents.length, 1);
+  assert.equal(issuePrs(world.w).length, 1);
+  assert.equal(world.w.issues.get(1).state, 'open');
+});
+
+test('reconcile resets an orphaned in-progress issue and resumes an in-review PR', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1, { labels: ['overnight', 'status:in-progress'] });
+  w.addIssue(2, { labels: ['overnight', 'status:in-review'], area: 'widgets', files: ['app/src/widgets/**'] });
+  w.addPr(50, 'agent/issue-2-resume');
+  w.version.set(2, 1);
+  await run(world);
+  assert.equal(w.issues.get(1).state, 'closed');
+  assert.equal(w.issues.get(2).state, 'closed');
+  assert.deepEqual(w.agents.filter((a) => a.role === 'builder').map((a) => a.issue), [1]);
+  assert.ok(w.mergeOrder.includes(50));
+});
+
+test('budget stop: spend at the limit stops new work', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.addIssue(2, { area: 'widgets', files: ['app/src/widgets/**'] });
+  const res = await run(world, ['--max-parallel', '1', '--budget-usd', '1']);
+  assert.equal(res.stopReason, 'budget');
+  assert.ok(w.issues.get(2).state === 'open' || w.issues.get(1).state === 'open');
+});
+
+test('usage errors exit 64 and preflight failure exits 2', async () => {
+  assert.equal((await main([], { out: () => {} })).exitCode, 64);
+  const world = makeWorld();
+  const res = await run(world, [], { deps: { preflight: async () => ({ code: 1, stdout: 'FAIL jdk', stderr: '' }) } });
+  assert.equal(res.exitCode, 2);
+  assert.deepEqual(world.w.writes, []);
+});
+
+test('parseArgs defaults and validation', () => {
+  const o = parseArgs(['--repo', 'o/r', '--repo-dir', '/tmp/x/launcher', '--max-hours', '2', '--dry-run']);
+  assert.equal(o.maxHours, 2);
+  assert.equal(o.maxParallel, 3);
+  assert.equal(o.maxPrs, 25);
+  assert.equal(o.dryRun, true);
+  assert.equal(o.wtRoot, '/tmp/x/launcher-wt');
+  assert.throws(() => parseArgs(['--repo', 'o/r']), /--repo-dir/);
+  assert.throws(() => parseArgs(['--repo', 'o/r', '--repo-dir', '.', '--max-hours', 'x']), /positive number/);
+  assert.throws(() => parseArgs(['--bogus']), /unknown argument/);
+});
+
+test('fillTemplate fills placeholders and refuses unknown ones', () => {
+  assert.equal(fillTemplate('a {{x}} b {{x}}', { x: 1 }), 'a 1 b 1');
+  assert.throws(() => fillTemplate('{{missing}}', {}), /missing/);
+  assert.equal(fillTemplate('{{x}}', { x: '{{y}}' }), '{{y}}');
+  assert.equal(slugify('[core] Render the Home grid!'), 'render-the-home-grid');
+});
+
+test('prompt templates carry the hard rules and exact output schemas', () => {
+  const read = (n) => fs.readFileSync(path.join(PROMPTS, `${n}.md`), 'utf8');
+  for (const n of ['builder', 'builder-iteration', 'reviewer', 'security-reviewer']) {
+    const t = read(n);
+    assert.match(t, /Never ask a question/);
+    assert.match(t, /`gh`, `git push`/);
+    assert.match(t, /\{\{verify_commands\}\}/);
+    assert.match(t, /\{\{issue_body\}\}/);
+  }
+  for (const n of ['builder', 'builder-iteration']) {
+    const t = read(n);
+    assert.match(t, /Do not add dependencies/);
+    assert.match(t, /\.github\/`, `\.claude\/`, `docs\/workflow\/`, `scripts\/`/);
+    assert.match(t, /"status": "done \| needs_human \| blocked"/);
+    assert.match(t, /"commands": \[\{"cmd": "string", "exit": 0, "tail"/);
+  }
+  assert.match(read('reviewer'), /"role": "reviewer"[\s\S]*blocker \| major \| minor/);
+  assert.match(read('security-reviewer'), /"role": "security-reviewer"[\s\S]*critical \| high \| medium \| low/);
+  for (const n of ['reviewer', 'security-reviewer']) {
+    const t = read(n);
+    assert.match(t, /\{\{diff_path\}\}/);
+    assert.match(t, /\{\{files_path\}\}/);
+    assert.match(t, /\{\{patch_id\}\}/);
+    assert.match(t, /Do not trust the PR title/);
+  }
+});
+
+test('waitForChecks: success, failure, infra by state, infra by log tail, timeout', async () => {
+  let t = 0;
+  const clock = { now: () => t, sleep: async (ms) => { t += ms; } };
+  const link = 'https://github.com/o/r/actions/runs/77/job/1';
+  const mk = (checks, tail = '') => ({ checks: async () => checks, failedLogTail: async () => tail });
+  const wait = (gh) => waitForChecks(1, { timeoutMs: 100000, intervalMs: 30000, gh, ...clock });
+
+  assert.equal((await wait(mk(PASS_CHECK))).state, 'success');
+  const failed = [{ name: 'unit', state: 'FAILURE', bucket: 'fail', link }];
+  const f = await wait(mk(failed, 'assertion failed'));
+  assert.deepEqual([f.state, f.failedJobs], ['failure', [{ name: 'unit', runId: '77' }]]);
+  assert.equal((await wait(mk([{ name: 'unit', state: 'TIMED_OUT', bucket: 'fail', link }]))).state, 'infra_failure');
+  assert.equal((await wait(mk([{ name: 'unit', state: 'STARTUP_FAILURE', bucket: 'fail', link }]))).state, 'infra_failure');
+  assert.equal((await wait(mk(failed, 'The runner has received a shutdown signal'))).state, 'infra_failure');
+  t = 0;
+  const pending = await wait(mk([{ name: 'unit', state: 'PENDING', bucket: 'pending', link }]));
+  assert.equal(pending.state, 'timeout');
+  assert.ok(t >= 100000);
+});
+
+test('listAdrs reads accepted status from the ADR files', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overnight-adr-'));
+  fs.mkdirSync(path.join(dir, 'docs/specs/adr'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs/specs/adr/0001-a.md'), '# 0001\n\nStatus: accepted\n');
+  fs.writeFileSync(path.join(dir, 'docs/specs/adr/0002-b.md'), '# 0002\n\nStatus: proposed\n');
+  assert.deepEqual(await listAdrs(dir), [
+    { id: 'ADR-0001', path: 'docs/specs/adr/0001-a.md', accepted: true },
+    { id: 'ADR-0002', path: 'docs/specs/adr/0002-b.md', accepted: false },
+  ]);
+  assert.deepEqual(await listAdrs(path.join(dir, 'nope')), []);
+});

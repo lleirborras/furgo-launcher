@@ -1,0 +1,46 @@
+name: Spike
+description: Time-boxed investigation or prototype that answers one question
+title: "[spike] "
+labels: ["type:spike"]
+body:
+  - type: input
+    id: question
+    attributes:
+      label: Question
+      description: The single question this spike answers.
+    validations:
+      required: true
+  - type: input
+    id: timebox
+    attributes:
+      label: Time box
+      description: e.g. 2 hours of agent time. Stop at the time box and report.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Expected output
+      description: A short write-up in docs/research/ or an ADR proposal, plus the evidence behind the recommendation.
+    validations:
+      required: true
+  - type: textarea
+    id: meta
+    attributes:
+      label: agent-meta
+      value: |
+        ```agent-meta
+        id: T-000
+        spec: docs/specs/<feature>.md
+        requirements: []
+        depends_on: []
+        area: infra
+        size: S
+        risk: low
+        overnight: false
+        files_hint: [docs/research/**]
+        verify:
+          - test -s docs/research/<file>.md
+        ```
+    validations:
+      required: true

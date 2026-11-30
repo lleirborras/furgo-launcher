@@ -1,0 +1,46 @@
+name: Bug
+description: A defect in shipped or merged behavior
+title: "[area] "
+labels: ["type:bug"]
+body:
+  - type: textarea
+    id: meta
+    attributes:
+      label: agent-meta
+      value: |
+        ```agent-meta
+        id: T-000
+        spec: docs/specs/<feature>.md
+        requirements: [REQ-XXX-001]
+        depends_on: []
+        area: core
+        size: S
+        risk: low
+        overnight: false
+        files_hint: []
+        verify:
+          - ./gradlew :app:testDebugUnitTest
+        ```
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed
+      description: What happens, with exact error text or log lines.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What should happen, citing the requirement ID.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Device or emulator, Android version, build ID, steps. If it needs real hardware, say so and add needs-human.
+    validations:
+      required: true

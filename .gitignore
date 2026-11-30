@@ -1,0 +1,15 @@
+.gradle/
+build/
+.idea/
+*.iml
+local.properties
+*.keystore
+*.jks
+.env
+.env.*
+.DS_Store
+.omc/
+graphify-out/
+.claude/settings.local.json
+scripts/overnight/state/
+STOP

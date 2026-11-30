@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.f.outputs.android }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: f
+        run: |
+          if [ -f gradlew ]; then echo "android=true" >> "$GITHUB_OUTPUT"; else echo "android=false" >> "$GITHUB_OUTPUT"; fi
+
+  repo-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check specs and agent definitions
+        run: |
+          bash scripts/check-specs.sh
+          bash scripts/check-agents.sh
+
+  android-unit:
+    needs: detect
+    if: needs.detect.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Lint, unit tests, debug build
+        run: ./gradlew lint testDebugUnitTest assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: android-reports
+          path: |
+            **/build/reports/**
+            **/build/test-results/**
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
+
+  android-instrumented:
+    needs: detect
+    if: >-
+      needs.detect.outputs.android == 'true' &&
+      (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci:instrumented'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          script: ./gradlew connectedDebugAndroidTest --stacktrace
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: instrumented-reports
+          path: "**/build/reports/androidTests/**"
+          if-no-files-found: ignore
+
+  # Single required check for branch protection. Passes when Android jobs are skipped
+  # (no Gradle project yet, or instrumented tests not requested) and fails on any failure.
+  ci-ok:
+    if: always()
+    needs: [detect, repo-checks, android-unit, android-instrumented]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "CI failed"; exit 1 ;;
+          esac
+          echo "CI ok"

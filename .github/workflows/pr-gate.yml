@@ -1,0 +1,86 @@
+name: Agent gate
+
+# Required status check standing in for human approval. One GitHub identity cannot approve its
+# own PR, so approval is machine-readable verdict comments from the orchestrator, bound to the
+# PR diff (patch-id), from the trusted bot login in vars.AGENT_BOT_LOGIN.
+# Needs repository variable AGENT_BOT_LOGIN (the GitHub login the orchestrator's gh token acts as).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  statuses: write
+
+jobs:
+  gate:
+    # issue_comment fires for issues too; only act on PRs.
+    if: github.event_name == 'pull_request' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve PR
+        id: pr
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const number = context.payload.pull_request?.number ?? context.payload.issue.number
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number })
+            core.setOutput('number', String(number))
+            core.setOutput('sha', pr.head.sha)
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.pr.outputs.sha }}
+      - name: Compute patch-id of the PR diff
+        id: pid
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch origin "$DEFAULT_BRANCH"
+          base=$(git merge-base HEAD "origin/$DEFAULT_BRANCH")
+          pid=$(git diff "$base" HEAD | git patch-id --stable | cut -d' ' -f1)
+          echo "patch_id=$pid" >> "$GITHUB_OUTPUT"
+      - name: Evaluate verdicts
+        uses: actions/github-script@v9
+        env:
+          BOT: ${{ vars.AGENT_BOT_LOGIN }}
+          PATCH_ID: ${{ steps.pid.outputs.patch_id }}
+          SHA: ${{ steps.pr.outputs.sha }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+        with:
+          script: |
+            const bot = process.env.BOT
+            const patchId = process.env.PATCH_ID
+            const number = Number(process.env.NUMBER)
+            const need = ['reviewer', 'security-reviewer']
+            let state = 'success'
+            let description = 'reviewer and security-reviewer PASS on current diff'
+            if (!bot) {
+              state = 'failure'; description = 'repository variable AGENT_BOT_LOGIN is not set'
+            } else {
+              const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number: number, per_page: 100 })
+              const latest = {}
+              for (const c of comments) {
+                if (c.user.login !== bot) continue
+                const m = c.body.match(/<!-- agent-verdict: (\{.*?\}) -->/s)
+                if (!m) continue
+                let v; try { v = JSON.parse(m[1]) } catch { continue }
+                if (!need.includes(v.role)) continue
+                latest[v.role] = v   // comments are in time order: last one wins
+              }
+              const missing = need.filter(r => !latest[r])
+              const stale = need.filter(r => latest[r] && latest[r].patch_id !== patchId)
+              const failing = need.filter(r => latest[r] && latest[r].verdict !== 'PASS')
+              if (missing.length) { state = 'pending'; description = 'waiting for verdict: ' + missing.join(', ') }
+              else if (stale.length) { state = 'pending'; description = 'verdict is for an older diff: ' + stale.join(', ') }
+              else if (failing.length) { state = 'failure'; description = 'FAIL verdict from: ' + failing.join(', ') }
+            }
+            await github.rest.repos.createCommitStatus({
+              ...context.repo, sha: process.env.SHA, state, context: 'agent-gate', description
+            })
+            core.info(`agent-gate: ${state} - ${description}`)

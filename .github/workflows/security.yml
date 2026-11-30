@@ -1,0 +1,53 @@
+name: Security
+
+# Dependency review and CodeQL need the dependency graph / code scanning. They are free on public
+# repositories and need GitHub Advanced Security on private ones, so both are guarded by
+# repository visibility. For a private repo without GHAS, security-reviewer (agent) is the control.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    if: github.event_name == 'pull_request' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/dependency-review-action@v5.0.1
+        with:
+          fail-on-severity: high
+
+  codeql:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Skip when no Gradle project yet
+        id: has
+        run: |
+          if [ -f gradlew ]; then echo "android=true" >> "$GITHUB_OUTPUT"; else echo "android=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-java@v6
+        if: steps.has.outputs.android == 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: github/codeql-action/init@v4
+        if: steps.has.outputs.android == 'true'
+        with:
+          languages: java-kotlin
+          build-mode: manual
+      - name: Build for analysis
+        if: steps.has.outputs.android == 'true'
+        run: ./gradlew assembleDebug -x lint
+      - uses: github/codeql-action/analyze@v4
+        if: steps.has.outputs.android == 'true'

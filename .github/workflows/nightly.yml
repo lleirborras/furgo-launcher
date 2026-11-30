@@ -1,0 +1,52 @@
+name: Nightly build
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Skip when no Gradle project yet
+        id: has
+        run: |
+          if [ -f gradlew ]; then echo "android=true" >> "$GITHUB_OUTPUT"; else echo "android=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-java@v6
+        if: steps.has.outputs.android == 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+        if: steps.has.outputs.android == 'true'
+      - name: Lint, unit tests, debug APK
+        if: steps.has.outputs.android == 'true'
+        run: ./gradlew lint testDebugUnitTest assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v7
+        if: steps.has.outputs.android == 'true'
+        with:
+          name: nightly-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+  report-failure:
+    needs: build
+    if: failure()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            await github.rest.issues.create({
+              ...context.repo,
+              title: `Nightly build failed (${new Date().toISOString().slice(0, 10)})`,
+              body: `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              labels: ['type:bug', 'area:infra', 'needs-human']
+            })

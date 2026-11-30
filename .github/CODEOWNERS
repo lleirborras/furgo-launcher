@@ -1,0 +1,6 @@
+# Replace @REPO_OWNER with the repository owner handle (scripts/gh-bootstrap.sh does this).
+# Changes to the machinery that runs the agents need a human.
+/.github/            @REPO_OWNER
+/docs/workflow/      @REPO_OWNER
+/.claude/            @REPO_OWNER
+/scripts/            @REPO_OWNER

@@ -1,0 +1,24 @@
+# 0009: OBD provider packaging, process and memory budget
+
+Status: proposed (architect, 2026-11-30). Closes draft D-VEH-19 and resolves the `_gap-check.md` contradiction "OBD provider placement".
+
+Context: REQ-VEH-100 puts the OBD provider outside the launcher process as the only owner of the adapter. A provider kept alive only by the launcher's binding loses priority when another app is in front, so it needs its own foreground service (`plugin-and-widget-architecture.md` F30, 4.5; `obd2.md` 4.1); from Android 14 that service must be of type `connectedDevice` (`obd2.md` 3.2). A continuous 10 to 20 Hz loop cannot meet "idle CPU about 0%" (`obd2.md` item 10). No existing OBD library covers probing, scheduling, BLE and reconnect (`obd2.md` 3.10). No memory figure exists for any of this on 1 GB units.
+
+Decision:
+1. Packaging: a separate first-party APK, Gradle module `:obd-provider`, that implements the public data-provider contract through `:plugin-sdk`, exactly as a third-party provider would (NFR-EXT-008). It runs in its own process and starts a foreground service of type `connectedDevice` while an adapter is connected. It holds the Bluetooth runtime permissions (`BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` on API 31+; legacy Bluetooth permissions capped at API 30) and the USB device filter. The launcher APK holds none of them.
+2. Why a separate APK rather than a second process inside the launcher APK: the memory cost is the same (either way it is a second process), but a separate APK keeps Bluetooth and USB permissions and their prompts away from users without OBD, keeps the launcher APK smaller (NFR-PERF-008), and proves the plugin contract with a real provider.
+3. Command layer: written in-house in `:vehicle-obd`, a Kotlin JVM module (`:vehicle-obd:test`), with the fake ELM327 in its `testFixtures` (REQ-VEH-017). It holds the read-only allow-list gate (REQ-VEH-103), parser, scheduler and recovery. The provider APK adds only transports, the service and setup UI.
+4. USB serial: use `usb-serial-for-android` (MIT per `obd2.md` 3.10) when REQ-VEH-121 is scheduled, entered in ADR-0012 at that time; FTDI, CH340, CP210x and PL2303 drivers are not worth rewriting. Not added before.
+5. Budget (proposed, unmeasured; NFR-PERF-011): provider process total PSS at most 40 MB while connected; provider CPU at most 10% of one core averaged over 5 minutes while polling at the adapter's maximum rate on R1; added launcher CPU for sample delivery at most 3% of one core; no polling and no adapter traffic while `unit.awake` is false. Launcher plus provider total PSS at most 190 MB. Spike D-VEH-36 measures all of these.
+6. Contract fit: the DTC list is a subscribed short-text signal (`vehicle.dtc_codes`), read with services 03 and 07 only while subscribed (REQ-VEH-124), so the data-provider surface stays as REQ-PLUG-233 lists. "Release the adapter" (REQ-VEH-102) is a provider-declared user action (an activity of the provider that the launcher starts on a tap), not an IPC method; REQ-VEH-104 needs its wording aligned (analyst).
+
+Alternatives:
+- Provider in the launcher process: no second process, but a provider crash or hang hits home (REQ-VEH-100), and a foreground service would pin the whole UI process at high priority (F31 anti-pattern). Rejected.
+- Separate process inside the launcher APK: same memory, but the launcher carries Bluetooth and USB permissions for everyone.
+- Existing OBD library: none covers the needed behaviour (`obd2.md` 3.10); GPL options would also bind the project licence (`obd2.md` risk 8).
+
+Consequences:
+- Easier: OBD bugs cannot take home down; OBD code is JVM-testable without hardware.
+- Harder: users install a second APK, so setup must guide them (REQ-VEH-125); the provider must survive in the background with a navigation app in front, which spike D-VEH-37 checks on a real unit.
+
+Open point (added 2026-11-30, critique; architect to resolve before acceptance in T-206): decision 1 starts the `connectedDevice` foreground service "while an adapter is connected", including reconnect after wake without a boot broadcast (REQ-VEH-014). With targetSdk 31 or higher, apps cannot start a foreground service from the background except under listed exemptions: boot completed, battery optimisation turned off for the app, `SYSTEM_ALERT_WINDOW`, or a transition from a user-visible state (`android-platform-headunits.md` 2.3, `official`). A provider process that is bound by the launcher but has no visible activity matches none of these as sourced. The ADR must name its start trigger and the exemption it relies on (for example a `BOOT_COMPLETED` receiver in the provider APK, a start from the provider's own visible activity, or the battery-optimisation exemption), and spike D-VEH-37 (T-226) must test the reconnect-after-wake case on an Android 12+ unit. Whether a launcher binding counts as an exemption is unverified.
