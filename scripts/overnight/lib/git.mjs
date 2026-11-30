@@ -60,18 +60,32 @@ export function createGit({ exec = defaultExec } = {}) {
       return (await git(dir, ['diff', '--text', '--no-ext-diff', '--no-textconv', '--no-renames', base, 'HEAD'])).stdout;
     },
 
-    // Cheap size check before the full diff is read into memory: total changed lines and binary files.
+    // Cheap size check before the full diff is read into memory: changed lines, binary files, file count
+    // and the total size of the changed blobs (so one huge single-line file is caught as well).
     async diffStat(dir, baseRef) {
       const base = await mergeBase(dir, baseRef);
       const out = (await git(dir, ['-c', 'core.quotePath=false', 'diff', '--numstat', '--no-renames', base, 'HEAD'])).stdout;
       let lines = 0;
       let binary = 0;
+      let files = 0;
       for (const l of out.split('\n').filter(Boolean)) {
-        const [a, d] = l.split('\t');
-        if (a === '-' || d === '-') binary++;
-        else lines += Number(a) + Number(d);
+        files++;
+        const [x, y] = l.split('\t');
+        if (x === '-' || y === '-') binary++;
+        else lines += Number(x) + Number(y);
       }
-      return { lines, binary };
+      const raw = (await git(dir, ['diff', '--raw', '-z', '--no-renames', '--no-abbrev', base, 'HEAD'])).stdout;
+      const shas = [];
+      for (const rec of raw.split('\0')) {
+        const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) /.exec(rec);
+        if (m && !/^0+$/.test(m[1])) shas.push(m[1]);
+      }
+      let bytes = 0;
+      if (shas.length) {
+        const sizes = (await git(dir, ['cat-file', '--batch-check=%(objectsize)'], { input: `${shas.join('\n')}\n` })).stdout;
+        for (const s of sizes.split('\n').filter(Boolean)) bytes += Number(s) || 0;
+      }
+      return { lines, binary, files, bytes };
     },
 
     async diffFiles(dir, baseRef) {
