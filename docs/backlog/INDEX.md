@@ -16,14 +16,14 @@ Status: consolidated 2026-11-30 by the analyst from `docs/backlog/drafts/*.md`, 
 
 - Issues: 258 (T-001 to T-258).
 - `overnight: true`: 140.
-- Runnable on night one: 0 until HD-01, HD-02 and HD-03 are answered, T-002 is accepted and T-001 is closed by a supervised run. The earlier figures (52 reachable after T-001 and T-002; 67 with T-012 and T-117 accepted; 70 with HD-10) were not recomputed after the 2026-11-30 changes. Direction of change: T-120 and T-130 to T-133 now wait for T-117 (ADR-0001, 0004, 0005), so without T-117 the first figure drops; T-250 (shared seams) is a new first step for most M1 logic; T-160 waits for the sun fixture T-251. Accepting T-012 and T-117 before night one, as HD-03 recommends, remains the main lever.
+- Runnable on night one: 0 until T-001 is closed by a supervised run. HD-01 to HD-03 were answered and T-002 was accepted on 2026-11-30, so T-001 is unblocked; it is still supervised. The earlier figures (52 reachable after T-001 and T-002; 67 with T-012 and T-117 accepted; 70 with HD-10) were not recomputed after the 2026-11-30 changes. Direction of change: T-120 and T-130 to T-133 now wait for T-117 (ADR-0001, 0004, 0005), so without T-117 the first figure drops; T-250 (shared seams) is a new first step for most M1 logic; T-160 waits for the sun fixture T-251. Accepting T-012 and T-117 before night one, as HD-03 recommends, remains the main lever.
 - These are reachable sets, not a night's output: the driver stops at `max-prs` (25 recommended for night one) and, while all `files_hint` share the `app/src/main/` prefix, runs `:app` issues one at a time.
 
 ## Milestones
 
 ### M0 Foundation: the launcher can be built and checked without a car
 Goal for the driver: nothing below reaches a unit untested. The build exists, the stack decisions are accepted, and release builds cannot carry trackers, test code or the permission that mutes the radio.
-Order: T-002, T-001, T-250, T-003, T-004, T-005, T-006, T-007, T-252, T-008, T-009, T-010, T-011.
+Order: T-002 (done 2026-11-30), T-001, T-250, T-003, T-004, T-005, T-006, T-007, T-252, T-008, T-009, T-010, T-011 (done 2026-11-30).
 Overnight-eligible (7): T-250, T-003, T-004, T-005, T-006, T-007, T-008. T-009 is supervised because the builder allowlist cannot run `tools/` scripts. T-252 (wire the T-005 to T-007 guards into `ci.yml`) is human work because `.github/` is protected.
 
 ### M1 Home survives every ignition
@@ -70,7 +70,7 @@ Overnight-eligible (1): T-241.
 
 The longest chain to a usable home on a real unit runs through hardware and human decisions, not code:
 
-HD-01, HD-02, HD-03 answered → T-002 (accept ADR-0003, ADR-0012) → T-001 (bootstrap, supervised) → T-009 (emulator profiles) → T-010 (adb measurement script, needs a device) → T-049 (toolkit prototypes) → T-050 (measure on R1, accept ADR-0002; needs HD-07, a named weakest unit) → T-051 (token format ADR) → T-052 (tokens) → T-055 (components) → T-057 (home render) → T-060 (home design) → T-083 (glance checklist on units).
+HD-01, HD-02, HD-03 answered and T-002 (accept ADR-0003, ADR-0012) done on 2026-11-30 → T-001 (bootstrap, supervised, now unblocked) → T-009 (emulator profiles) → T-010 (adb measurement script, needs a device) → T-049 (toolkit prototypes) → T-050 (measure on R1, accept ADR-0002; needs HD-07, a named weakest unit) → T-051 (token format ADR) → T-052 (tokens) → T-055 (components) → T-057 (home render) → T-060 (home design) → T-083 (glance checklist on units).
 
 T-057 also needs T-033, T-039 and T-041 from M1, which are overnight work and finish well before T-050 on any realistic schedule. First-run setup (T-068) additionally waits for spike T-030 (default-home route on an API 26 to 28 unit). Every UI issue in M2 to M7 waits for T-050; until a reference unit is named, no UI is built.
 
@@ -79,7 +79,7 @@ T-057 also needs T-033, T-039 and T-041 from M1, which are overnight work and fi
 | id | title | area | size | risk | overnight | depends_on |
 |---|---|---|---|---|---|---|
 | T-001 | Bootstrap Android project and green CI | infra | M | low | false | T-002 |
-| T-002 | Accept ADR-0003 and ADR-0012: build baseline, modules and dependency policy | infra | S | med | false | |
+| T-002 | Accept ADR-0003 and ADR-0012: build baseline, modules and dependency policy (done 2026-11-30) | infra | S | med | false | |
 | T-003 | Fail the build on Android imports in core packages | infra | S | low | true | T-001, T-002 |
 | T-004 | Fail the build when the launcher declares the record-audio permission | system | S | low | true | T-001, T-002 |
 | T-005 | Fail the build on Play services, analytics, advertising and crash-reporting artifacts | system | S | med | true | T-001, T-002 |
@@ -88,7 +88,7 @@ T-057 also needs T-033, T-039 and T-041 from M1, which are overnight work and fi
 | T-008 | Require a provenance header on every fixture | infra | S | low | true | T-001, T-002 |
 | T-009 | Add head-unit emulator profile definitions and an AVD creation script | infra | S | low | false | T-001 |
 | T-010 | Add the adb-only measurement script | infra | M | low | false | T-009 |
-| T-011 | Accept ADR-0016: benchmark and Baseline Profile modules | infra | S | med | false | |
+| T-011 | Accept ADR-0016: benchmark and Baseline Profile modules (done 2026-11-30) | infra | S | med | false | |
 | T-012 | Accept ADR-0011: launcher state persistence and config file format | system | S | med | false | T-002 |
 | T-013 | Store launcher state with atomic writes and a last-good copy | system | M | med | true | T-001, T-002, T-012, T-250 |
 | T-014 | Version the state schema and migrate older versions forward | system | S | med | true | T-013 |
@@ -341,7 +341,7 @@ T-057 also needs T-033, T-039 and T-041 from M1, which are overnight work and fi
 
 | Gate | Decision | Unblocks directly |
 |---|---|---|
-| T-002 | Accept ADR-0003, ADR-0012 (needs HD-01, HD-02) | every code issue |
+| T-002 | Accept ADR-0003, ADR-0012 (HD-01, HD-02 answered; done 2026-11-30) | every code issue, starting with T-001 (supervised) |
 | T-012 | Accept ADR-0011 | state store, layout commit, backup format |
 | T-236 | Wheel-key spike on the owner's unit (adb only, no launcher code) | confirmed family rule (T-254), FYT adapter; tells M3 whether standard keys arrive |
 | T-251 | Sun reference values from a published almanac | sunrise and sunset (T-160) |

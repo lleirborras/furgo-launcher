@@ -40,7 +40,9 @@ test('dependency: libs.versions.toml', () => {
   const r = check({ files: ['gradle/libs.versions.toml', HOME] })
   assert.deepEqual(rules(r), ['dependency-change'])
   assert.equal(r.violations[0].action, 'needs-human')
-  assert.deepEqual(check({ files: ['gradle/libs.versions.toml'], acceptedAdrIds: ['ADR-0003'] }).violations, [])
+  // an accepted ADR no longer relaxes catalog or verification-metadata changes (ADR-0012)
+  assert.deepEqual(rules(check({ files: ['gradle/libs.versions.toml'], acceptedAdrIds: ['ADR-0003'] })), ['dependency-change'])
+  assert.deepEqual(rules(check({ files: ['gradle/verification-metadata.xml'], acceptedAdrIds: ['ADR-0012'] })), ['dependency-change'])
 })
 
 test('dependency: added lines in build.gradle', () => {

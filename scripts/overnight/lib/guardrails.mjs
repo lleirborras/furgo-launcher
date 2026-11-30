@@ -104,10 +104,15 @@ export function checkDiff({ files, diffText, meta, acceptedAdrIds = [] }) {
     if (why) add('protected-path', `${f} (${why})`, 'needs-human')
   }
 
-  if (acceptedAdrIds.length === 0) {
-    for (const f of files) {
-      if (norm(f) === 'gradle/libs.versions.toml') add('dependency-change', `${f} changed without an accepted ADR`, 'needs-human')
+  // ADR-0012: any catalog or verification-metadata change needs a human, whatever ADR the issue cites.
+  for (const f of files) {
+    const n = norm(f)
+    if (n === 'gradle/libs.versions.toml' || n === 'gradle/verification-metadata.xml') {
+      add('dependency-change', `${f} changed (ADR-0012: needs a human)`, 'needs-human')
     }
+  }
+
+  if (acceptedAdrIds.length === 0) {
     const seen = new Set()
     for (const { file, text } of added) {
       if (file && basename(file).startsWith('build.gradle') && DEP_LINE.test(text) && !seen.has(file)) {

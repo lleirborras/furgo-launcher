@@ -27,11 +27,11 @@ Create the empty Android project so CI can run: JDK 21 toolchain, Gradle wrapper
 ## Acceptance criteria
 - [ ] `./gradlew :app:assembleDebug` and `:app:testDebugUnitTest` pass locally and in CI
 - [ ] `ci-ok` and `agent-gate` checks are reported on a PR
-- [ ] applicationId and minSdk are taken from ADR-0003 (accepted in T-002) or the owner's preflight answers, not chosen by the builder
+- [ ] applicationId `com.furgo.launcher`, minSdk 26, compileSdk 36 and targetSdk 35 are taken from ADR-0003 (accepted in T-002), not chosen by the builder
 - [ ] The `app` module has no UI-toolkit dependency (neither Compose nor a Views UI library beyond the platform); ADR-0002 picks the toolkit later (T-049, T-050)
 
 ## Out of scope
 Any feature code. Choosing the UI toolkit.
 
 ## Notes
-Needs a human decision on applicationId and minSdk before it can start. See docs/workflow/preflight-checklist.md item 4. The copy of this body in `scripts/gh-bootstrap.sh` still asks for the UI toolkit and has no T-002 dependency; a human must apply the same change there (that issue is created before T-002 exists, so the dependency becomes a Notes line).
+The applicationId and SDK levels were decided by the owner on 2026-11-30 (HD-01, HD-02, ADR-0003); the run is still supervised. The copy of this body in `scripts/gh-bootstrap.sh` still asks for the UI toolkit and has no T-002 dependency; a human must apply the same change there (that issue is created before T-002 exists, so the dependency becomes a Notes line).
