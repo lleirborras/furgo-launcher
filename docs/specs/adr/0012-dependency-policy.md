@@ -1,6 +1,6 @@
 # 0012: Dependency policy and initial allow-list
 
-Status: proposed (architect, 2026-11-30). Lists the artifacts that ADR-0016 (benchmark, draft D-ENG-14) uses and gives the driver guardrail its list (`docs/workflow/implementation-workflow.md` section 7: a new dependency without an accepted ADR goes to `needs-human`).
+Status: accepted by the owner 2026-11-30 (`docs/specs/decisions-needed.md` HD-03). The allow-list includes the test stack the overnight issues assume: JUnit 4, kotlinx-coroutines-test, Robolectric and AndroidX Test. Lists the artifacts that ADR-0016 (benchmark, draft D-ENG-14) uses and gives the driver guardrail its list (`docs/workflow/implementation-workflow.md` section 7: a new dependency without an accepted ADR goes to `needs-human`).
 
 Context: The launcher must run without Play services and send nothing over the network by default (REQ-SYS-200, REQ-SYS-220), keep the APK small (NFR-PERF-008), and keep licences compatible with a project licence that is not chosen yet (REQ-ENG-048, decision HD-08). Agents cannot judge licences or size on their own during an unattended run.
 

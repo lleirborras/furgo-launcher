@@ -8,7 +8,7 @@ The owner answered HD-01 to HD-14 and HD-16. Items marked "recommendation" mean 
 
 | Item | Answer |
 |---|---|
-| HD-01 applicationId | `com.furgo.launcher`; OBD provider `com.furgo.launcher.obd`. Chosen by the orchestrator after the owner asked for a proposal; it follows the owner's existing `com.furgo.nostartstop` convention. Owner has not yet confirmed this one name. |
+| HD-01 applicationId | `com.furgo.launcher`; OBD provider `com.furgo.launcher.obd`. Proposed by the orchestrator; confirmed by the owner 2026-11-30. Follows the owner's `com.furgo.nostartstop` convention. |
 | HD-02 minSdk | API 26 |
 | HD-03 stack ADRs | Recommendation: accept ADR-0003, 0012, 0016 before night one; accept 0011 and 0005 for the state and signal issues. Acceptance still has to be written into each ADR (backlog T-002, T-012, T-117). |
 | HD-04 visibility | Public. Licence file must exist before the first push (HD-08). |
