@@ -53,7 +53,7 @@ function protectedReason(path) {
   if (p.startsWith('.claude/')) return '.claude/'
   if (p.startsWith('docs/workflow/')) return 'docs/workflow/'
   if (p.startsWith('scripts/')) return 'scripts/'
-  if (p === 'claude.md' || p.endsWith('/claude.md') || p === 'agents.md' || p === '.mcp.json') return 'agent instruction/config file'
+  if (['claude.md', 'claude.local.md', 'agents.md', '.mcp.json'].includes(base)) return 'agent instruction/config file'
   if (base.endsWith('.jks') || base.endsWith('.keystore')) return 'signing file'
   if (base.startsWith('.env')) return '.env file'
   return null

@@ -3,9 +3,22 @@ import { defaultExec } from './claude.mjs';
 
 export class GitError extends Error {}
 
+// Every driver git call runs with these, so a builder-writable config, hook or replace ref cannot change what the
+// guards read. Network and commit calls (`config: true`) keep the user's global/system config for credentials.
+const SAFE_FLAGS = [
+  '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'diff.noprefix=false',
+  '-c', 'diff.srcPrefix=a/', '-c', 'diff.dstPrefix=b/', '-c', 'diff.algorithm=myers',
+  '-c', 'diff.renames=true', '-c', 'diff.context=3',
+];
+const isolatedEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+const configEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1' });
+
+// Paths that are normally ignored and harmless; anything else ignored in a lane worktree is suspicious.
+const IGNORED_OK = /^(build\/|app\/build\/|\.gradle\/|local\.properties|\.kotlin\/)$/;
+
 export function createGit({ exec = defaultExec } = {}) {
-  async function git(dir, args, { input, allowFail = false } = {}) {
-    const res = await exec('git', args, { cwd: dir, input });
+  async function git(dir, args, { input, allowFail = false, config = false } = {}) {
+    const res = await exec('git', [...SAFE_FLAGS, ...args], { cwd: dir, input, env: config ? configEnv() : isolatedEnv() });
     if (res.code !== 0 && !allowFail) {
       throw new GitError(`git ${args.join(' ')} failed (${res.code}): ${(res.stderr ?? '').trim().slice(0, 300)}`);
     }
@@ -41,7 +54,7 @@ export function createGit({ exec = defaultExec } = {}) {
     patchIdFromDiff,
 
     async fetch(repoDir, ref) {
-      await git(repoDir, ['fetch', 'origin', ref]);
+      await git(repoDir, ['fetch', 'origin', ref], { config: true });
     },
 
     async createWorktree({ repoDir, wtRoot, issueNumber, slug, baseRef, branch, checkoutExisting = false }) {
@@ -131,6 +144,24 @@ export function createGit({ exec = defaultExec } = {}) {
       return (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
     },
 
+    /** Sha of refs/heads/<branch> on origin, read from the remote itself, not from refs a builder can rewrite. */
+    async remoteSha(dir, branch) {
+      const out = (await git(dir, ['ls-remote', 'origin', `refs/heads/${branch}`], { config: true })).stdout.trim();
+      const sha = out.split(/\s+/)[0];
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha ?? '')) throw new GitError(`origin has no ${branch}`);
+      return sha;
+    },
+
+    async resetHard(dir, ref) {
+      await git(dir, ['reset', '--hard', '-q', ref]);
+    },
+
+    /** Ignored paths (status --ignored) outside the harmless build-output allowlist. */
+    async unexpectedIgnored(dir) {
+      const out = (await git(dir, ['status', '--porcelain', '--ignored', '-z'])).stdout;
+      return out.split('\0').filter((r) => r.startsWith('!! ')).map((r) => r.slice(3)).filter((p) => !IGNORED_OK.test(p));
+    },
+
     async revParse(dir, ref) {
       return (await git(dir, ['rev-parse', '--verify', ref])).stdout.trim();
     },
@@ -142,15 +173,15 @@ export function createGit({ exec = defaultExec } = {}) {
 
     async commitAll(dir, message) {
       await git(dir, ['add', '-A']);
-      await git(dir, ['commit', '-m', message]);
+      await git(dir, ['commit', '-m', message], { config: true });
     },
 
     /** The only push in the driver: agent branches only, force only with lease. */
     async push({ dir, branch, sha, forceWithLease = false }) {
       if (!branch.startsWith('agent/')) throw new GitError(`refusing to push non-agent branch ${branch}`);
       if (sha !== undefined && !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) throw new GitError(`refusing to push non-sha ${sha}`);
-      const args = ['push', ...(forceWithLease ? ['--force-with-lease'] : []), 'origin', sha ? `${sha}:refs/heads/${branch}` : branch];
-      await git(dir, args);
+      const args = ['push', '--no-follow-tags', ...(forceWithLease ? ['--force-with-lease'] : []), 'origin', sha ? `${sha}:refs/heads/${branch}` : branch];
+      await git(dir, args, { config: true });
     },
 
     async rebase(dir, ref) {

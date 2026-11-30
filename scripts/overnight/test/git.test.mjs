@@ -7,6 +7,9 @@ import { execFileSync } from 'node:child_process';
 import { createGit, GitError } from '../lib/git.mjs';
 import { defaultExec } from '../lib/claude.mjs';
 
+const gitVersion = execFileSync('git', ['--version'], { encoding: 'utf8' }).match(/(\d+)\.(\d+)/).slice(1).map(Number);
+const hasAttrSource = gitVersion[0] > 2 || (gitVersion[0] === 2 && gitVersion[1] >= 40);
+
 let root; let origin; let repo; let wtRoot;
 const sh = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 const git = createGit({ exec: defaultExec });
@@ -156,7 +159,7 @@ test('diffStat counts symlinks', async () => {
   assert.equal(st.gitlinks, 0);
 });
 
-test('a branch-supplied .gitattributes cannot hide a binary file', async () => {
+test('a branch-supplied .gitattributes cannot hide a binary file', { skip: !hasAttrSource && 'needs git >= 2.40 for --attr-source' }, async () => {
   const wt = await newWt(31, 'attrs');
   fs.writeFileSync(path.join(wt.dir, '.gitattributes'), '* diff\n');
   fs.writeFileSync(path.join(wt.dir, 'x.bin'), Buffer.from([0, 1, 2, 0, 255, 0, 7]));
@@ -212,4 +215,61 @@ test('patchId equals the pr-gate.yml computation for ordinary diffs', async () =
   const gate = execFileSync('sh', ['-c', `git diff ${base} HEAD | git patch-id --stable | cut -d' ' -f1`], { cwd: wt.dir, encoding: 'utf8' }).trim();
   assert.match(gate, /^[0-9a-f]{40}$/);
   assert.equal(await git.patchId(wt.dir, 'origin/main'), gate);
+});
+
+const newWt2 = (n, slug) => git.createWorktree({ repoDir: repo, wtRoot, issueNumber: n, slug, baseRef: 'origin/main' });
+const gateEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+const gatePatchId = (dir) => execFileSync('sh', ['-c', 'git diff "$(git merge-base HEAD origin/main)" HEAD | git patch-id --stable | cut -d" " -f1'], { cwd: dir, encoding: 'utf8', env: gateEnv }).trim();
+
+test('patchId equals the pr-gate.yml computation for a pure rename and a rename with edits', async () => {
+  const wt = await newWt2(40, 'ren');
+  sh(wt.dir, 'mv', 'a.txt', 'renamed.txt');
+  await git.commitAll(wt.dir, 'rename');
+  assert.equal(await git.patchId(wt.dir, 'origin/main'), gatePatchId(wt.dir));
+  fs.appendFileSync(path.join(wt.dir, 'renamed.txt'), 'more\n');
+  await git.commitAll(wt.dir, 'edit');
+  assert.equal(await git.patchId(wt.dir, 'origin/main'), gatePatchId(wt.dir));
+});
+
+test('a branch-writable repo config cannot change the patch-id or the diff', async () => {
+  const wt = await newWt2(41, 'cfg');
+  fs.writeFileSync(path.join(wt.dir, 'cfg.txt'), 'a\nb\nc\nd\ne\nf\ng\nh\n');
+  await git.commitAll(wt.dir, 'cfg');
+  const want = gatePatchId(wt.dir);
+  const wantDiff = await git.diff(wt.dir, 'origin/main');
+  for (const [k, v] of [['diff.noprefix', 'true'], ['diff.algorithm', 'patience'], ['diff.context', '9'], ['diff.renames', 'false'], ['diff.srcPrefix', 'x/']]) sh(repo, 'config', k, v);
+  try {
+    assert.equal(await git.patchId(wt.dir, 'origin/main'), want);
+    assert.equal(await git.diff(wt.dir, 'origin/main'), wantDiff);
+  } finally {
+    for (const k of ['diff.noprefix', 'diff.algorithm', 'diff.context', 'diff.renames', 'diff.srcPrefix']) sh(repo, 'config', '--unset', k);
+  }
+});
+
+test('unexpectedIgnored lists planted ignored files but not build output', async () => {
+  const wt = await newWt2(42, 'ign');
+  fs.writeFileSync(path.join(wt.dir, '.gitignore'), 'build/\n.claude/settings.local.json\nCLAUDE.local.md\n');
+  await git.commitAll(wt.dir, 'ignore rules');
+  assert.deepEqual(await git.unexpectedIgnored(wt.dir), []);
+  fs.mkdirSync(path.join(wt.dir, 'build'));
+  fs.writeFileSync(path.join(wt.dir, 'build', 'out.txt'), 'x');
+  assert.deepEqual(await git.unexpectedIgnored(wt.dir), []);
+  fs.mkdirSync(path.join(wt.dir, '.claude'));
+  fs.writeFileSync(path.join(wt.dir, '.claude', 'settings.local.json'), '{}');
+  fs.writeFileSync(path.join(wt.dir, 'CLAUDE.local.md'), 'x');
+  assert.deepEqual((await git.unexpectedIgnored(wt.dir)).sort(), ['.claude/', 'CLAUDE.local.md']);
+});
+
+test('remoteSha reads origin, and push passes --no-follow-tags with an explicit sha', async () => {
+  assert.equal(await git.remoteSha(repo, 'main'), sh(origin, 'rev-parse', 'refs/heads/main').trim());
+  const calls = [];
+  const spy = createGit({ exec: async (cmd, args, o) => { calls.push({ args, env: o.env }); return { code: 0, stdout: '', stderr: '' }; } });
+  await spy.push({ dir: repo, branch: 'agent/x', sha: 'a'.repeat(40) });
+  assert.ok(calls[0].args.includes('--no-follow-tags'));
+  assert.ok(calls[0].args.includes(`${'a'.repeat(40)}:refs/heads/agent/x`));
+  await spy.diff(repo, 'b'.repeat(40)).catch(() => {});
+  const diffCall = calls.find((c) => c.args.includes('diff'));
+  assert.equal(diffCall.env.GIT_CONFIG_GLOBAL, '/dev/null');
+  assert.equal(diffCall.env.GIT_NO_REPLACE_OBJECTS, '1');
+  assert.ok(diffCall.args.includes('core.hooksPath=/dev/null') && diffCall.args.includes('core.fsmonitor=false'));
 });

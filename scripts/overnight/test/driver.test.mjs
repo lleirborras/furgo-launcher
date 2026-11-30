@@ -21,7 +21,7 @@ function metaBody(id, { deps = [], area = 'core', files = ['app/src/core/**'] } 
 function makeWorld() {
   const w = {
     issues: new Map(), prs: new Map(), comments: new Map(), version: new Map(), agents: [], writes: [], gitWrites: [],
-    pushes: [], drafts: [], createdIssues: [], mergeOrder: [], mergeShas: [], pushShas: [], branchOfDir: new Map(), sleeps: [], t: Date.UTC(2026, 11, 1, 0, 0), nextPr: 100,
+    pushes: [], drafts: [], createdIssues: [], mergeOrder: [], mergeShas: [], resets: [], pushShas: [], branchOfDir: new Map(), sleeps: [], t: Date.UTC(2026, 11, 1, 0, 0), nextPr: 100,
     files: ['app/src/core/X.kt'], reviewer: () => 'PASS', builder: null, checksPlan: null, execFail: null, branchesWithoutPr: [],
   };
   w.addIssue = (number, { labels = ['overnight'], deps, area, files, title } = {}) => {
@@ -88,7 +88,10 @@ function makeWorld() {
     diffFiles: async () => w.files,
     isClean: async () => w.dirty !== true,
     headSha: async () => w.head ?? 'sha1',
-    revParse: async (dir, ref) => { w.revParsed = true; return (ref.startsWith('refs/heads/') && w.branchRefSha) || w.head || 'sha1'; },
+    remoteSha: async () => 'base-sha',
+    resetHard: async (dir, ref) => { w.resets.push(ref); w.head = ref; },
+    unexpectedIgnored: async () => w.ignored ?? [],
+    revParse: async (dir, ref) => { w.revParsed = true; if (ref.startsWith('origin/') && w.remoteHead) return w.remoteHead; return (ref.startsWith('refs/heads/') && w.branchRefSha) || w.head || 'sha1'; },
     symbolicRef: async (dir) => w.symref ?? `refs/heads/${w.branchOfDir.get(dir)}`,
     commitAll: async () => { w.gitWrites.push('commitAll'); },
     push: async ({ branch, sha }) => { w.gitWrites.push('push'); w.pushes.push(branch); w.pushShas.push(sha); },
@@ -555,4 +558,82 @@ test('listAdrs reads accepted status from the ADR files', async () => {
     { id: 'ADR-0002', path: 'docs/specs/adr/0002-b.md', accepted: false },
   ]);
   assert.deepEqual(await listAdrs(path.join(dir, 'nope')), []);
+});
+
+const headShas = (w, pr) => botBodies(w, pr).filter((b) => b.includes('agent-verdict')).map((b) => /"head_sha":"([^"]*)"/.exec(b)[1]);
+
+test('update-branch moves the PR head: review and merge bind to the same head, no loop', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const createPr = world.gh.createPr;
+  world.gh.createPr = async (a) => { const r = await createPr(a); w.prs.get(r.number).mergeStateStatus = 'BEHIND'; return r; };
+  world.gh.updateBranch = async (n) => { const pr = w.prs.get(n); pr.headRefOid = 'sha2'; pr.mergeStateStatus = 'CLEAN'; w.remoteHead = 'sha2'; };
+  await run(world);
+  assert.deepEqual(w.mergeShas, ['sha2']);
+  assert.deepEqual(w.resets, ['sha2']);
+  assert.deepEqual(headShas(w, 100).sort(), ['sha1', 'sha1', 'sha2', 'sha2']);
+  assert.ok(!labelsOf(w, 1).includes('needs-human'));
+});
+
+test('a later push with the same patch-id (whitespace) is not merged under the old verdict', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  let bumped = false;
+  world.gh.checks = async (n) => {
+    if (!bumped) { bumped = true; w.prs.get(n).headRefOid = 'sha-ws'; w.remoteHead = 'sha-ws'; }
+    return PASS_CHECK;
+  };
+  await run(world);
+  assert.deepEqual(w.mergeShas, ['sha-ws']);
+  assert.deepEqual(headShas(w, 100).sort(), ['sha-ws', 'sha-ws', 'sha1', 'sha1']);
+});
+
+test('a head that keeps moving ends in needs-human after a bounded number of review cycles', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  let n = 0;
+  world.gh.checks = async (pr) => { const sha = `sha-m${++n}`; w.prs.get(pr).headRefOid = sha; w.remoteHead = sha; return PASS_CHECK; };
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(w.mergeShas.length, 0);
+  assert.ok(botBodies(w, 1).some((b) => /cycled/.test(b)));
+});
+
+test('an ignored settings file planted by the builder is needs-human before verify', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.ignored = ['.claude/settings.local.json'];
+  const ran = [];
+  w.execFail = (a) => { ran.push(a[1]); return null; };
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
+  assert.ok(botBodies(w, 1).some((b) => /ignored files/.test(b)));
+  assert.ok(!ran.includes('./gradlew test'));
+});
+
+test('an ignored file that appears before review stops the reviewers from running', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const createPr = world.gh.createPr;
+  world.gh.createPr = async (a) => { const r = await createPr(a); w.ignored = ['CLAUDE.local.md']; return r; };
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.deepEqual(w.agents.filter((a) => a.role !== 'builder'), []);
+});
+
+test('guards diff against the base sha resolved from the remote before the builder started', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const bases = [];
+  const stat = world.git.diffStat;
+  world.git.diffStat = async (d, b, r) => { bases.push(b); return stat(d, b, r); };
+  await run(world);
+  assert.equal(bases[0], 'base-sha');
 });

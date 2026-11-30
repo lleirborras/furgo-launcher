@@ -38,7 +38,7 @@ export function decodeVerdict(commentBody) {
   return { role: v.role, verdict: v.verdict, patch_id: v.patch_id, head_sha: v.head_sha }
 }
 
-export function evaluateGate({ comments, botLogin, patchId, requiredRoles = ROLES }) {
+export function evaluateGate({ comments, botLogin, patchId, headSha, requiredRoles = ROLES }) {
   if (!botLogin) {
     return { state: 'failure', description: 'repository variable AGENT_BOT_LOGIN is not set', latest: {} }
   }
@@ -50,7 +50,7 @@ export function evaluateGate({ comments, botLogin, patchId, requiredRoles = ROLE
     latest[v.role] = v
   }
   const missing = requiredRoles.filter((r) => !latest[r])
-  const stale = requiredRoles.filter((r) => latest[r] && latest[r].patch_id !== patchId)
+  const stale = requiredRoles.filter((r) => latest[r] && (latest[r].patch_id !== patchId || (headSha !== undefined && latest[r].head_sha !== headSha)))
   const failing = requiredRoles.filter((r) => latest[r] && latest[r].verdict !== 'PASS')
   let state = 'success'
   let description = 'reviewer and security-reviewer PASS on current diff'
