@@ -31,10 +31,13 @@ const MARKERS = [
 const DEP_LINE = /(?<![\w"'.])(?:"?(?:\w*[Ii]mplementation|api|(?:debug|release|test|androidTest)Api|compileOnly|runtimeOnly|(?:debug|release|test|androidTest)(?:Compile|Runtime)Only|annotationProcessor|ksp|kapt|classpath|coreLibraryDesugaring)"?(?:\s*\(|\s+["'\w])|(?:kotlin|alias)\s*\(|add\s*\(\s*["']\w+["']\s*,|id\s*(?:\(\s*|\s+)["'])/
 
 // Always needs a human, whatever ADR the issue cites (ADR-0012, supply-chain and build-integrity files).
-const ALWAYS_HUMAN_FILE = /(^|\/)(verification-metadata\.xml|gradle\.properties|gradlew(\.bat)?)$|^gradle\/wrapper\/|^(buildSrc|build-logic)\/|(^|\/)[\w.-]*\.versions\.toml$|(^|\/)(?!build\.gradle)[\w.-]+\.gradle(\.kts)?$/
+const ALWAYS_HUMAN_FILE = /\.(jar|aar|so|dex|apk|zip|keystore|jks)$|(^|\/)(verification-metadata\.xml|gradle\.properties|gradlew(\.bat)?)$|^gradle\/wrapper\/|^(buildSrc|build-logic)\/|(^|\/)[\w.-]*\.versions\.toml$|(^|\/)(?!build\.gradle)[\w.-]+\.gradle(\.kts)?$/
 // settings.gradle* may change modules; changes to repositories or resolution rules need a human.
 const SETTINGS_FILE = /(^|\/)settings\.gradle(\.kts)?$/
-const SETTINGS_RISK = /repositories|dependencyResolutionManagement|pluginManagement|RepositoriesMode|maven\s*[({]|mavenLocal|google\s*\(|mavenCentral|gradlePluginPortal|includeBuild|apply\s+from|buildscript/
+const SETTINGS_RISK = /sourceControl|gitRepository|buildCache|plugins\s*\{|projectDir|versionCatalogs|startParameter|\burl\b|content\s*\{|includeGroup|exclusiveContent|repositories|dependencyResolutionManagement|pluginManagement|RepositoriesMode|maven\s*[({]|mavenLocal|google\s*\(|mavenCentral|gradlePluginPortal|includeBuild|apply\s+from|buildscript/
+
+// Always a human in build.gradle*, whatever ADR the issue cites: remote or local script plugins, file dependencies, extra repositories.
+const BUILD_ALWAYS_RISK = /\bapply\s*\(?\s*from|\bfiles\s*\(|\bfileTree\s*\(|\bflatDir\b|\brepositories\s*\{|\bmaven\s*[({]|\bmavenLocal\b/
 
 const basename = (p) => p.slice(p.lastIndexOf('/') + 1)
 const norm = (p) => p.replace(/^\.?\//, '')
@@ -92,6 +95,31 @@ function addedLines(diffText) {
   return out
 }
 
+// Returns [{ file, text }] for every removed line (file taken from the old path when the file is deleted).
+function removedLines(diffText) {
+  const out = []
+  let oldFile = null
+  let file = null
+  for (const line of String(diffText ?? '').replace(/\r\n/g, '\n').split('\n')) {
+    if (line.startsWith('--- ')) {
+      const t = line.slice(4).trim()
+      oldFile = t === '/dev/null' ? null : t.replace(/^a\//, '')
+    } else if (line.startsWith('+++ ')) {
+      const t = line.slice(4).trim()
+      file = t === '/dev/null' ? oldFile : t.replace(/^b\//, '')
+    } else if (line.startsWith('-')) {
+      out.push({ file, text: line.slice(1) })
+    }
+  }
+  return out
+}
+
+// Removes block-comment spans and a trailing // comment so a dependency line cannot hide behind one.
+function stripComments(text) {
+  const s = String(text).replace(/\/\*.*?\*\//g, ' ').replace(/\/\/.*$/, '').trim()
+  return s.startsWith('*') || s.startsWith('/*') ? '' : s
+}
+
 function changedLineCount(diffText) {
   let n = 0
   for (const line of String(diffText ?? '').replace(/\r\n/g, '\n').split('\n')) {
@@ -120,10 +148,17 @@ export function checkDiff({ files, diffText, meta, acceptedAdrIds = [] }) {
     }
   }
   const settingsSeen = new Set()
-  for (const { file, text } of added) {
-    if (file && SETTINGS_FILE.test(norm(file)) && SETTINGS_RISK.test(text) && !settingsSeen.has(file)) {
+  for (const { file, text } of [...added, ...removedLines(diffText)]) {
+    if (file && SETTINGS_FILE.test(norm(file)) && SETTINGS_RISK.test(stripComments(text)) && !settingsSeen.has(file)) {
       settingsSeen.add(file)
-      add('dependency-change', `${file} changes repositories or resolution rules (ADR-0012: needs a human)`, 'needs-human')
+      add('dependency-change', `${file} changes repositories, resolution rules or build sources (ADR-0012: needs a human)`, 'needs-human')
+    }
+  }
+  const buildSeen = new Set()
+  for (const { file, text } of [...added, ...removedLines(diffText)]) {
+    if (file && basename(file).startsWith('build.gradle') && BUILD_ALWAYS_RISK.test(stripComments(text)) && !buildSeen.has(file)) {
+      buildSeen.add(file)
+      add('dependency-change', `${file} adds a script plugin, file dependency or repository (ADR-0012: needs a human)`, 'needs-human')
     }
   }
 
@@ -133,7 +168,7 @@ export function checkDiff({ files, diffText, meta, acceptedAdrIds = [] }) {
     }
     const seen = new Set()
     for (const { file, text } of added) {
-      if (file && basename(file).startsWith('build.gradle') && !/^\s*(\/\/|\*|\/\*)/.test(text) && DEP_LINE.test(text) && !seen.has(file)) {
+      if (file && basename(file).startsWith('build.gradle') && DEP_LINE.test(stripComments(text)) && !seen.has(file)) {
         seen.add(file)
         add('dependency-change', `${file} adds a dependency without an accepted ADR`, 'needs-human')
       }

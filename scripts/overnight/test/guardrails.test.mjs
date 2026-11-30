@@ -173,3 +173,29 @@ test('dependency: wider configuration names, fewer false positives', () => {
     assert.equal(r.violations.length, 0, line)
   }
 })
+
+test('dependency: comments cannot hide a dependency line', () => {
+  for (const line of ['    /**/ implementation("evil:x:1")', '    /* x */ api("a:b:1")', '    implementation("a:b:1") // fine']) {
+    const r = check({ diffText: diff('app/build.gradle.kts', [line]), files: ['app/build.gradle.kts'] })
+    assert.deepEqual(rules(r).filter((x) => x === 'dependency-change'), ['dependency-change'], line)
+  }
+})
+
+test('dependency: binaries, script plugins, file dependencies and extra repositories are always human', () => {
+  for (const f of ['app/libs/evil.aar', 'libs/x.jar', 'app/src/main/jniLibs/x.so', 'x.apk']) {
+    assert.deepEqual(rules(check({ files: [f], acceptedAdrIds: ['ADR-0003'] })), ['dependency-change'], f)
+  }
+  for (const line of ['apply(from = "https://x/y.gradle")', "apply from: 'deps.gradle'", '    implementation(files("libs/a.aar"))', '    implementation(fileTree("libs"))', '    repositories { maven { url = uri("x") } }', '    flatDir { dirs("libs") }']) {
+    const r = check({ diffText: diff('app/build.gradle.kts', [line]), files: ['app/build.gradle.kts'], acceptedAdrIds: ['ADR-0003'] })
+    assert.deepEqual(rules(r), ['dependency-change'], line)
+  }
+})
+
+test('dependency: settings sources and removed guard lines need a human', () => {
+  for (const line of ['sourceControl { gitRepository(uri("x")) }', 'buildCache { remote<HttpBuildCache> { } }', 'plugins { id("x") }', 'project(":a").projectDir = file("../a")', 'versionCatalogs { }']) {
+    const r = check({ diffText: diff('settings.gradle.kts', [line]), files: ['settings.gradle.kts'], acceptedAdrIds: ['ADR-0003'] })
+    assert.deepEqual(rules(r), ['dependency-change'], line)
+  }
+  const removed = check({ diffText: diff('settings.gradle.kts', [], ['    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)']), files: ['settings.gradle.kts'], acceptedAdrIds: ['ADR-0003'] })
+  assert.deepEqual(rules(removed), ['dependency-change'])
+})

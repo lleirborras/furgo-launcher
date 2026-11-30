@@ -17,7 +17,11 @@ done
 [ -n "$REPO" ] || { echo "--repo owner/name is required" >&2; exit 2; }
 OWNER="${REPO%%/*}"
 case "$OWNER" in *[!A-Za-z0-9-]*|-*|*-|"") echo "invalid owner login: $OWNER" >&2; exit 64;; esac
+NAME="${REPO#*/}"
+case "$REPO" in */*) ;; *) echo "--repo must be owner/name" >&2; exit 64;; esac
+case "$NAME" in *[!A-Za-z0-9._-]*|.|..|"") echo "invalid repo name: $NAME" >&2; exit 64;; esac
 [ -n "$BOT" ] || BOT="$(gh api user --jq .login)"
+case "$BOT" in *[!A-Za-z0-9-]*|-*|*-|"") echo "invalid bot login: $BOT" >&2; exit 64;; esac
 
 run() {
   if [ "$APPLY" -eq 1 ]; then "$@"; else printf '+ '; printf '%q ' "$@"; printf '\n'; fi
