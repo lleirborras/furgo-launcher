@@ -28,9 +28,13 @@ const MARKERS = [
   ['TODO:', /TODO:/],
 ]
 
-const DEP_LINE = /(?<![\w"'.])(?:\w*[Ii]mplementation|\w*[Aa]pi|\w*Only|ksp|kapt|classpath|coreLibraryDesugaring|id)(?:\s*\(|\s+["'\w])/
+const DEP_LINE = /(?<![\w"'.])(?:"?(?:\w*[Ii]mplementation|api|(?:debug|release|test|androidTest)Api|compileOnly|runtimeOnly|(?:debug|release|test|androidTest)(?:Compile|Runtime)Only|annotationProcessor|ksp|kapt|classpath|coreLibraryDesugaring)"?(?:\s*\(|\s+["'\w])|(?:kotlin|alias)\s*\(|add\s*\(\s*["']\w+["']\s*,|id\s*(?:\(\s*|\s+)["'])/
 
-const DEP_CONFIG_FILE = /(^|\/)(libs\.versions\.toml|verification-metadata\.xml|gradle\.properties|settings\.gradle(\.kts)?)$|^gradle\/wrapper\//
+// Always needs a human, whatever ADR the issue cites (ADR-0012, supply-chain and build-integrity files).
+const ALWAYS_HUMAN_FILE = /(^|\/)(verification-metadata\.xml|gradle\.properties|gradlew(\.bat)?)$|^gradle\/wrapper\/|^(buildSrc|build-logic)\/|(^|\/)[\w.-]*\.versions\.toml$|(^|\/)(?!build\.gradle)[\w.-]+\.gradle(\.kts)?$/
+// settings.gradle* may change modules; changes to repositories or resolution rules need a human.
+const SETTINGS_FILE = /(^|\/)settings\.gradle(\.kts)?$/
+const SETTINGS_RISK = /repositories|dependencyResolutionManagement|pluginManagement|RepositoriesMode|maven\s*[({]|mavenLocal|google\s*\(|mavenCentral|gradlePluginPortal|includeBuild|apply\s+from|buildscript/
 
 const basename = (p) => p.slice(p.lastIndexOf('/') + 1)
 const norm = (p) => p.replace(/^\.?\//, '')
@@ -107,18 +111,29 @@ export function checkDiff({ files, diffText, meta, acceptedAdrIds = [] }) {
     if (why) add('protected-path', `${f} (${why})`, 'needs-human')
   }
 
-  // ADR-0012: any catalog or verification-metadata change needs a human, whatever ADR the issue cites.
+  // ADR-0012: supply-chain and build-integrity files always need a human, whatever ADR the issue cites.
+  // libs.versions.toml (the main catalog) is covered by the ADR rule below plus the verification-metadata rule.
   for (const f of files) {
     const n = norm(f)
-    if (DEP_CONFIG_FILE.test(n)) {
+    if (ALWAYS_HUMAN_FILE.test(n) && basename(n) !== 'libs.versions.toml' && !SETTINGS_FILE.test(n)) {
       add('dependency-change', `${f} changed (ADR-0012: needs a human)`, 'needs-human')
+    }
+  }
+  const settingsSeen = new Set()
+  for (const { file, text } of added) {
+    if (file && SETTINGS_FILE.test(norm(file)) && SETTINGS_RISK.test(text) && !settingsSeen.has(file)) {
+      settingsSeen.add(file)
+      add('dependency-change', `${file} changes repositories or resolution rules (ADR-0012: needs a human)`, 'needs-human')
     }
   }
 
   if (acceptedAdrIds.length === 0) {
+    for (const f of files) {
+      if (basename(norm(f)) === 'libs.versions.toml') add('dependency-change', `${f} changed without an accepted ADR`, 'needs-human')
+    }
     const seen = new Set()
     for (const { file, text } of added) {
-      if (file && basename(file).startsWith('build.gradle') && DEP_LINE.test(text) && !seen.has(file)) {
+      if (file && basename(file).startsWith('build.gradle') && !/^\s*(\/\/|\*|\/\*)/.test(text) && DEP_LINE.test(text) && !seen.has(file)) {
         seen.add(file)
         add('dependency-change', `${file} adds a dependency without an accepted ADR`, 'needs-human')
       }
