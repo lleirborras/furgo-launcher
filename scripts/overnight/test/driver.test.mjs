@@ -82,6 +82,7 @@ function makeWorld() {
     patchId: async (dir) => `pid-${dirIssue(dir)}-${w.version.get(dirIssue(dir))}`,
     patchIdFromDiff: async () => 'pid-from-diff',
     diff: async () => '+++ b/app/src/core/X.kt\n+val x = 1\n',
+    diffStat: async () => ({ lines: w.statLines ?? 10, binary: 0 }),
     diffFiles: async () => w.files,
     isClean: async () => true,
     headSha: async () => 'sha1',

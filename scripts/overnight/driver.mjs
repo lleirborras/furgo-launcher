@@ -32,6 +32,8 @@ class AgentFailure extends Error {
 }
 class UsageError extends Error {}
 
+const MAX_DIFF_LINES = 20000;
+
 export function parseArgs(argv) {
   const o = { maxHours: 8, maxParallel: 3, maxPrs: 25, budgetUsd: 50, dryRun: false, once: false };
   const num = (flag, v) => {
@@ -267,6 +269,8 @@ export async function main(argv, deps = {}) {
     // Guard first, so the driver itself never runs verify commands for a rejected diff. The builder session
     // can still run ./gradlew in the worktree before this point; that needs a sandbox (see INDEX Concerns).
     if (!(await git.isClean(lane.dir))) throw new NeedsHuman('builder left uncommitted changes');
+    const stat = await git.diffStat(lane.dir, BASE_REF);
+    if (stat.lines > MAX_DIFF_LINES) throw new NeedsHuman(`diff too large to guard: ${stat.lines} changed lines (limit ${MAX_DIFF_LINES})`);
     const files = await git.diffFiles(lane.dir, BASE_REF);
     const diffText = await git.diff(lane.dir, BASE_REF);
     if (files.length === 0) throw new NeedsHuman('builder produced no diff');

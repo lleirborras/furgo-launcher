@@ -45,6 +45,8 @@ test('createWorktree makes the branch and directory, patchId and diffFiles see c
   await git.commitAll(wt.dir, 'add b');
   assert.equal(await git.isClean(wt.dir), true);
   assert.deepEqual(await git.diffFiles(wt.dir, 'origin/main'), ['b.txt']);
+  const st = await git.diffStat(wt.dir, 'origin/main');
+  assert.ok(st.lines >= 1 && st.binary === 0);
   assert.match(await git.diff(wt.dir, 'origin/main'), /\+two/);
   const id = await git.patchId(wt.dir, 'origin/main');
   assert.match(id, /^[0-9a-f]{40}$/);

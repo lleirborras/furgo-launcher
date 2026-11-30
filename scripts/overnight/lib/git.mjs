@@ -60,6 +60,20 @@ export function createGit({ exec = defaultExec } = {}) {
       return (await git(dir, ['diff', '--text', '--no-ext-diff', '--no-textconv', '--no-renames', base, 'HEAD'])).stdout;
     },
 
+    // Cheap size check before the full diff is read into memory: total changed lines and binary files.
+    async diffStat(dir, baseRef) {
+      const base = await mergeBase(dir, baseRef);
+      const out = (await git(dir, ['-c', 'core.quotePath=false', 'diff', '--numstat', '--no-renames', base, 'HEAD'])).stdout;
+      let lines = 0;
+      let binary = 0;
+      for (const l of out.split('\n').filter(Boolean)) {
+        const [a, d] = l.split('\t');
+        if (a === '-' || d === '-') binary++;
+        else lines += Number(a) + Number(d);
+      }
+      return { lines, binary };
+    },
+
     async diffFiles(dir, baseRef) {
       const base = await mergeBase(dir, baseRef);
       const out = (await git(dir, ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames', base, 'HEAD'])).stdout;
