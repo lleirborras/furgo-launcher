@@ -82,10 +82,10 @@ function makeWorld() {
     patchId: async (dir) => `pid-${dirIssue(dir)}-${w.version.get(dirIssue(dir))}`,
     patchIdFromDiff: async () => 'pid-from-diff',
     diff: async () => '+++ b/app/src/core/X.kt\n+val x = 1\n',
-    diffStat: async () => ({ lines: w.statLines ?? 10, binary: w.statBinary ?? 0, bytes: w.statBytes ?? 100, files: 1 }),
+    diffStat: async () => ({ lines: w.statLines ?? 10, binary: w.statBinary ?? 0, bytes: w.statBytes ?? 100, files: w.statFiles ?? 1, gitlinks: w.statGitlinks ?? 0 }),
     diffFiles: async () => w.files,
     isClean: async () => true,
-    headSha: async () => 'sha1',
+    headSha: async () => w.head ?? 'sha1',
     commitAll: async () => { w.gitWrites.push('commitAll'); },
     push: async ({ branch }) => { w.gitWrites.push('push'); w.pushes.push(branch); },
   };
@@ -254,7 +254,9 @@ test('guardrail violation (protected path) is needs-human without a push', async
 for (const [name, set, re] of [
   ['too many lines', (w) => { w.statLines = 20001; }, /too large to guard/],
   ['too many bytes', (w) => { w.statBytes = 6 * 1024 * 1024; }, /too large to guard/],
+  ['too many files', (w) => { w.statFiles = 1001; }, /too large to guard/],
   ['binary file', (w) => { w.statBinary = 1; }, /binary file/],
+  ['gitlink', (w) => { w.statGitlinks = 1; }, /gitlink/],
 ]) {
   test(`diff pre-check: ${name} is needs-human before any verify command or push`, async () => {
     const world = makeWorld();
@@ -270,6 +272,17 @@ for (const [name, set, re] of [
     assert.ok(!ran.includes('./gradlew test'), 'verify must not run');
   });
 }
+
+test('a commit made during verify is not pushed: needs-human', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.execFail = (a) => { if (a[1] === './gradlew test') w.head = 'unguarded-sha'; return null; };
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
+  assert.ok(botBodies(w, 1).some((b) => /changed during verify/.test(b)));
+});
 
 test('verify re-run failing after a builder claim of done is needs-human', async () => {
   const world = makeWorld();

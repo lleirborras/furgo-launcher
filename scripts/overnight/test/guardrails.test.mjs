@@ -123,7 +123,7 @@ test('unicode paths and content', () => {
 test('dependency: build and supply-chain files always need a human, whatever ADR is cited', () => {
   const files = ['build.gradle', 'app/build.gradle.kts', 'settings.gradle.kts', 'deps.gradle', 'gradle/libs.versions.toml', 'gradle/extra.versions.toml',
     'gradle/verification-metadata.xml', 'gradle.properties', 'gradle/gradle-daemon-jvm.properties', 'gradle/wrapper/gradle-wrapper.properties', 'gradlew', 'gradlew.bat',
-    'buildSrc/src/main/kotlin/x.kt', 'build-logic/a/b.kt', '.gitattributes', '.gitmodules', 'app/libs/evil.aar', 'libs/X.JAR', 'app/release.AAB', 'signing/release.p12', 'x.keystore', 'tools/wake/scenario.sh', 'local.properties', 'app/lint-baseline.xml', 'app/proguard-rules.pro', 'x.main.kts']
+    'buildSrc/src/main/kotlin/x.kt', 'build-logic/a/b.kt', '.gitattributes', '.gitmodules', 'app/libs/evil.aar', 'libs/X.JAR', 'app/release.AAB', 'signing/release.p12', 'x.keystore', 'tools/wake/scenario.sh', 'local.properties', 'app/lint-baseline.xml', 'app/proguard-rules.pro', 'x.main.kts', 'signing/app.pk8', 'certs/ca.CRT', 'gradle.lockfile', 'app/dependencies.lockfile', '.tool-versions', '.java-version', 'mise.toml']
   for (const f of files) {
     const r = check({ files: [f], acceptedAdrIds: ['ADR-0003', 'ADR-0012'] })
     assert.ok(rules(r).includes('dependency-change'), f)
@@ -140,5 +140,11 @@ test('dependency: ordinary source, resources and docs are unaffected', () => {
 test('non-ASCII paths: names from git -z reach the rules unquoted', () => {
   for (const f of ['libs/é.jar', 'buildSrc/é/x.kt', 'ünï/build.gradle.kts', '.github/workflows/é.yml']) {
     assert.ok(check({ files: [f] }).violations.length > 0, f)
+  }
+})
+
+test('protected paths match case-insensitively', () => {
+  for (const f of ['Scripts/overnight/x.mjs', '.GitHub/workflows/ci.yml', '.Claude/agents/a.md', 'Docs/Workflow/x.md']) {
+    assert.ok(rules(check({ files: [f] })).includes('protected-path'), f)
   }
 })

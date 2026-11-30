@@ -31,9 +31,10 @@ const MARKERS = [
 // scripts was tried and abandoned: every review pass found another way to hide a dependency, a repository
 // or a remote script. Relax this only once CI verifies dependencies (gradle/verification-metadata.xml on main).
 const ALWAYS_HUMAN_FILE = new RegExp([
-  '\\.(jar|aar|so|dex|apk|aab|class|war|klib|oat|vdex|odex|zip|tar|tgz|gz|7z|keystore|jks|p12|pfx|bks|pem)$',
+  '\\.(jar|aar|so|dex|apk|aab|class|war|klib|oat|vdex|odex|zip|tar|tgz|gz|7z|keystore|jks|p12|pfx|bks|pem|pk8|p8|key|der|crt|cer)$',
   '(^|/)(verification-metadata\\.xml|gradle\\.properties|gradle-daemon-jvm\\.properties|gradlew(\\.bat)?|\\.gitattributes|\\.gitmodules|libs\\.versions\\.toml)$',
   '^gradle/wrapper/',
+  '(^|/)([^/]*\\.lockfile|\\.java-version|\\.tool-versions|mise\\.toml|\\.mise\\.toml|\\.sdkmanrc)$',
   '^tools/',
   '(^|/)(local\\.properties|lint(-baseline)?\\.xml|detekt[^/]*\\.(yml|yaml|xml)|\\.editorconfig|\\.ktlint[^/]*)$',
   '[^/]*proguard[^/]*\\.pro$|(^|/)consumer-rules\\.pro$|\\.main\\.kts$',
@@ -46,7 +47,7 @@ const basename = (p) => p.slice(p.lastIndexOf('/') + 1)
 const norm = (p) => p.replace(/^\.?\//, '')
 
 function protectedReason(path) {
-  const p = norm(path)
+  const p = norm(path).toLowerCase()
   const base = basename(p)
   if (p.startsWith('.github/')) return '.github/'
   if (p.startsWith('.claude/')) return '.claude/'
