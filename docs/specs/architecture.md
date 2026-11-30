@@ -176,6 +176,7 @@ One registry table maps capabilities and plugin cost classes to minimum levels a
 | Notification listener | declared service; user enables | ADR-0006 |
 | `WRITE_SETTINGS` | special access, only when the user enables system brightness | REQ-SYS-110 |
 | `INTERNET`, `REQUEST_INSTALL_PACKAGES` | only if ADR-0014 is accepted | self-update |
+| Cleartext and TLS | cleartext off by manifest and network security config; release trusts system CAs only; network clients limit protocols to TLS 1.2+ | ADR-0003 points 2a and 3, ADR-0014 |
 | `<queries>` | launchable apps (`MAIN`/`LAUNCHER`), `HOME`, each plugin action, navigation and media candidates | package visibility without `QUERY_ALL_PACKAGES` (REQ-PLUG-111) |
 | Not requested | `QUERY_ALL_PACKAGES`, `SYSTEM_ALERT_WINDOW`, `RECORD_AUDIO`, accessibility, device admin, `RECEIVE_BOOT_COMPLETED`, any foreground service | REQ-SYS-030; ADR-0006, -007, -008; section 4 |
 | Pending a spike | Bluetooth or phone-state permissions for the call strip and Bluetooth status: none planned; spike D-MEDIA-19 decides whether the call-state source is a standard API (would need a permission) or the vendor app's notification (listener access only). OBD Bluetooth permissions live in the OBD provider APK (ADR-0009) | REQ-MEDIA-041, -042 |
@@ -214,7 +215,7 @@ Where tests run:
 | Screens | JVM screenshot tests after ADR-0002 and the screenshot ADR | after those ADRs |
 | Budgets, keys, sleep, OBD with a real adapter | reference units, recorded by tester or owner | never |
 
-The lowest emulator profile is at minSdk (proposed API 26, HD-02) and runs locally; CI stays on API 29 (`docs/workflow/ci-cd.md`).
+The lowest emulator profile is at minSdk (API 26, ADR-0003 accepted) and runs locally; CI stays on API 29 (`docs/workflow/ci-cd.md`).
 
 ## 15. Architect parameters requested by the specs
 

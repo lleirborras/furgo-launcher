@@ -1,6 +1,6 @@
 # 0016: Benchmark and Baseline Profile modules
 
-Status: proposed (architect, 2026-11-30). Closes draft D-ENG-14. Artifacts are listed in ADR-0012.
+Status: accepted by the owner 2026-11-30 (`docs/specs/decisions-needed.md` HD-03). Closes draft D-ENG-14. Artifacts are listed in ADR-0012.
 
 Context: NFR-PERF-001, -002 and -004 are measured with startup and frame metrics (REQ-ENG-020). Baseline Profiles give about 30% faster code execution where compiled, but sideloaded installs wait for background dexopt (`performance-low-end-android.md` 3.6 items 5 and 6, `official`). Emulators are discouraged for Macrobenchmark (3.11, `official`), and Macrobenchmark may not run on a battery-less head unit (3.11 caveat, `unverified`). The toolkit decision (ADR-0002) needs the same measurement method.
 
