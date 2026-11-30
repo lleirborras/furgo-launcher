@@ -84,7 +84,7 @@ function makeWorld() {
     diff: async () => '+++ b/app/src/core/X.kt\n+val x = 1\n',
     diffStat: async () => ({ lines: w.statLines ?? 10, binary: w.statBinary ?? 0, bytes: w.statBytes ?? 100, files: w.statFiles ?? 1, gitlinks: w.statGitlinks ?? 0 }),
     diffFiles: async () => w.files,
-    isClean: async () => true,
+    isClean: async () => w.dirty !== true,
     headSha: async () => w.head ?? 'sha1',
     commitAll: async () => { w.gitWrites.push('commitAll'); },
     push: async ({ branch }) => { w.gitWrites.push('push'); w.pushes.push(branch); },
@@ -282,6 +282,16 @@ test('a commit made during verify is not pushed: needs-human', async () => {
   assert.ok(labelsOf(w, 1).includes('needs-human'));
   assert.equal(issuePrs(w).length, 0);
   assert.ok(botBodies(w, 1).some((b) => /changed during verify/.test(b)));
+});
+
+test('files left uncommitted by verify are not pushed: needs-human', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.execFail = (a) => { if (a[1] === './gradlew test') w.dirty = true; return null; };
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
 });
 
 test('verify re-run failing after a builder claim of done is needs-human', async () => {

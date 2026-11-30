@@ -52,6 +52,17 @@ test('diffStat counts a committed binary file and its size', async () => {
   assert.ok(st.bytes >= 7);
 });
 
+test('diffStat counts a gitlink and the pre-image size of a deletion', async () => {
+  const wt = await git.createWorktree({ repoDir: repo, wtRoot, issueNumber: 20, slug: 'link', baseRef: 'origin/main' });
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wt.dir, encoding: 'utf8' }).trim();
+  execFileSync('git', ['update-index', '--add', '--cacheinfo', `160000,${sha},sub`], { cwd: wt.dir });
+  execFileSync('git', ['rm', '-q', 'a.txt'], { cwd: wt.dir });
+  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-q', '-m', 'gitlink and delete'], { cwd: wt.dir });
+  const st = await git.diffStat(wt.dir, 'origin/main');
+  assert.equal(st.gitlinks, 1);
+  assert.ok(st.bytes > 0);
+});
+
 test('createWorktree makes the branch and directory, patchId and diffFiles see commits', async () => {
   const wt = await git.createWorktree({ repoDir: repo, wtRoot, issueNumber: 7, slug: 'thing', baseRef: 'origin/main' });
   assert.equal(wt.branch, 'agent/issue-7-thing');
