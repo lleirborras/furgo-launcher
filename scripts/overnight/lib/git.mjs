@@ -64,7 +64,7 @@ export function createGit({ exec = defaultExec } = {}) {
     // and the total size of the changed blobs (so one huge single-line file is caught as well).
     async diffStat(dir, baseRef) {
       const base = await mergeBase(dir, baseRef);
-      const out = (await git(dir, ['-c', 'core.quotePath=false', 'diff', '--numstat', '--text', '--no-ext-diff', '--no-textconv', '--no-renames', base, 'HEAD'])).stdout;
+      const out = (await git(dir, ['-c', 'core.quotePath=false', 'diff', '--numstat', '--no-ext-diff', '--no-textconv', '--no-renames', base, 'HEAD'])).stdout;
       let lines = 0;
       let binary = 0;
       let files = 0;

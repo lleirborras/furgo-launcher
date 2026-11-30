@@ -42,6 +42,16 @@ test('diffFiles returns non-ASCII and special names byte-exact and unquoted', as
   assert.deepEqual(files, ['a b"c.txt', 'é/build.gradle.kts'].sort());
 });
 
+test('diffStat counts a committed binary file and its size', async () => {
+  const wt = await git.createWorktree({ repoDir: repo, wtRoot, issueNumber: 19, slug: 'bin', baseRef: 'origin/main' });
+  fs.writeFileSync(path.join(wt.dir, 'x.png'), Buffer.from([0, 1, 2, 0, 255, 0, 7]));
+  await git.commitAll(wt.dir, 'binary');
+  const st = await git.diffStat(wt.dir, 'origin/main');
+  assert.equal(st.binary, 1);
+  assert.equal(st.files, 1);
+  assert.ok(st.bytes >= 7);
+});
+
 test('createWorktree makes the branch and directory, patchId and diffFiles see commits', async () => {
   const wt = await git.createWorktree({ repoDir: repo, wtRoot, issueNumber: 7, slug: 'thing', baseRef: 'origin/main' });
   assert.equal(wt.branch, 'agent/issue-7-thing');
