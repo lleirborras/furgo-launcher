@@ -62,8 +62,8 @@ export function createGit({ exec = defaultExec } = {}) {
 
     async diffFiles(dir, baseRef) {
       const base = await mergeBase(dir, baseRef);
-      const out = (await git(dir, ['diff', '--name-only', '--no-renames', base, 'HEAD'])).stdout;
-      return out.split('\n').filter(Boolean);
+      const out = (await git(dir, ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames', base, 'HEAD'])).stdout;
+      return out.split('\0').filter(Boolean);
     },
 
     async status(dir) {

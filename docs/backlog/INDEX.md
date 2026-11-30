@@ -15,7 +15,7 @@ Status: consolidated 2026-11-30 by the analyst from `docs/backlog/drafts/*.md`, 
 ## Counts
 
 - Issues: 258 (T-001 to T-258).
-- `overnight: true`: 140.
+- `overnight: true`: 134 (T-004, T-005, T-006, T-007, T-058 and T-207 were set to false on 2026-11-30: they edit build files, which the driver always sends to a human).
 - Runnable on night one: 0 until T-001 is closed by a supervised run. HD-01 to HD-03 were answered and T-002 was accepted on 2026-11-30, so T-001 is unblocked; it is still supervised. The earlier figures (52 reachable after T-001 and T-002; 67 with T-012 and T-117 accepted; 70 with HD-10) were not recomputed after the 2026-11-30 changes. Direction of change: T-120 and T-130 to T-133 now wait for T-117 (ADR-0001, 0004, 0005), so without T-117 the first figure drops; T-250 (shared seams) is a new first step for most M1 logic; T-160 waits for the sun fixture T-251. Accepting T-012 and T-117 before night one, as HD-03 recommends, remains the main lever.
 - These are reachable sets, not a night's output: the driver stops at `max-prs` (25 recommended for night one) and, while all `files_hint` share the `app/src/main/` prefix, runs `:app` issues one at a time.
 
@@ -24,7 +24,7 @@ Status: consolidated 2026-11-30 by the analyst from `docs/backlog/drafts/*.md`, 
 ### M0 Foundation: the launcher can be built and checked without a car
 Goal for the driver: nothing below reaches a unit untested. The build exists, the stack decisions are accepted, and release builds cannot carry trackers, test code or the permission that mutes the radio.
 Order: T-002 (done 2026-11-30), T-001, T-250, T-003, T-004, T-005, T-006, T-007, T-252, T-008, T-009, T-010, T-011 (done 2026-11-30).
-Overnight-eligible (7): T-250, T-003, T-004, T-005, T-006, T-007, T-008. T-009 is supervised because the builder allowlist cannot run `tools/` scripts. T-252 (wire the T-005 to T-007 guards into `ci.yml`) is human work because `.github/` is protected.
+Overnight-eligible (3): T-250, T-003, T-008. T-004 to T-007 edit build files and are supervised. T-009 is supervised because the builder allowlist cannot run `tools/` scripts. T-252 (wire the T-005 to T-007 guards into `ci.yml`) is human work because `.github/` is protected.
 
 ### M1 Home survives every ignition
 Goal for the driver: after any ignition cycle, crash or power cut the same home comes back, the unit restarts the driver's apps if asked, and the launcher never invites setup work while the car moves. All logic, tested on the JVM.
@@ -34,7 +34,7 @@ Overnight-eligible (32): T-013, T-014, T-015, T-016, T-017, T-018, T-019, T-020,
 ### M2 A fast, glanceable home on the unit
 Goal for the driver: home, dock, drawer, settings and first-run setup appear on the unit, readable at a glance and quick to start, and the owner can always get back to the stock launcher.
 Order: T-049 to T-083, plus T-253 (home goldens, after T-060).
-Overnight-eligible (6): T-052, T-053, T-054, T-058, T-059, T-078.
+Overnight-eligible (5): T-052, T-053, T-054, T-059, T-078.
 
 ### M3 Music, navigation, phone and voice one tap away
 Goal for the driver: the now-playing card always controls the player shown and survives sleep, wheel keys that arrive as standard keys control it too, the driver can see which keys reach the launcher, the radio and Bluetooth apps are one tap away, and the next turn is visible on home.
@@ -54,7 +54,7 @@ Overnight-eligible (14): T-160, T-161, T-162, T-166, T-167, T-168, T-169, T-170,
 ### M6 Honest engine data from a cheap OBD adapter
 Goal for the driver: with an ELM327-class adapter the driver sees engine values with their age, gets one clear alert for overheating or a weak battery, and every drive is logged with no start button.
 Order: T-188 to T-226, plus T-257 (fake ELM327 defect profiles, after T-209) and T-256 (OBD add-on entries in the picker, after T-206).
-Overnight-eligible (31): T-190, T-191, T-192, T-193, T-194, T-195, T-196, T-198, T-199, T-200, T-201, T-202, T-203, T-204, T-207, T-208, T-209, T-210, T-211, T-212, T-213, T-214, T-215, T-216, T-217, T-218, T-219, T-220, T-221, T-256, T-257.
+Overnight-eligible (30): T-190, T-191, T-192, T-193, T-194, T-195, T-196, T-198, T-199, T-200, T-201, T-202, T-203, T-204, T-208, T-209, T-210, T-211, T-212, T-213, T-214, T-215, T-216, T-217, T-218, T-219, T-220, T-221, T-256, T-257.
 
 ### M7 Head-unit integration beyond standard keys
 Goal for the driver: wheel buttons that arrive through vendor paths also control the player on screen, and installers see at a glance what the unit gives the launcher.
@@ -81,10 +81,10 @@ T-057 also needs T-033, T-039 and T-041 from M1, which are overnight work and fi
 | T-001 | Bootstrap Android project and green CI | infra | M | low | false | T-002 |
 | T-002 | Accept ADR-0003 and ADR-0012: build baseline, modules and dependency policy (done 2026-11-30) | infra | S | med | false | |
 | T-003 | Fail the build on Android imports in core packages | infra | S | low | true | T-001, T-002 |
-| T-004 | Fail the build when the launcher declares the record-audio permission | system | M | low | true | T-001, T-002 |
-| T-005 | Fail the build on Play services, analytics, advertising and crash-reporting artifacts | system | S | med | true | T-001, T-002 |
-| T-006 | Keep harness code out of release builds | infra | S | med | true | T-001, T-002 |
-| T-007 | Fail the build when the release APK exceeds the size budget | infra | S | low | true | T-001, T-002 |
+| T-004 | Fail the build when the launcher declares the record-audio permission | system | M | low | false | T-001, T-002 |
+| T-005 | Fail the build on Play services, analytics, advertising and crash-reporting artifacts | system | S | med | false | T-001, T-002 |
+| T-006 | Keep harness code out of release builds | infra | S | med | false | T-001, T-002 |
+| T-007 | Fail the build when the release APK exceeds the size budget | infra | S | low | false | T-001, T-002 |
 | T-008 | Require a provenance header on every fixture | infra | S | low | true | T-001, T-002 |
 | T-009 | Add head-unit emulator profile definitions and an AVD creation script | infra | S | low | false | T-001 |
 | T-010 | Add the adb-only measurement script | infra | M | low | false | T-009 |
@@ -135,7 +135,7 @@ T-057 also needs T-033, T-039 and T-041 from M1, which are overnight work and fi
 | T-055 | Build the Tier D component set | design | M | med | false | T-052 |
 | T-056 | Decide the JVM screenshot-test library | infra | S | med | false | T-050 |
 | T-057 | Render home slots with placeholders, missing-app state, recent slot and page control | core | M | med | false | T-033, T-039, T-041, T-055 |
-| T-058 | Add the screenshot test rule for every head-unit profile in day and night themes | infra | M | med | true | T-009, T-056, T-057 |
+| T-058 | Add the screenshot test rule for every head-unit profile in day and night themes | infra | M | med | false | T-009, T-056, T-057 |
 | T-059 | Check touch-target and label sizes at every profile and driver side | infra | S | low | true | T-058 |
 | T-060 | Apply the home design to the slot renderer | core | M | med | false | T-057 |
 | T-061 | Build the dock and quick settings panel | core | M | med | false | T-027, T-034, T-036, T-041, T-055 |
@@ -284,7 +284,7 @@ T-057 also needs T-033, T-039 and T-041 from M1, which are overnight work and fi
 | T-204 | Model the warning-light tile and its parked-only code list | vehicle | S | low | true | T-024, T-123, T-194 |
 | T-205 | Render the warning-light tile, code list and alert presentation | vehicle | M | med | false | T-055, T-198, T-204 |
 | T-206 | Accept ADR-0009: OBD provider packaging, process and memory budget | vehicle | S | med | false | T-117 |
-| T-207 | Create the :vehicle-obd module and parse ELM327 responses | vehicle | M | low | true | T-001, T-002, T-206 |
+| T-207 | Create the :vehicle-obd module and parse ELM327 responses | vehicle | M | low | false | T-001, T-002, T-206 |
 | T-208 | Decode standard PIDs and adapter voltage | vehicle | S | low | true | T-207 |
 | T-209 | Build the fake ELM327 core | vehicle | M | low | true | T-207 |
 | T-210 | Enforce the read-only command allow-list | vehicle | S | med | true | T-207 |
@@ -447,7 +447,7 @@ These requirement IDs are verified by issues whose `spec` is another file, so th
 - `scripts/overnight/lib/yaml-lite.mjs` rejects an unquoted list item containing `: `. ADR-gate verify lines therefore use `'^Status:.accepted'` instead of `'^Status: accepted'`.
 - The builder allowlist (`scripts/overnight/lib/claude.mjs`) permits `./gradlew`, `git`, `ls`, `cat`, `find`, `grep` and `test` only. Every overnight issue verifies with `./gradlew`; issues whose verify runs a `tools/` script are supervised.
 - T-001 fixed in `docs/backlog/T-001-*.md` on 2026-11-30: no UI toolkit, `depends_on: [T-002]`. The copy in `scripts/gh-bootstrap.sh` still asks for "the UI toolkit" and cannot close until a human applies the same change there (with the T-002 dependency as a Notes line, because T-002 is not yet an issue when the bootstrap runs).
-- `scripts/overnight/lib/guardrails.mjs` (lines 107 to 118) checks new dependencies only while no ADR is accepted. After T-002 any `libs.versions.toml` change passes. A human must change it to parse added coordinates and compare them with the ADR-0012 allow-list, with `needs-human` for anything not listed.
+- `scripts/overnight/lib/guardrails.mjs` fails closed on build and supply-chain files (`*.gradle*`, catalogs, `verification-metadata.xml`, `gradle.properties`, wrapper, `gradlew*`, `buildSrc/`, `build-logic/`, `tools/`, `.gitattributes`, binaries, lint and R8 configs). Issues that edit those files are `overnight: false`. Open: builder and reviewer sessions still run `./gradlew` on the host with write access; they need a sandbox or a fresh `GRADLE_USER_HOME` per lane before an unattended night.
 - `scripts/check-specs.sh` reads only `docs/specs/*.md` and only `- REQ-` bullets; requirements in `docs/specs/design/` or written as `* REQ-` escape it, and backlog references are not checked. Human fix: glob `docs/specs/**/*.md`, accept `[-*] ` bullets, add a backlog pass.
 - `docs/workflow/issue-schema.md` says `requirements` needs at least one ID, but `issue.mjs` allows an empty list for `area: infra` and spikes (T-001, T-002, T-003, T-250 use it). A human should document the exception in the schema.
 - Preflight (human): pre-download the Robolectric android-all jars for every SDK level the tests use, so the first unattended night needs no network for them (T-078).

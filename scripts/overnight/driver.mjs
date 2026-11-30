@@ -264,7 +264,8 @@ export async function main(argv, deps = {}) {
   }
 
   async function verifyAndGuard(lane, builderResult, vars) {
-    // Guard first: a build script or dependency the guard would reject must not run on the driver host.
+    // Guard first, so the driver itself never runs verify commands for a rejected diff. The builder session
+    // can still run ./gradlew in the worktree before this point; that needs a sandbox (see INDEX Concerns).
     if (!(await git.isClean(lane.dir))) throw new NeedsHuman('builder left uncommitted changes');
     const files = await git.diffFiles(lane.dir, BASE_REF);
     const diffText = await git.diff(lane.dir, BASE_REF);
