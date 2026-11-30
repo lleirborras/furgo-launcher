@@ -1,6 +1,6 @@
 # [system] Fail the build when the launcher declares the record-audio permission
 
-Labels: type:chore, area:system, size:M, risk:low, overnight
+Labels: type:chore, area:system, size:M, risk:low, needs-human
 
 ```agent-meta
 id: T-004
@@ -10,7 +10,7 @@ depends_on: [T-001, T-002]
 area: system
 size: M
 risk: low
-overnight: true
+overnight: false
 files_hint:
   - app/build.gradle*
   - app/src/main/AndroidManifest.xml
@@ -41,3 +41,5 @@ Dependency denylist (T-005). CI workflow changes in `.github/`.
 
 ## Notes
 No new dependency. Evidence: `docs/research/carwebguru.md` section 9 (8227L units). The "no audio focus on start" half of REQ-SYS-030 is verified in T-073.
+
+Not overnight: it edits build or supply-chain files, which the driver always sends to a human (ADR-0012, fail closed). Relax once CI verifies dependencies.

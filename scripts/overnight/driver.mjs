@@ -264,14 +264,7 @@ export async function main(argv, deps = {}) {
   }
 
   async function verifyAndGuard(lane, builderResult, vars) {
-    const tails = [];
-    for (const cmd of lane.issue.meta.verify) {
-      const r = await exec('bash', ['-lc', cmd], { cwd: lane.dir, timeoutMs: 30 * 60000 });
-      const tail = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').slice(-15).join('\n');
-      tails.push({ cmd, exit: r.code, tail });
-      if (r.code !== 0) throw new NeedsHuman(`verify failed after builder reported done: \`${cmd}\` exit ${r.code}\n${tail}`);
-    }
-    lane.verification = tails;
+    // Guard first: a build script or dependency the guard would reject must not run on the driver host.
     if (!(await git.isClean(lane.dir))) throw new NeedsHuman('builder left uncommitted changes');
     const files = await git.diffFiles(lane.dir, BASE_REF);
     const diffText = await git.diff(lane.dir, BASE_REF);
@@ -280,6 +273,14 @@ export async function main(argv, deps = {}) {
     if (violations.length) {
       throw new NeedsHuman(`guardrail violation: ${violations.map((v) => `${v.rule} (${v.detail})`).join('; ')}`);
     }
+    const tails = [];
+    for (const cmd of lane.issue.meta.verify) {
+      const r = await exec('bash', ['-lc', cmd], { cwd: lane.dir, timeoutMs: 30 * 60000 });
+      const tail = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').slice(-15).join('\n');
+      tails.push({ cmd, exit: r.code, tail });
+      if (r.code !== 0) throw new NeedsHuman(`verify failed after builder reported done: \`${cmd}\` exit ${r.code}\n${tail}`);
+    }
+    lane.verification = tails;
     return builderResult;
   }
 

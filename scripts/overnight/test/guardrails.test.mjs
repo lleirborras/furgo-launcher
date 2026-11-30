@@ -36,31 +36,6 @@ test('protected paths', () => {
   assert.equal(check({ files: ['docs/specs/a.md', 'app/scripts/x.kt', 'my.environment'] }).violations.length, 0)
 })
 
-test('dependency: libs.versions.toml', () => {
-  const r = check({ files: ['gradle/libs.versions.toml', HOME] })
-  assert.deepEqual(rules(r), ['dependency-change'])
-  assert.equal(r.violations[0].action, 'needs-human')
-  // an accepted ADR clears the catalog rule but never the verification-metadata rule (ADR-0012)
-  assert.deepEqual(check({ files: ['gradle/libs.versions.toml'], acceptedAdrIds: ['ADR-0003'] }).violations, [])
-  assert.deepEqual(rules(check({ files: ['gradle/verification-metadata.xml'], acceptedAdrIds: ['ADR-0012'] })), ['dependency-change'])
-})
-
-test('dependency: added lines in build.gradle', () => {
-  for (const line of ['    implementation("com.x:y:1.0")', "    implementation 'com.x:y:1.0'", '    api(libs.foo)', '    ksp(libs.room)', '    kapt libs.x', '    testImplementation(libs.junit)']) {
-    const r = check({ diffText: diff('app/build.gradle.kts', [line]), files: ['app/build.gradle.kts'] })
-    assert.deepEqual(rules(r).filter((x) => x === 'dependency-change'), ['dependency-change'], line)
-  }
-  const ok = check({ diffText: diff('app/build.gradle.kts', ['    implementation(libs.x)']), files: ['app/build.gradle.kts'], acceptedAdrIds: ['ADR-0001'] })
-  assert.equal(ok.violations.length, 0)
-})
-
-test('dependency: removed lines, other lines and other files do not count', () => {
-  const d = diff('app/build.gradle.kts', ['    minSdk = 26', '    buildConfigField("String", "api", "x")'], ['    implementation(libs.old)'])
-  assert.equal(check({ diffText: d, files: ['app/build.gradle.kts'] }).violations.length, 0)
-  const other = diff('app/src/main/java/x/home/Foo.kt', ['    implementation(libs.x)'])
-  assert.equal(check({ diffText: other }).violations.length, 0)
-})
-
 test('diff size: S limit 300, M limit 800', () => {
   const lines = (n) => Array.from({ length: n }, (_, i) => `val a${i} = ${i}`)
   assert.equal(check({ diffText: diff(HOME, lines(300)) }).violations.length, 0)
@@ -145,57 +120,19 @@ test('unicode paths and content', () => {
   assert.deepEqual(checkDiff({ files: [f], diffText: diff(f, ['val s = "ñ ✓"']), meta, acceptedAdrIds: [] }), { violations: [] })
 })
 
-test('dependency: always-human build-integrity files', () => {
-  for (const f of ['gradle.properties', 'gradle/wrapper/gradle-wrapper.properties', 'gradlew', 'gradlew.bat', 'buildSrc/src/main/kotlin/x.kt', 'build-logic/a/b.kt', 'gradle/extra.versions.toml', 'deps.gradle', 'app/gradle/verification-metadata.xml']) {
-    assert.deepEqual(rules(check({ files: [f], acceptedAdrIds: ['ADR-0012'] })), ['dependency-change'], f)
-  }
-  for (const f of ['build.gradle', 'app/build.gradle.kts', 'settings.gradle.kts']) {
-    assert.deepEqual(check({ files: [f], acceptedAdrIds: ['ADR-0012'] }).violations, [], f)
-  }
-})
-
-test('dependency: settings.gradle include is fine, repository changes need a human', () => {
-  const ok = check({ diffText: diff('settings.gradle.kts', ['include(":vehicle-obd")']), files: ['settings.gradle.kts'], acceptedAdrIds: ['ADR-0003'] })
-  assert.deepEqual(ok.violations, [])
-  for (const line of ['    maven { url = uri("https://x") }', '  repositories {', '  repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)', 'apply from: "x.gradle"']) {
-    const r = check({ diffText: diff('settings.gradle.kts', [line]), files: ['settings.gradle.kts'], acceptedAdrIds: ['ADR-0003'] })
-    assert.deepEqual(rules(r), ['dependency-change'], line)
+test('dependency: build and supply-chain files always need a human, whatever ADR is cited', () => {
+  const files = ['build.gradle', 'app/build.gradle.kts', 'settings.gradle.kts', 'deps.gradle', 'gradle/libs.versions.toml', 'gradle/extra.versions.toml',
+    'gradle/verification-metadata.xml', 'gradle.properties', 'gradle/gradle-daemon-jvm.properties', 'gradle/wrapper/gradle-wrapper.properties', 'gradlew', 'gradlew.bat',
+    'buildSrc/src/main/kotlin/x.kt', 'build-logic/a/b.kt', '.gitattributes', '.gitmodules', 'app/libs/evil.aar', 'libs/X.JAR', 'app/release.AAB', 'signing/release.p12', 'x.keystore']
+  for (const f of files) {
+    const r = check({ files: [f], acceptedAdrIds: ['ADR-0003', 'ADR-0012'] })
+    assert.ok(rules(r).includes('dependency-change'), f)
+    assert.ok(r.violations.every((v) => v.action === 'needs-human'), f)
   }
 })
 
-test('dependency: wider configuration names, fewer false positives', () => {
-  for (const line of ['    runtimeOnly("x:y:1")', '    debugImplementation(libs.x)', '    classpath("x:y:1")', '    id("com.x.plugin")', '    kotlin("plugin.serialization")', '    alias(libs.plugins.x)', '    "implementation"("a:b:1")', '    add("implementation", "a:b:1")']) {
-    const r = check({ diffText: diff('app/build.gradle.kts', [line]), files: ['app/build.gradle.kts'] })
-    assert.deepEqual(rules(r).filter((x) => x === 'dependency-change'), ['dependency-change'], line)
+test('dependency: ordinary source, resources and docs are unaffected', () => {
+  for (const f of ['app/src/main/java/x/home/Foo.kt', 'app/src/test/java/x/FooTest.kt', 'app/src/main/res/xml/network_security_config.xml', 'docs/specs/a.md', 'app/gradle_notes.txt', 'my.gradle.notes.md']) {
+    assert.equal(check({ files: [f] }).violations.length, 0, f)
   }
-  for (const line of ['    // keep the id stable', '    // Only runs in release', '    readOnly(true)', '    targetApi(26)', '    * implementation notes', '    minSdk = 26']) {
-    const r = check({ diffText: diff('app/build.gradle.kts', [line]), files: ['app/build.gradle.kts'] })
-    assert.equal(r.violations.length, 0, line)
-  }
-})
-
-test('dependency: comments cannot hide a dependency line', () => {
-  for (const line of ['    /**/ implementation("evil:x:1")', '    /* x */ api("a:b:1")', '    implementation("a:b:1") // fine']) {
-    const r = check({ diffText: diff('app/build.gradle.kts', [line]), files: ['app/build.gradle.kts'] })
-    assert.deepEqual(rules(r).filter((x) => x === 'dependency-change'), ['dependency-change'], line)
-  }
-})
-
-test('dependency: binaries, script plugins, file dependencies and extra repositories are always human', () => {
-  for (const f of ['app/libs/evil.aar', 'libs/x.jar', 'app/src/main/jniLibs/x.so', 'x.apk']) {
-    assert.deepEqual(rules(check({ files: [f], acceptedAdrIds: ['ADR-0003'] })), ['dependency-change'], f)
-  }
-  for (const line of ['apply(from = "https://x/y.gradle")', "apply from: 'deps.gradle'", '    implementation(files("libs/a.aar"))', '    implementation(fileTree("libs"))', '    repositories { maven { url = uri("x") } }', '    flatDir { dirs("libs") }']) {
-    const r = check({ diffText: diff('app/build.gradle.kts', [line]), files: ['app/build.gradle.kts'], acceptedAdrIds: ['ADR-0003'] })
-    assert.deepEqual(rules(r), ['dependency-change'], line)
-  }
-})
-
-test('dependency: settings sources and removed guard lines need a human', () => {
-  for (const line of ['sourceControl { gitRepository(uri("x")) }', 'buildCache { remote<HttpBuildCache> { } }', 'plugins { id("x") }', 'project(":a").projectDir = file("../a")', 'versionCatalogs { }']) {
-    const r = check({ diffText: diff('settings.gradle.kts', [line]), files: ['settings.gradle.kts'], acceptedAdrIds: ['ADR-0003'] })
-    assert.deepEqual(rules(r), ['dependency-change'], line)
-  }
-  const removed = check({ diffText: diff('settings.gradle.kts', [], ['    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)']), files: ['settings.gradle.kts'], acceptedAdrIds: ['ADR-0003'] })
-  assert.deepEqual(rules(removed), ['dependency-change'])
 })

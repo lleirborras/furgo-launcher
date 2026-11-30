@@ -1,6 +1,6 @@
 # [system] Fail the build on Play services, analytics, advertising and crash-reporting artifacts
 
-Labels: type:chore, area:system, size:S, risk:med, overnight
+Labels: type:chore, area:system, size:S, risk:med, needs-human
 
 ```agent-meta
 id: T-005
@@ -10,7 +10,7 @@ depends_on: [T-001, T-002]
 area: system
 size: S
 risk: med
-overnight: true
+overnight: false
 files_hint:
   - app/build.gradle*
   - build-logic/**
@@ -31,3 +31,5 @@ Plugin APKs (separate packages). CI workflow changes (a human adds the task to `
 
 ## Notes
 The draft marked this needs-human because no list existed; ADR-0012 now provides it, and T-002 accepts it. The task name is a proposal.
+
+Not overnight: it edits build or supply-chain files, which the driver always sends to a human (ADR-0012, fail closed). Relax once CI verifies dependencies.

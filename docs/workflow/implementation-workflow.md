@@ -146,7 +146,7 @@ Checked by the driver on every PR diff, not trusted to agents.
 | Guardrail | Action on violation |
 |---|---|
 | Protected paths: `.github/`, `.claude/`, `docs/workflow/`, `scripts/`, signing files, `*.jks`, `*.keystore`, any file named `.env*` | `needs-human`, no merge |
-| New dependency (changes to `gradle/libs.versions.toml` or `build.gradle*` dependencies) without a referenced accepted ADR | `needs-human` |
+| Any change to a build or supply-chain file: `*.gradle`, `*.gradle.kts`, `*.versions.toml`, `verification-metadata.xml`, `gradle.properties`, `gradle/wrapper/**`, `gradlew*`, `buildSrc/**`, `build-logic/**`, `.gitattributes`, `.gitmodules`, or a committed binary (jar, aar, so and similar). Fails closed whatever ADR is cited; line-matching on build scripts was tried and abandoned (ADR-0012) | `needs-human` |
 | Diff larger than 2× the issue's size class | Block; ask the builder to split via `needs_human` |
 | Files outside `files_hint` and tests | Warn in the PR; if more than 5 files, `needs-human` |
 | Any secret pattern in the diff (token, key block) | Block, `needs-human`, never push |

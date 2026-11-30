@@ -1,6 +1,6 @@
 # [infra] Fail the build when the release APK exceeds the size budget
 
-Labels: type:chore, area:infra, size:S, risk:low, overnight
+Labels: type:chore, area:infra, size:S, risk:low, needs-human
 
 ```agent-meta
 id: T-007
@@ -10,7 +10,7 @@ depends_on: [T-001, T-002]
 area: infra
 size: S
 risk: low
-overnight: true
+overnight: false
 files_hint:
   - app/build.gradle*
 verify:
@@ -29,3 +29,5 @@ Adding the task to `ci.yml` (human; `.github/` is protected).
 
 ## Notes
 Uses an unsigned release build; no signing material.
+
+Not overnight: it edits build or supply-chain files, which the driver always sends to a human (ADR-0012, fail closed). Relax once CI verifies dependencies.
