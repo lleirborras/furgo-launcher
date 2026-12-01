@@ -5,6 +5,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Planted manifests are not named AndroidManifest.xml: CodeQL's java/android/debuggable-attribute-enabled
+ * matches that file name and would flag the planted debuggable fixtures.
+ */
+private const val FIXTURE_MANIFEST = "merged-manifest.xml"
+
 /** REQ-SYS-030; ADR-0003 points 2a and 4. */
 class ManifestHygieneTest {
     private val moduleDir = File(checkNotNull(System.getProperty("hygiene.moduleDir")))
@@ -13,11 +19,11 @@ class ManifestHygieneTest {
 
     private fun fixture(name: String, release: Boolean = false): List<Violation> {
         val dir = File(fixtures, name)
-        assertTrue("missing fixture $name", File(dir, "AndroidManifest.xml").isFile)
+        assertTrue("missing fixture $name", File(dir, FIXTURE_MANIFEST).isFile)
         return ManifestHygieneChecker(
             listOf(File(dir, "res/xml"), File(fixtures, "clean/res/xml")),
             File(dir, "src"),
-        ).check(File(dir, "AndroidManifest.xml"), release)
+        ).check(File(dir, FIXTURE_MANIFEST), release)
     }
 
     private fun assertFails(name: String, rule: Rule, release: Boolean = false) {
@@ -97,7 +103,7 @@ class ManifestHygieneTest {
     @Test
     fun everyRuleHasAFailingFixture() {
         val covered = fixtures.listFiles { f ->
-            f.isDirectory && f.name != "clean" && File(f, "AndroidManifest.xml").isFile
+            f.isDirectory && f.name != "clean" && File(f, FIXTURE_MANIFEST).isFile
         }!!.flatMap { fixture(it.name, release = true).map { v -> v.rule } }.toSet()
         // RESOURCE_UNRESOLVED and OVERLAYABLE_RESOURCE come from the resource table, which only
         // proto fixtures can express; see aliasInPackagedTableIsRejected, overlayableResourceIsRejected and
