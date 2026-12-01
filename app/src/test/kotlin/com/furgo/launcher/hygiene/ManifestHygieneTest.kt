@@ -1,0 +1,663 @@
+package com.furgo.launcher.hygiene
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Planted manifests are not named AndroidManifest.xml: CodeQL's java/android/debuggable-attribute-enabled
+ * matches that file name and would flag the planted debuggable fixtures.
+ */
+private const val FIXTURE_MANIFEST = "merged-manifest.xml"
+
+/** REQ-SYS-030; ADR-0003 points 2a and 4. */
+class ManifestHygieneTest {
+    private val moduleDir = File(checkNotNull(System.getProperty("hygiene.moduleDir")))
+    private val srcDir = File(moduleDir, "src")
+    private val fixtures = File(moduleDir, "src/test/resources/hygiene")
+
+    private fun fixture(name: String, release: Boolean = false): List<Violation> {
+        val dir = File(fixtures, name)
+        assertTrue("missing fixture $name", File(dir, FIXTURE_MANIFEST).isFile)
+        return ManifestHygieneChecker(
+            listOf(File(dir, "res/xml"), File(fixtures, "clean/res/xml")),
+            File(dir, "src"),
+        ).check(File(dir, FIXTURE_MANIFEST), release)
+    }
+
+    private fun assertFails(name: String, rule: Rule, release: Boolean = false) {
+        val rules = fixture(name, release).map { it.rule }.toSet()
+        assertEquals("fixture $name", setOf(rule), rules)
+    }
+
+    @Test
+    fun cleanFixturePasses() = assertEquals(emptyList<Violation>(), fixture("clean"))
+
+    @Test
+    fun recordAudioFails() = assertFails("record_audio", Rule.RECORD_AUDIO)
+
+    @Test
+    fun systemAlertWindowFails() = assertFails("system_alert_window", Rule.SYSTEM_ALERT_WINDOW)
+
+    @Test
+    fun receiveBootCompletedFails() = assertFails("receive_boot_completed", Rule.RECEIVE_BOOT_COMPLETED)
+
+    @Test
+    fun foregroundServiceFails() = assertFails("foreground_service", Rule.FOREGROUND_SERVICE)
+
+    @Test
+    fun foregroundServiceTypeFails() = assertFails("foreground_service_type", Rule.FOREGROUND_SERVICE)
+
+    @Test
+    fun allowBackupTrueFails() = assertFails("allow_backup_true", Rule.ALLOW_BACKUP)
+
+    @Test
+    fun allowBackupMissingFails() = assertFails("allow_backup_missing", Rule.ALLOW_BACKUP)
+
+    @Test
+    fun cleartextInManifestFails() = assertFails("cleartext_manifest", Rule.CLEARTEXT_MANIFEST)
+
+    @Test
+    fun cleartextInConfigFails() = assertFails("cleartext_config", Rule.CLEARTEXT_CONFIG)
+
+    @Test
+    fun userCaInBaseConfigFails() = assertFails("user_ca_base", Rule.USER_CA_OUTSIDE_DEBUG)
+
+    @Test
+    fun missingNetworkConfigFileFails() = assertFails("network_config_missing", Rule.NETWORK_CONFIG_MISSING)
+
+    @Test
+    fun missingExtractionRulesFileFails() = assertFails("extraction_file_missing", Rule.BACKUP_FILE_MISSING)
+
+    @Test
+    fun missingFullBackupFileFails() = assertFails("full_backup_file_missing", Rule.BACKUP_FILE_MISSING)
+
+    @Test
+    fun extractionWithoutCloudBackupFails() = assertFails("extraction_no_cloud", Rule.EXTRACTION_SECTION_MISSING)
+
+    @Test
+    fun extractionWithoutDeviceTransferFails() =
+        assertFails("extraction_no_transfer", Rule.EXTRACTION_SECTION_MISSING)
+
+    @Test
+    fun extractionWithIncludeFails() = assertFails("extraction_include", Rule.EXTRACTION_INCLUDE)
+
+    @Test
+    fun extractionMissingDomainFails() = assertFails("extraction_missing_domain", Rule.EXTRACTION_EXCLUDE_MISSING)
+
+    @Test
+    fun fullBackupWithIncludeFails() = assertFails("full_backup_include", Rule.FULL_BACKUP_INCLUDE)
+
+    @Test
+    fun fullBackupMissingDomainFails() =
+        assertFails("full_backup_missing_domain", Rule.FULL_BACKUP_EXCLUDE_MISSING)
+
+    @Test
+    fun debuggableReleaseFails() = assertFails("debuggable_release", Rule.DEBUGGABLE_RELEASE, release = true)
+
+    @Test
+    fun debuggableIsIgnoredForDebugVariant() =
+        assertEquals(emptyList<Violation>(), fixture("debuggable_release", release = false))
+
+    @Test
+    fun everyRuleHasAFailingFixture() {
+        val covered = fixtures.listFiles { f ->
+            f.isDirectory && f.name != "clean" && File(f, FIXTURE_MANIFEST).isFile
+        }!!.flatMap { fixture(it.name, release = true).map { v -> v.rule } }.toSet()
+        // RESOURCE_UNRESOLVED and OVERLAYABLE_RESOURCE come from the resource table, which only
+        // proto fixtures can express; see aliasInPackagedTableIsRejected, overlayableResourceIsRejected and
+        // prvAttributeFirstCannotShadowTheAndroidOne (MANIFEST_ATTRIBUTE_ID_MISMATCH).
+        assertEquals(Rule.entries.toSet() - Rule.RESOURCE_UNRESOLVED - Rule.OVERLAYABLE_RESOURCE - Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, covered)
+    }
+
+    @Test
+    fun includeAtRootOfExtractionRulesFails() {
+        val rules = fixture("extraction_include_root").map { it.rule }.toSet()
+        assertEquals(setOf(Rule.EXTRACTION_INCLUDE, Rule.EXTRACTION_SECTION_UNKNOWN), rules)
+    }
+
+    @Test
+    fun duplicateExtractionSectionFails() =
+        assertFails("extraction_duplicate_cloud", Rule.EXTRACTION_SECTION_DUPLICATE)
+
+    @Test
+    fun releaseSourceSetOverlayFails() = assertFails("shadow_release_overlay", Rule.SHADOWED_XML_RESOURCE)
+
+    @Test
+    fun qualifierDirOverlayFails() = assertFails("shadow_qualifier_dir", Rule.SHADOWED_XML_RESOURCE)
+
+    @Test
+    fun doctypeIsRejectedWithoutReadingFiles() {
+        val v = fixture("xml_doctype")
+        assertEquals(setOf(Rule.XML_REJECTED), v.map { it.rule }.toSet())
+        assertTrue(v.none { it.detail.contains("SENTINEL") })
+    }
+
+    @Test
+    fun valuesAliasInSourceSetFails() = assertFails("shadow_values_alias", Rule.SHADOWED_XML_RESOURCE)
+
+    @Test
+    fun unrelatedQualifierXmlIsNotFlagged() = assertEquals(emptyList<Violation>(), fixture("shadow_unrelated_name"))
+
+    @Test
+    fun testSourceSetsAreNotScanned() = assertEquals(emptyList<Violation>(), fixture("shadow_test_source_set"))
+
+    @Test
+    fun debuggableWithOddCaseOrWhitespaceFails() {
+        assertFails("debuggable_release_spaced", Rule.DEBUGGABLE_RELEASE, release = true)
+        assertFails("debuggable_release_upper", Rule.DEBUGGABLE_RELEASE, release = true)
+    }
+
+    @Test
+    fun cleartextWithOddCaseOrWhitespaceFails() {
+        assertFails("cleartext_domain_upper", Rule.CLEARTEXT_CONFIG)
+        assertFails("cleartext_domain_spaced", Rule.CLEARTEXT_CONFIG)
+    }
+
+    @Test
+    fun crossPlatformTransferSectionFails() =
+        assertFails("extraction_cross_platform", Rule.EXTRACTION_SECTION_UNKNOWN)
+
+    @Test
+    fun prefixedIncludeIsStillAnIncludeAndForeign() {
+        val rules = fixture("foreign_ns_include").map { it.rule }.toSet()
+        assertEquals(setOf(Rule.FULL_BACKUP_INCLUDE, Rule.XML_FOREIGN_NAMESPACE), rules)
+    }
+
+    @Test
+    fun prefixedAttributeIsForeign() = assertFails("foreign_ns_attribute", Rule.XML_FOREIGN_NAMESPACE)
+
+    private fun proto(name: String) = ProtoApk.open(File(fixtures, "proto/$name.pb.ap_"))
+
+    private fun packaged(apk: ProtoApk, release: Boolean) =
+        ManifestHygieneChecker(ApkResources(apk)).checkPackaged({ apk.manifest() }, release)
+
+    private fun rules(violations: List<Violation>) = violations.map { it.rule }.toSet()
+
+    private val nscPath = "res/xml/network_security_config.xml"
+    private val extractionPath = "res/xml/data_extraction_rules.xml"
+
+    private fun cert(src: String) = PbW.el("certificates", attrs = listOf(PbW.attr("src", value = src)))
+
+    private fun anchors(vararg certs: ByteArray) = PbW.el("trust-anchors", children = certs.toList())
+
+    private fun base(extraAttrs: List<ByteArray> = emptyList(), cert: ByteArray = cert("system")) = PbW.el(
+        "base-config",
+        attrs = listOf(PbW.attr("cleartextTrafficPermitted", bool = false)) + extraAttrs,
+        children = listOf(anchors(cert)),
+    )
+
+    private val debugOverrides = PbW.el("debug-overrides", children = listOf(anchors(cert("system"), cert("user"))))
+
+    private fun nscDoc(vararg parts: ByteArray) = PbW.el("network-security-config", children = parts.toList())
+
+    private fun excludes(rootPath: String = ".") = ManifestHygieneChecker.DOMAINS.map { d ->
+        PbW.el(
+            "exclude",
+            attrs = listOf(PbW.attr("domain", value = d), PbW.attr("path", value = if (d == "root") rootPath else ".")),
+        )
+    }
+
+    private fun extractionDoc(rootPath: String = ".") = PbW.el(
+        "data-extraction-rules",
+        children = listOf(
+            PbW.el("cloud-backup", children = excludes(rootPath)),
+            PbW.el("device-transfer", children = excludes()),
+        ),
+    )
+
+    private fun application(
+        debuggable: Boolean? = null,
+        cleartext: ByteArray = PbW.androidAttr("usesCleartextTraffic", bool = false),
+        extraAttrs: List<ByteArray> = emptyList(),
+        extraChildren: List<ByteArray> = emptyList(),
+        allowBackup: List<ByteArray> = listOf(PbW.androidAttr("allowBackup", bool = false)),
+    ) =
+        PbW.el(
+            "manifest",
+            children = extraChildren + listOf(
+                PbW.el(
+                    "application",
+                    attrs = allowBackup + listOfNotNull(
+                        cleartext,
+                        PbW.androidAttr("networkSecurityConfig", ref = 0x7f010002),
+                        PbW.androidAttr("dataExtractionRules", ref = 0x7f010001),
+                        PbW.androidAttr("fullBackupContent", ref = 0x7f010000),
+                        debuggable?.let { PbW.androidAttr("debuggable", bool = it) },
+                    ) + extraAttrs,
+                ),
+            ),
+        )
+
+    @Test
+    fun realCleanReleaseApkPasses() = assertEquals(emptyList<Violation>(), packaged(proto("clean-release"), release = true))
+
+    @Test
+    fun realCleanDebugApkPassesOnlyAsDebug() {
+        assertEquals(emptyList<Violation>(), packaged(proto("clean-debug"), release = false))
+        assertEquals(setOf(Rule.DEBUGGABLE_RELEASE), rules(packaged(proto("clean-debug"), release = true)))
+    }
+
+    @Test
+    fun plantedCleanDocumentsPass() {
+        val apk = proto("clean-release").with(nscPath, nscDoc(base(), debugOverrides)).with(extractionPath, extractionDoc())
+        assertEquals(emptyList<Violation>(), packaged(apk, release = true))
+    }
+
+    @Test
+    fun namespaceDeclarationCannotReparentAnElement() {
+        val domain = PbW.el(
+            "domain-config",
+            decls = listOf("z" to "urn:z"),
+            attrs = listOf(PbW.attr("cleartextTrafficPermitted", bool = false)),
+            children = listOf(anchors(cert("user"))),
+        )
+        val apk = proto("clean-release").with(nscPath, nscDoc(base(), debugOverrides, domain))
+        assertEquals(setOf(Rule.USER_CA_OUTSIDE_DEBUG, Rule.XML_FOREIGN_NAMESPACE), rules(packaged(apk, true)))
+    }
+
+    @Test
+    fun newlineInAttributeValueCannotHideAUserCa() {
+        val forged = listOf(PbW.attr("zz", value = "\nE: debug-overrides (line=1)"))
+        val apk = proto("clean-release").with(nscPath, nscDoc(base(forged, cert("user")), debugOverrides))
+        assertEquals(setOf(Rule.USER_CA_OUTSIDE_DEBUG), rules(packaged(apk, true)))
+    }
+
+    @Test
+    fun newlineInAttributeValueCannotForgeARawValue() {
+        val apk = proto("clean-release").with(extractionPath, extractionDoc("zz\" (Raw: \".\")\nq"))
+        assertEquals(setOf(Rule.EXTRACTION_EXCLUDE_MISSING), rules(packaged(apk, true)))
+    }
+
+    @Test
+    fun forgedLaterAttributeCannotOverrideTheRealOne() {
+        val forged = listOf(PbW.attr("zz", value = "\nA: cleartextTrafficPermitted=false\nA: yy="))
+        val apk = proto("clean-release").with(
+            nscPath,
+            nscDoc(
+                PbW.el(
+                    "base-config",
+                    attrs = listOf(PbW.attr("cleartextTrafficPermitted", bool = true)) + forged,
+                    children = listOf(anchors(cert("system"))),
+                ),
+                debugOverrides,
+            ),
+        )
+        assertEquals(setOf(Rule.CLEARTEXT_CONFIG), rules(packaged(apk, true)))
+    }
+
+    @Test
+    fun compiledBooleanIsReadNotTheSourceString() {
+        val sourceSaysFalse = PbW.attr("cleartextTrafficPermitted", value = "false", bool = true)
+        val apk = proto("clean-release").with(
+            nscPath,
+            nscDoc(PbW.el("base-config", attrs = listOf(sourceSaysFalse), children = listOf(anchors(cert("system")))), debugOverrides),
+        )
+        assertEquals(setOf(Rule.CLEARTEXT_CONFIG), rules(packaged(apk, true)))
+    }
+
+    @Test
+    fun packagedManifestDebuggableFailsEvenWhenMergedTextIsClean() {
+        val clean = proto("clean-release").with("AndroidManifest.xml", application())
+        assertEquals(emptyList<Violation>(), packaged(clean, release = true))
+        val debuggable = proto("clean-release").with("AndroidManifest.xml", application(debuggable = true))
+        assertEquals(setOf(Rule.DEBUGGABLE_RELEASE), rules(packaged(debuggable, release = true)))
+    }
+
+    @Test
+    fun packagedManifestWithBackupOrCleartextFails() {
+        val apk = proto("clean-release")
+            .with("AndroidManifest.xml", application(cleartext = PbW.androidAttr("usesCleartextTraffic", bool = true)))
+        assertEquals(setOf(Rule.CLEARTEXT_MANIFEST), rules(packaged(apk, release = true)))
+    }
+
+    private fun entries(nsc: List<ByteArray>) = PbW.table(
+        listOf(
+            Triple(0, "backup_rules", listOf(PbW.fileValue("res/xml/backup_rules.xml"))),
+            Triple(1, "data_extraction_rules", listOf(PbW.fileValue(extractionPath))),
+            Triple(2, "network_security_config", nsc),
+            Triple(3, "permissive", listOf(PbW.fileValue("res/xml/permissive.xml"))),
+        ),
+    )
+
+    @Test
+    fun aliasInPackagedTableIsRejected() {
+        val apk = proto("clean-release").with("resources.pb", entries(listOf(PbW.refValue(0x7f010003))))
+        assertEquals(setOf(Rule.RESOURCE_UNRESOLVED), rules(packaged(apk, release = true)))
+    }
+
+    @Test
+    fun qualifiedConfigurationInPackagedTableIsRejected() {
+        val two = listOf(PbW.fileValue(nscPath), PbW.fileValue("res/xml-v26/network_security_config.xml", qualified = true))
+        val apk = proto("clean-release").with("resources.pb", entries(two))
+        assertEquals(setOf(Rule.RESOURCE_UNRESOLVED), rules(packaged(apk, release = true)))
+        val only = listOf(PbW.fileValue(nscPath, qualified = true))
+        val apk2 = proto("clean-release").with("resources.pb", entries(only))
+        assertEquals(setOf(Rule.RESOURCE_UNRESOLVED), rules(packaged(apk2, release = true)))
+    }
+
+    @Test
+    fun resolvingByNameUsesTheSameTable() {
+        val apk = proto("clean-release")
+        val v = mutableListOf<Violation>()
+        val resolution = ApkResources(apk).resolve("@xml/network_security_config", v)!!
+        assertEquals("network_security_config", resolution.name)
+        assertEquals(1, resolution.docs.size)
+        assertEquals(emptyList<Violation>(), v)
+    }
+
+    @Test
+    fun malformedProtobufIsRejected() {
+        val truncated = byteArrayOf(0x0a, 0x7f)
+        for (path in listOf(nscPath, extractionPath, "resources.pb", "AndroidManifest.xml")) {
+            val apk = proto("clean-release").with(path, truncated)
+            assertTrue("$path: ${packaged(apk, true)}", rules(packaged(apk, true)).contains(Rule.XML_REJECTED))
+        }
+    }
+
+    @Test
+    fun duplicateAttributeIsRejectedAndTextIsIgnored() {
+        val dup = nscDoc(PbW.el("base-config", attrs = listOf(PbW.attr("a", value = "1"), PbW.attr("a", value = "2"))))
+        assertEquals(setOf(Rule.XML_REJECTED), rules(packaged(proto("clean-release").with(nscPath, dup), true)))
+        val withText = nscDoc(
+            base(),
+            debugOverrides,
+            PbW.el("domain-config", children = listOf(PbW.el("domain", children = listOf(PbW.str(2, "example.com"))))),
+        )
+        assertEquals(emptyList<Violation>(), packaged(proto("clean-release").with(nscPath, withText), true))
+    }
+
+    @Test
+    fun unsupportedWireTypeIsRejected() {
+        try {
+            Pb.parse(byteArrayOf(0x0b))
+            org.junit.Assert.fail("expected ProtoException")
+        } catch (e: ProtoException) {
+            assertTrue(e.message!!.contains("wire type"))
+        }
+    }
+
+    @Test
+    fun missingAapt2AndMissingLinkedResourcesFailClosed() {
+        for (path in listOf(null, "/nonexistent/aapt2")) {
+            try {
+                Aapt2.locate(path)
+                org.junit.Assert.fail("expected AssertionError")
+            } catch (e: AssertionError) {
+                assertTrue(e.message!!.contains("aapt2 not found"))
+            }
+        }
+        try {
+            Aapt2.convert(File("/nonexistent/aapt2"), File("/nonexistent/x.ap_"))
+            org.junit.Assert.fail("expected AssertionError")
+        } catch (e: AssertionError) {
+            assertTrue(e.message!!.contains("linked resources not found"))
+        }
+    }
+
+    private fun excludesWith(vararg rootAttrs: ByteArray) = listOf(
+        PbW.el("exclude", attrs = rootAttrs.toList()),
+    ) + ManifestHygieneChecker.DOMAINS.drop(1).map { d ->
+        PbW.el("exclude", attrs = listOf(PbW.attr("domain", value = d), PbW.attr("path", value = ".")))
+    }
+
+    private fun permutations(items: List<ByteArray>): List<List<ByteArray>> =
+        if (items.size <= 1) listOf(items)
+        else items.indices.flatMap { i -> permutations(items.filterIndexed { j, _ -> j != i }).map { listOf(items[i]) + it } }
+
+    @Test
+    fun androidNamespacedPathCannotStandInForThePlainOne() {
+        val domain = PbW.attr("domain", value = "root")
+        val plain = PbW.attr("path", value = "x")
+        val android = PbW.androidAttr("path", value = ".")
+        val padding = listOf(PbW.attr("q", value = "1"), PbW.attr("r", value = "1"))
+        for (order in permutations(listOf(domain, plain, android) + padding)) {
+            val doc = PbW.el(
+                "data-extraction-rules",
+                children = listOf(
+                    PbW.el("cloud-backup", children = excludesWith(*order.toTypedArray())),
+                    PbW.el("device-transfer", children = excludes()),
+                ),
+            )
+            val rules = rules(packaged(proto("clean-release").with(extractionPath, doc), true))
+            assertEquals(setOf(Rule.EXTRACTION_EXCLUDE_MISSING, Rule.ANDROID_NS_ATTRIBUTE), rules)
+        }
+    }
+
+    @Test
+    fun stringOnlyBooleanIsNotFalse() {
+        val stringFalse = PbW.attr("cleartextTrafficPermitted", value = "false")
+        val apk = proto("clean-release").with(
+            nscPath,
+            nscDoc(PbW.el("base-config", attrs = listOf(stringFalse), children = listOf(anchors(cert("system")))), debugOverrides),
+        )
+        assertEquals(setOf(Rule.CLEARTEXT_CONFIG), rules(packaged(apk, true)))
+        val manifest = proto("clean-release").with(
+            "AndroidManifest.xml",
+            application(cleartext = PbW.androidAttr("usesCleartextTraffic", value = "false")),
+        )
+        assertEquals(setOf(Rule.CLEARTEXT_MANIFEST), rules(packaged(manifest, true)))
+        val debuggable = proto("clean-release").with("AndroidManifest.xml", application(debuggable = null))
+        assertEquals(emptyList<Violation>(), packaged(debuggable, true))
+    }
+
+    @Test
+    fun compiledItemOfAnotherKindIsNotFalse() {
+        val odd = PbW.len(4, PbW.str(2, "cleartextTrafficPermitted"), PbW.str(3, "false"), PbW.len(6, PbW.len(7, PbW.vi(6, 0))))
+        val apk = proto("clean-release").with(
+            nscPath,
+            nscDoc(PbW.el("base-config", attrs = listOf(odd), children = listOf(anchors(cert("system")))), debugOverrides),
+        )
+        assertEquals(setOf(Rule.CLEARTEXT_CONFIG), rules(packaged(apk, true)))
+    }
+
+    @Test
+    fun rootElementMustBeExactlyTheExpectedOne() {
+        val nsc = proto("clean-release").with(nscPath, PbW.el("network-security-configz", children = listOf(base(), debugOverrides)))
+        assertEquals(setOf(Rule.XML_ROOT_UNEXPECTED), rules(packaged(nsc, true)))
+        val extraction = proto("clean-release").with(
+            extractionPath,
+            PbW.el("data-extraction-rulez", children = listOf(PbW.el("cloud-backup", children = excludes()), PbW.el("device-transfer", children = excludes()))),
+        )
+        assertEquals(setOf(Rule.XML_ROOT_UNEXPECTED), rules(packaged(extraction, true)))
+        val namespaced = proto("clean-release").with(
+            extractionPath,
+            PbW.el(
+                "data-extraction-rules",
+                ns = "urn:z",
+                children = listOf(PbW.el("cloud-backup", children = excludes()), PbW.el("device-transfer", children = excludes())),
+            ),
+        )
+        assertEquals(setOf(Rule.XML_ROOT_UNEXPECTED, Rule.XML_FOREIGN_NAMESPACE), rules(packaged(namespaced, true)))
+    }
+
+    @Test
+    fun overlayableResourceIsRejected() {
+        val apk = proto("clean-release").with(
+            "resources.pb",
+            PbW.table(
+                listOf(
+                    Triple(0, "backup_rules", listOf(PbW.fileValue("res/xml/backup_rules.xml"))),
+                    Triple(1, "data_extraction_rules", listOf(PbW.fileValue(extractionPath))),
+                    Triple(2, "network_security_config", listOf(PbW.fileValue(nscPath))),
+                ),
+                overlayable = setOf(2),
+            ),
+        )
+        assertEquals(setOf(Rule.OVERLAYABLE_RESOURCE), rules(packaged(apk, true)))
+    }
+
+    @Test
+    fun knownFieldWithWrongWireTypeAndRepeatedSingularFieldAreRejected() {
+        val wrongWire = PbW.vi(3, 1) // element name sent as a varint
+        val repeated = PbW.str(3, "a") + PbW.str(3, "b")
+        for (bytes in listOf(PbW.len(1, wrongWire), PbW.len(1, repeated))) {
+            try {
+                XmlProto.decode(bytes)
+                org.junit.Assert.fail("expected ProtoException")
+            } catch (e: ProtoException) {
+                assertTrue(e.message!!, e.message!!.contains("wire type") || e.message!!.contains("repeated"))
+            }
+        }
+    }
+
+    @Test
+    fun excessiveDepthAndInvalidUtf8AreRejected() {
+        var deep = PbW.el("e")
+        repeat(70) { deep = PbW.el("e", children = listOf(deep)) }
+        try {
+            XmlProto.decode(deep)
+            org.junit.Assert.fail("expected ProtoException")
+        } catch (e: ProtoException) {
+            assertTrue(e.message!!.contains("too deep"))
+        }
+        val badUtf8 = PbW.len(1, PbW.len(3, byteArrayOf(0xff.toByte(), 0xfe.toByte())))
+        try {
+            XmlProto.decode(badUtf8)
+            org.junit.Assert.fail("expected a decoding failure")
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            // fail closed: checkPackaged and ApkResources turn any exception into XML_REJECTED
+        }
+    }
+
+    @Test
+    fun androidNamespaceAttributeInRuleFileFails() = assertFails("android_ns_attribute", Rule.ANDROID_NS_ATTRIBUTE)
+
+    @Test
+    fun androidPathNextToPlainPathFails() {
+        val rules = rules(fixture("android_path_instead_of_plain"))
+        assertEquals(setOf(Rule.FULL_BACKUP_EXCLUDE_MISSING, Rule.ANDROID_NS_ATTRIBUTE), rules)
+    }
+
+    @Test
+    fun wrongRootElementInRuleFileFails() {
+        assertFails("root_unexpected_extraction", Rule.XML_ROOT_UNEXPECTED)
+        assertFails("root_unexpected_backup", Rule.XML_ROOT_UNEXPECTED)
+        val namespaced = rules(fixture("root_namespaced"))
+        assertEquals(setOf(Rule.XML_ROOT_UNEXPECTED, Rule.XML_FOREIGN_NAMESPACE), namespaced)
+    }
+
+    private val prv = "http://schemas.android.com/apk/prv/res/android"
+
+    private fun manifestApk(apk: String = "clean-release", build: () -> ByteArray) = proto(apk).with("AndroidManifest.xml", build())
+
+    @Test
+    fun prvDebuggableCannotHideAReleaseDebuggable() {
+        val m = manifestApk { application(extraAttrs = listOf(PbW.attr("debuggable", ns = prv, bool = true, id = 0x0101000f))) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE), rules(packaged(m, release = true)))
+    }
+
+    @Test
+    fun prvAttributeFirstCannotShadowTheAndroidOne() {
+        val m = manifestApk {
+            application(allowBackup = listOf(PbW.attr("allowBackup", ns = prv, bool = true, id = 0x01010280), PbW.androidAttr("allowBackup", bool = false)))
+        }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(m, true)))
+    }
+
+    @Test
+    fun prvNetworkSecurityConfigIsRejected() {
+        val m = manifestApk { application(extraAttrs = listOf(PbW.attr("networkSecurityConfig", ns = prv, ref = 0x7f010003, id = 0x01010527))) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(m, true)))
+    }
+
+    @Test
+    fun prvNameOnAPermissionCannotHideRecordAudio() {
+        val permission = PbW.el(
+            "uses-permission",
+            attrs = listOf(
+                PbW.androidAttr("name", value = "android.permission.HARMLESS", id = 0x01010003),
+                PbW.attr("name", ns = prv, value = "android.permission.RECORD_AUDIO", id = 0x01010003),
+            ),
+        )
+        val m = manifestApk { application(extraChildren = listOf(permission)) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(m, true)))
+    }
+
+    @Test
+    fun toolsAttributeAndForeignElementAreRejectedInThePackagedManifest() {
+        val tools = manifestApk { application(extraAttrs = listOf(PbW.attr("node", ns = ManifestHygieneChecker.TOOLS_NS, value = "merge"))) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE), rules(packaged(tools, true)))
+        val element = manifestApk { application(extraChildren = listOf(PbW.el("thing", ns = "urn:z"))) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE), rules(packaged(element, true)))
+    }
+
+    @Test
+    fun androidAttributeWithTheWrongOrNoResourceIdIsRejected() {
+        val wrong = manifestApk { application(allowBackup = listOf(PbW.androidAttr("allowBackup", bool = false, id = 0x01010001))) }
+        assertEquals(setOf(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(wrong, true)))
+        val none = manifestApk { application(allowBackup = listOf(PbW.attr("allowBackup", ns = ManifestHygieneChecker.ANDROID_NS, bool = false))) }
+        assertEquals(setOf(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(none, true)))
+    }
+
+    @Test
+    fun prvDebuggableInTheMergedTextManifestFails() = assertFails("manifest_prv_debuggable", Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, release = true)
+
+    @Test
+    fun prvAttributeFirstInTheMergedTextManifestFails() = assertFails("manifest_prv_allowbackup_first", Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE)
+
+    @Test
+    fun prvNetworkSecurityConfigInTheMergedTextManifestFails() = assertFails("manifest_prv_nsc", Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE)
+
+    @Test
+    fun prvNameOnAPermissionInTheMergedTextManifestFails() = assertFails("manifest_prv_permission_name", Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE)
+
+    @Test
+    fun toolsAttributeIsAllowedInTheMergedTextManifestOnly() = assertEquals(emptyList<Violation>(), fixture("manifest_tools_attr"))
+
+    @Test
+    fun variantSettingsAreReadStrictly() {
+        val props = mapOf(
+            "hygiene.variant.freeDebug.release" to "false",
+            "hygiene.variant.freeDebug.manifest" to "/a;b|c/m.xml",
+            "hygiene.variant.freeDebug.resources" to "/a;b|c/r.ap_",
+        )
+        val v = Variant.read("freeDebug", props::get)
+        assertEquals(false, v.release)
+        assertEquals("/a;b|c/m.xml", v.manifest)
+        for (bad in listOf("yes", "True", "", "1")) {
+            try {
+                Variant.read("freeDebug", (props + ("hygiene.variant.freeDebug.release" to bad))::get)
+                org.junit.Assert.fail("expected a failure for release=$bad")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message!!.contains("true or false"))
+            }
+        }
+    }
+
+    /** End to end on the real build: every variant AGP reports, with its packaged manifest and resources. */
+    @Test
+    fun everyBuiltVariantPasses() {
+        val names = System.getProperties().stringPropertyNames()
+            .filter { it.startsWith("hygiene.variant.") && it.endsWith(".release") }
+            .map { it.removePrefix("hygiene.variant.").removeSuffix(".release") }.sorted()
+        val variants = names.map { Variant.read(it, System::getProperty) }
+        assertTrue("a release and a non-release variant must be reported", variants.any { it.release } && variants.any { !it.release })
+        val aapt2 = Aapt2.locate(System.getProperty("hygiene.aapt2"))
+        val failures = variants.associate { variant ->
+            val apk = Aapt2.convert(aapt2, File(variant.resources))
+            val checker = ManifestHygieneChecker(ApkResources(apk), srcDir)
+            variant.name to (
+                checker.check(File(variant.manifest), variant.release) +
+                    checker.checkPackaged({ apk.manifest() }, variant.release)
+                )
+        }.filterValues { it.isNotEmpty() }
+        assertEquals(emptyMap<String, List<Violation>>(), failures)
+    }
+}
+
+/** One variant as passed by `androidComponents.onVariants`, one system property per setting. */
+data class Variant(val name: String, val release: Boolean, val manifest: String, val resources: String) {
+    companion object {
+        fun read(name: String, get: (String) -> String?): Variant {
+            fun value(key: String) = requireNotNull(get("hygiene.variant.$name.$key")) { "missing hygiene.variant.$name.$key" }
+            val release = when (val token = value("release")) {
+                "true" -> true
+                "false" -> false
+                else -> throw IllegalArgumentException("hygiene.variant.$name.release must be true or false, was '$token'")
+            }
+            return Variant(name, release, value("manifest"), value("resources"))
+        }
+    }
+}
