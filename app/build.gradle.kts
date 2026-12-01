@@ -81,3 +81,17 @@ tasks.withType<Test>().configureEach {
         fileTree(layout.projectDirectory.dir("src")) { include("*/res/xml*/**", "*/res/values*/**") },
     ).withPropertyName("hygieneSourceRes").withPathSensitivity(PathSensitivity.RELATIVE)
 }
+
+// FixtureProvenanceTest scans files outside the module; declare them as inputs so that a
+// fixture-only change re-runs the unit tests instead of being served from the build cache.
+tasks.withType<Test>().configureEach {
+    inputs.files(
+        fileTree(rootDir) {
+            include(
+                "**/fixtures/**", "**/Fixtures/**", "**/fixture/**", "**/Fixture/**", "**/testFixtures/**",
+                "**/*.provenance", "tools/avd/**", "tools/AVD/**",
+            )
+            exclude(".git/**", ".gradle/**", ".claude/**", ".idea/**", ".kotlin/**", "build/**", "*/build/**", "**/node_modules/**")
+        },
+    ).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("fixtureProvenanceScan")
+}
