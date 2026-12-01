@@ -1,4 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
+import org.gradle.api.attributes.Attribute
 import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
@@ -82,34 +83,47 @@ tasks.withType<Test>().configureEach {
     ).withPropertyName("hygieneSourceRes").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
-// CorePackageRule reads the main sources and every compiled output on the test classpath; the paths come from here, not the working directory.
-// Classpath entries that Gradle lists but no compiler created (no Java test sources) are dropped here; the guard fails on any other missing path.
+// CorePackageRule reads every source set except test* and androidTest* and every compiled output on the test classpath; the paths come from here, not the working directory.
+// Classpath entries that Gradle lists but no compiler created (no Java test sources) are dropped here, so the guard never sees a missing path; the tests' non-vacuity assertions fail instead.
 tasks.withType<Test>().configureEach {
     val moduleDir = projectDir.absolutePath
     jvmArgumentProviders.add(
         CommandLineArgumentProvider { listOf("-Dcoreguard.moduleDir=$moduleDir", "-Dcoreguard.classpath=${classpath.files.filter { it.exists() }.joinToString(File.pathSeparator)}") },
     )
     inputs.files(
-        fileTree(layout.projectDirectory.dir("src")) { include("main/**", "debug/**", "release/**") },
+        fileTree(layout.projectDirectory.dir("src")) { include("*/**"); exclude("test*/**", "androidTest*/**") },
     ).withPropertyName("coreGuardSources").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
-// AGP has no release unit-test task, so the compiled classes of every variant are handed to the guard separately.
-// The compile task names are AGP-internal: recheck them on every AGP upgrade. Directories a compiler did not create
-// (no Java sources) are left out here; the guard fails on any other missing path.
+// AGP has no release unit-test task, so the compiled classes of every variant are handed to the guard separately, through the public
+// ScopedArtifacts API (PROJECT scope, CLASSES): the module's final class directories, without incremental caches. The jars of the
+// variant's runtime classpath are handed over as well (-Dcoreguard.variant.<name>.jars), so release-only dependencies are scanned.
+abstract class CoreGuardClasses : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val dirs: ListProperty<Directory>
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val jars: ListProperty<RegularFile>
+    @TaskAction fun nothing() = Unit
+}
 androidComponents {
     onVariants { variant ->
         val name = variant.name
         val cap = name.replaceFirstChar { it.uppercase() }
+        val holder = tasks.register<CoreGuardClasses>("coreGuardClasses$cap")
+        variant.artifacts.forScope(com.android.build.api.variant.ScopedArtifacts.Scope.PROJECT)
+            .use(holder).toGet(com.android.build.api.artifact.ScopedArtifact.CLASSES, CoreGuardClasses::jars, CoreGuardClasses::dirs)
+        val dependencyJars = variant.runtimeConfiguration.incoming.artifactView {
+            attributes { attribute(Attribute.of("artifactType", String::class.java), "android-classes-jar") }
+        }.files
         tasks.withType<Test>().configureEach {
-            val compiled = provider {
-                listOf("compile${cap}Kotlin", "compile${cap}JavaWithJavac").map { tasks.named(it).get().outputs.files }
-            }
-            inputs.files(compiled).withPropertyName("coreGuardClasses$cap").withPathSensitivity(PathSensitivity.RELATIVE)
+            inputs.files(holder.map { it.dirs }, holder.map { it.jars }).withPropertyName("coreGuardClasses$cap").withPathSensitivity(PathSensitivity.RELATIVE)
+            inputs.files(dependencyJars).withPropertyName("coreGuardJars$cap").withPathSensitivity(PathSensitivity.NAME_ONLY)
             jvmArgumentProviders.add(
                 CommandLineArgumentProvider {
-                    val dirs = compiled.get().flatMap { it.files }.filter { it.isDirectory }
-                    listOf("-Dcoreguard.variant.$name.classes=" + dirs.joinToString(File.pathSeparator) { it.absolutePath })
+                    val dirs = holder.get().dirs.get().map { it.asFile }.filter { it.isDirectory }
+                    val jars = holder.get().jars.get().map { it.asFile } + dependencyJars.files.filter { it.isFile }
+                    listOf(
+                        "-Dcoreguard.variant.$name.classes=" + dirs.joinToString(File.pathSeparator) { it.absolutePath },
+                        "-Dcoreguard.variant.$name.jars=" + jars.joinToString(File.pathSeparator) { it.absolutePath },
+                    )
                 },
             )
         }

@@ -6,34 +6,43 @@ import java.util.zip.ZipFile
 
 /**
  * ADR-0003 point 7 and architecture.md section 3: `com.furgo.launcher.core.*` depends on nothing Android and on
- * nothing outside `core` (`ui` and `platform` depend on `core`, never the reverse). There is no exception list.
+ * nothing outside `core` (`ui` and `platform` depend on `core`, never the reverse). The one relaxation: core test classes may use JUnit and Hamcrest.
+ * Core may reference `java`, `javax`, `kotlin`, `kotlinx` (and the `org.jetbrains.annotations` that Kotlin writes into
+ * class files) and itself; every other package is a violation, whether first-party or a dependency.
  *
  * Source scan, `.kt` and `.java` in `src/main/kotlin`, `src/main/java` and every source set except `test*` and
- * `androidTest*`: comments and string literals are masked, then the scan flags
- * - `android.` / `androidx.` use (imports, wildcard, fully qualified, typealias, backticks, spaced dots);
- * - `com.furgo.launcher.<anything but core>` use;
- * - any string literal that is a whole Android class name, and `forName`/`loadClass` with an `android` string;
- * - `JvmPackageName` and any `INVISIBLE_REFERENCE` / `INVISIBLE_MEMBER` suppression;
- * - core sources outside `src/main` (the debug and release variants must not carry their own core logic).
+ * `androidTest*`: comments and string literals are masked (comments first, so a commented decoy cannot hide a package
+ * line), then for core files the scan flags
+ * - `android.` / `androidx.` / `dalvik.` / `com.android.` / `org.json.` / `org.xmlpull.` / `org.apache.http.` use
+ *   (imports, wildcard, fully qualified, typealias, backticks, spaced dots);
+ * - `com.furgo.launcher.<anything but core>` use, any package declared by a non-core source of the module, and any
+ *   import outside the allowed roots;
+ * - any string literal that is a whole platform class name (array form `[Landroid.os.Build;` included), and
+ *   `forName`/`loadClass` with a platform-prefixed string;
+ * - core sources outside `src/main` (no variant may carry its own core logic).
+ * `JvmPackageName` and any `INVISIBLE_REFERENCE` / `INVISIBLE_MEMBER` suppression are flagged in EVERY non-test source.
  * A local named `android` used as a receiver is reported too; rename it.
  *
- * Class scan, every class under `com/furgo/launcher/core/` in each classpath entry: constant-pool class names,
- * method and field descriptors (tokenised) and signatures, and string constants that are whole Android class names.
- * Release classes are scanned through the `coreguard.variant.*.classes` directories, because AGP has no release
- * unit-test task (so no `testReleaseUnitTest` runs the guard). The class scan also covers core-package classes from
- * `src/test` (the fakes), which the source scan skips.
+ * Class scan, in each classpath entry every class under `com/furgo/launcher/core/` and every class whose
+ * `kotlin.Metadata` `pn` names a core package (a `JvmPackageName` relocation, itself a violation): constant-pool class
+ * names, method and field descriptors (tokenised) and signatures, and string constants that are whole platform class
+ * names. Gradle hands over the class directories of every variant (`coreguard.variant.<name>.classes`, from the public
+ * ScopedArtifacts API) and the jars of its runtime classpath (`coreguard.variant.<name>.jars`), because AGP has no
+ * release unit-test task, so no `testReleaseUnitTest` runs the guard. The class scan also covers core-package classes
+ * from `src/test` (the fakes), which the source scan skips.
  *
  * String constants such as `android.permission.CAMERA` are allowed: only a capitalised class segment that contains a
  * lowercase letter counts as a class name.
  *
  * Known gaps: a class name assembled at run time (concatenation of non-constants, reading a file or resource) and
- * passed to reflection; a class placed outside `com/furgo/launcher/core/` by `JvmPackageName` (banned in source, not
- * detected in bytecode); the class scan selects classes by path only.
+ * passed to reflection; a class name written in capitals only (`"android.os.BUILD"`) is not seen as a class name;
+ * service-interface action strings that look like class names (`"android.view.InputMethod"`) are flagged, plain action
+ * strings (`"android.intent.action.MAIN"`) are not; a fully qualified third-party name used in source without an import
+ * is caught only by the class scan; a class in the default package is seen only through its class references.
  */
 object CorePackageRule {
     const val CORE_PACKAGE = "com.furgo.launcher.core"
     private const val CORE_PATH = "com/furgo/launcher/core/"
-    private const val ROOT_PATH = "com/furgo/launcher/"
 
     data class Violation(val where: String, val line: Int, val detail: String) {
         override fun toString() = if (line > 0) "$where:$line: $detail" else "$where: $detail"
@@ -50,10 +59,15 @@ object CorePackageRule {
     )
 
     /** Compiled output directories of every variant, keyed by variant name. */
-    fun variantClassDirs(): Map<String, List<File>> =
-        System.getProperties().stringPropertyNames().filter { it.startsWith("coreguard.variant.") && it.endsWith(".classes") }
+    fun variantClassDirs(): Map<String, List<File>> = variantEntries(".classes")
+
+    /** Jars of every variant's runtime classpath, keyed by variant name. */
+    fun variantJars(): Map<String, List<File>> = variantEntries(".jars")
+
+    private fun variantEntries(suffix: String): Map<String, List<File>> =
+        System.getProperties().stringPropertyNames().filter { it.startsWith("coreguard.variant.") && it.endsWith(suffix) }
             .associate { key ->
-                key.removePrefix("coreguard.variant.").removeSuffix(".classes") to
+                key.removePrefix("coreguard.variant.").removeSuffix(suffix) to
                     existing(System.getProperty(key)!!.split(File.pathSeparator).filter { it.isNotEmpty() }.map(::File))
             }
 
@@ -63,9 +77,13 @@ object CorePackageRule {
         return files
     }
 
+    private fun isCorePackage(p: String) = p == CORE_PACKAGE || p.startsWith("$CORE_PACKAGE.")
+
     fun scanSources(moduleDir: File): Report {
         val violations = mutableListOf<Violation>()
         val scanned = mutableListOf<String>()
+        class Source(val file: File, val path: String, val set: String, val text: String)
+        val sources = mutableListOf<Source>()
         val src = File(moduleDir, "src")
         val sets = src.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }
         for (set in sets) {
@@ -74,68 +92,119 @@ object CorePackageRule {
             val roots = if (name == "main") listOf(File(set, "kotlin"), File(set, "java")) else listOf(set)
             for (root in roots.filter { it.isDirectory }) {
                 root.walkTopDown().filter { it.isFile && (it.extension == "kt" || it.extension == "java") }.sortedBy { it.path }
-                    .forEach { f ->
-                        val path = f.relativeTo(moduleDir).invariantSeparatorsPath
-                        val (core, found) = analyse(path, f.readText(), f.extension == "kt")
-                        if (core) scanned += path
-                        violations += found
-                        if (core && name != "main") {
-                            violations += Violation(path, 1, "core sources must live under src/main, not src/$name")
-                        }
-                    }
+                    .forEach { f -> sources += Source(f, f.relativeTo(moduleDir).invariantSeparatorsPath, name, f.readText()) }
+            }
+        }
+        // Packages that the module declares outside core, so that a first-party package of any name is recognised as non-core.
+        val firstParty = sources.mapNotNull { declaredPackage(maskedCode(it.text, it.file.extension == "kt")) }
+            .filter { !isCorePackage(it) && !CORE_PACKAGE.startsWith("$it.") }.toSet()
+        for (s in sources) {
+            val result = analyse(s.path, s.text, s.file.extension == "kt", firstParty)
+            if (result.core) scanned += s.path
+            violations += result.violations
+            if (result.core && s.set != "main") {
+                violations += Violation(s.path, 1, "core sources must live under src/main, not src/${s.set}")
             }
         }
         return Report(violations, scanned)
     }
 
-    fun scanSource(path: String, rawText: String, kotlin: Boolean): List<Violation> = analyse(path, rawText, kotlin).second
+    fun scanSource(path: String, rawText: String, kotlin: Boolean): List<Violation> = analyse(path, rawText, kotlin, emptySet()).violations
 
-    private val ANDROID_NAME = Regex("""(?:androidx|android)\s*\.""")
+    private const val PLATFORM_SOURCE =
+        """(?:androidx|android|dalvik)|com\s*\.\s*android|org\s*\.\s*(?:json|xmlpull)|org\s*\.\s*apache\s*\.\s*http"""
+    private const val PLATFORM_NAME = """(?:androidx|android|dalvik|com[./]android|org[./]json|org[./]xmlpull|org[./]apache[./]http)"""
+    private val ANDROID_NAME = Regex("""(?:$PLATFORM_SOURCE)\s*\.""")
     private val NON_CORE_NAME = Regex("""com\s*\.\s*furgo\s*\.\s*launcher\s*\.\s*(?!core\b)""")
-    private val REFLECTIVE = Regex("""(?:forName|loadClass)\s*\(\s*(?:\w+\s*=\s*)?"((?:androidx|android)(?:\.[^"\n]*)?)"""")
+    private val REFLECTIVE = Regex("""(?:forName|loadClass)\s*\(\s*(?:\w+\s*=\s*)?"([^"\n]*)"""")
+    private val PLATFORM_PREFIXED = Regex("""$PLATFORM_NAME(?:[./].*)?""")
     private val HIDDEN = Regex("""JvmPackageName|INVISIBLE_(?:REFERENCE|MEMBER)""")
-    private val PACKAGE = Regex("""(?m)^\s*package\s+([\w.\s]+?)\s*(?:;|$)""")
+    private val PACKAGE = Regex("""(?m)(?<![\w.$])package\s+([\w.\s]+?)\s*(?:;|$)""")
+    private val IMPORT = Regex("""(?m)(?<![\w.$])import\s+(?:static\s+)?([\w.\s*]+?)(?:\s+as\s+\w+)?\s*(?:;|$)""")
+    private val ALLOWED_IMPORT_ROOTS = listOf("java.", "javax.", "kotlin.", "kotlinx.", "$CORE_PACKAGE.")
     private val CLASS_LITERAL = Regex(
-        """(?:androidx|android)[./](?:[a-z_][a-z0-9_]*[./])*(?:R|[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*)(?:[$][A-Za-z0-9_]+)*""",
+        """$PLATFORM_NAME[./](?:[a-z_][a-z0-9_]*[./])*(?:R|[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*)(?:[$][A-Za-z0-9_]+)*""",
     )
 
-    private fun analyse(path: String, rawText: String, kotlin: Boolean): Pair<Boolean, List<Violation>> {
-        val bomless = rawText.removePrefix("\uFEFF")
+    /**
+     * `[Landroid.os.Build;` as `android.os.Build`: the leading `[` and `L` and the trailing `;` of an array of objects.
+     * A bare `Lx.y.Z;` loses its `L` and `;` too; a prefix cut off by string concatenation (`[Landroid.`) keeps working.
+     */
+    private fun unwrapArray(s: String): String {
+        val t = s.trimStart('[')
+        val array = t.length != s.length
+        return when {
+            array && t.startsWith("L") -> t.substring(1).removeSuffix(";")
+            !array && t.length > 2 && t.startsWith("L") && t.endsWith(";") -> t.substring(1, t.length - 1)
+            else -> t
+        }
+    }
+
+    private class Analysis(val core: Boolean, val violations: List<Violation>)
+
+    private fun maskedCode(rawText: String, kotlin: Boolean): String {
+        val bomless = rawText.removePrefix("﻿")
+        val text = if (kotlin) bomless else decodeUnicodeEscapes(bomless)
+        return Masker(text, kotlin, keepStrings = false).run().replace("`", "")
+    }
+
+    /** True if the name at [m] is a fresh reference, not a member access such as `x.android.y`. */
+    private fun freeStanding(code: String, m: MatchResult): Boolean {
+        val before = m.range.first - 1
+        if (before >= 0 && (code[before].isLetterOrDigit() || code[before] == '_' || code[before] == '$')) return false
+        var p = before
+        while (p >= 0 && code[p].isWhitespace()) p--
+        // A single dot is member access; `..` is a range operator, so the name after it is a fresh reference.
+        return !(p >= 0 && code[p] == '.' && !(p >= 1 && code[p - 1] == '.'))
+    }
+
+    private fun analyse(path: String, rawText: String, kotlin: Boolean, firstParty: Set<String>): Analysis {
+        val bomless = rawText.removePrefix("﻿")
         val text = if (kotlin) bomless else decodeUnicodeEscapes(bomless)
         val plain = Masker(text, kotlin, keepStrings = false)
         val code = plain.run().replace("`", "")
-        val core = "/$path".contains("/$CORE_PATH") || declaredPackage(code)?.let {
-            it == CORE_PACKAGE || it.startsWith("$CORE_PACKAGE.")
-        } == true
-        if (!core) return false to emptyList()
+        val core = "/$path".contains("/$CORE_PATH") || declaredPackage(code)?.let(::isCorePackage) == true
         val lines = text.lines()
         val found = mutableListOf<Violation>()
         fun at(index: Int, detail: String, source: String) {
             val line = source.take(index).count { it == '\n' } + 1
             found += Violation(path, line, "$detail: ${lines.getOrElse(line - 1) { "" }.trim()}")
         }
+        val kept = Masker(text, kotlin, keepStrings = true).run()
+        for (m in HIDDEN.findAll(kept)) at(m.range.first, "Package or visibility override", text)
+        if (!core) return Analysis(false, found)
         for (m in ANDROID_NAME.findAll(code)) {
-            val before = m.range.first - 1
-            if (before >= 0 && (code[before].isLetterOrDigit() || code[before] == '_' || code[before] == '$')) continue
-            var p = before
-            while (p >= 0 && code[p].isWhitespace()) p--
-            // A single dot is member access; `..` is a range operator, so the name after it is a fresh reference.
-            if (p >= 0 && code[p] == '.' && !(p >= 1 && code[p - 1] == '.')) continue
-            at(m.range.first, "Android reference", code)
+            if (freeStanding(code, m)) at(m.range.first, "Android reference", code)
         }
         for (m in NON_CORE_NAME.findAll(code)) at(m.range.first, "Reference outside core", code)
-        for (m in HIDDEN.findAll(Masker(text, kotlin, keepStrings = true).run())) {
-            at(m.range.first, "Package or visibility override", text)
+        if (firstParty.isNotEmpty()) {
+            val names = firstParty.sortedByDescending { it.length }.joinToString("|") { p ->
+                p.split('.').joinToString("""\s*\.\s*""") { Regex.escape(it) }
+            }
+            for (m in Regex("""(?:$names)\s*\.""").findAll(code)) {
+                if (freeStanding(code, m)) at(m.range.first, "Reference outside core", code)
+            }
+        }
+        for (m in IMPORT.findAll(code)) {
+            val name = m.groupValues[1].replace(Regex("""\s+"""), "")
+            val index = m.groups[1]!!.range.first
+            // An import that an earlier rule already reported on its line is not reported twice.
+            if (ALLOWED_IMPORT_ROOTS.none { name.startsWith(it) } && found.none { it.line == code.take(index).count { c -> c == '\n' } + 1 }) {
+                at(index, "Import outside java, javax, kotlin, kotlinx and core", code)
+            }
         }
         for ((index, literal) in plain.literals) {
-            val value = decodeUnicodeEscapes(literal)
+            val value = unwrapArray(decodeUnicodeEscapes(literal))
             if (CLASS_LITERAL.matches(value)) at(index, "Android class name as a string", text)
         }
-        val withStrings = Masker(text, kotlin, keepStrings = true).run().replace("`", "")
+        val withStrings = kept.replace("`", "")
         for (m in REFLECTIVE.findAll(withStrings)) {
-            if (!CLASS_LITERAL.matches(m.groupValues[1])) at(m.range.first, "Reflective load of an Android class", withStrings)
+            val value = unwrapArray(m.groupValues[1])
+            if (PLATFORM_PREFIXED.matches(value) && !CLASS_LITERAL.matches(value)) {
+                at(m.range.first, "Reflective load of an Android class", withStrings)
+            }
         }
-        return true to found
+        return Analysis(true, found)
     }
 
     private fun declaredPackage(code: String): String? =
@@ -237,21 +306,32 @@ object CorePackageRule {
         }
     }
 
-    fun scanClasspath(entries: List<File>): Report {
+    /** Test frameworks may be referenced by the core test classes, and only by classes found in [testEntries]. */
+    private val TEST_FRAMEWORK_PATHS = listOf("org/junit/", "junit/", "org/hamcrest/")
+
+    fun scanClasspath(entries: List<File>, testEntries: Collection<File> = emptyList()): Report {
         val violations = mutableListOf<Violation>()
         val scanned = mutableListOf<String>()
-        fun take(origin: File, name: String, bytes: () -> ByteArray) {
+        fun take(origin: File, name: String, read: () -> ByteArray) {
+            val bytes = read()
+            val inCore = name.startsWith(CORE_PATH)
+            // Only Kotlin classes can carry a package override; skip the rest without parsing them.
+            if (!inCore && !String(bytes, Charsets.ISO_8859_1).contains("kotlin/Metadata")) return
+            val cf = parse(name, bytes)
+            val pn = cf.pn
+            val relocated = !inCore && pn != null && isCorePackage(pn)
+            if (!inCore && !relocated) return
             scanned += "${origin.path}!$name"
-            violations += scanClass(name, bytes())
+            violations += check(name, cf, if (origin in testEntries) TEST_FRAMEWORK_PATHS else emptyList())
+            if (relocated) violations += Violation(name, 0, "declares Kotlin package $pn but sits outside core (JvmPackageName)")
         }
         for (e in existing(entries)) {
             when {
                 e.isDirectory -> e.walkTopDown().filter { it.isFile && it.extension == "class" }.sortedBy { it.path }.forEach {
-                    val name = it.relativeTo(e).invariantSeparatorsPath
-                    if (name.startsWith(CORE_PATH)) take(e, name) { it.readBytes() }
+                    take(e, it.relativeTo(e).invariantSeparatorsPath) { it.readBytes() }
                 }
                 e.isFile && (e.extension == "jar" || e.extension == "zip") -> ZipFile(e).use { zip ->
-                    zip.entries().asSequence().filter { it.name.startsWith(CORE_PATH) && it.name.endsWith(".class") }
+                    zip.entries().asSequence().filter { it.name.endsWith(".class") }
                         .forEach { entry -> take(e, entry.name) { zip.getInputStream(entry).readBytes() } }
                 }
             }
@@ -259,7 +339,7 @@ object CorePackageRule {
         return Report(violations, scanned)
     }
 
-    private val FALLBACK_TYPE = Regex("""(?<![/$])L([\w/$]+)[;<]""")
+    private val FALLBACK_TYPE = Regex("""(?<![\w/$])L([a-z_][\w$]*(?:/[\w$]+)+)[;<]""")
 
     /** Object types named by a method or field descriptor; null if [s] is not a plain descriptor. */
     private fun descriptorTypes(s: String): List<String>? {
@@ -282,18 +362,26 @@ object CorePackageRule {
         return out
     }
 
-    /** Descriptor tokens plus a loose scan, so generic signatures such as `<T:Landroid/os/Bundle;>` are covered too. */
+    /**
+     * Descriptor tokens plus a loose scan, so generic signatures such as `<T:Landroid/os/Bundle;>` are covered too.
+     * Only package-qualified names count: a bare `LOADING;` in a string constant is not a type.
+     */
     private fun typeRefs(s: String): List<String> =
-        (descriptorTypes(s) ?: emptyList()) + FALLBACK_TYPE.findAll(s).map { it.groupValues[1] }
+        ((descriptorTypes(s) ?: emptyList()) + FALLBACK_TYPE.findAll(s).map { it.groupValues[1] }).filter { '/' in it }
 
-    private fun forbidden(name: String): String? = when {
+    private val PLATFORM_PATHS = listOf("android/", "androidx/", "dalvik/", "com/android/", "org/json/", "org/xmlpull/", "org/apache/http/")
+    private val ALLOWED_PATHS = listOf(CORE_PATH, "java/", "javax/", "kotlin/", "kotlinx/", "org/jetbrains/annotations/")
+
+    private fun forbidden(name: String, extraAllowed: List<String> = emptyList()): String? = when {
         name.startsWith("android/") || name.startsWith("androidx/") -> "Android type $name"
-        name.startsWith(ROOT_PATH) && !name.startsWith(CORE_PATH) -> "type outside core $name"
-        else -> null
+        PLATFORM_PATHS.any { name.startsWith(it) } -> "platform type $name"
+        ALLOWED_PATHS.any { name.startsWith(it) } || extraAllowed.any { name.startsWith(it) } -> null
+        else -> "type outside core $name"
     }
 
-    fun scanClass(entry: String, bytes: ByteArray): List<Violation> {
-        val found = linkedSetOf<String>()
+    private class ClassFile(val utf8: Array<String?>, val classRefs: List<Int>, val stringRefs: List<Int>, val pn: String?)
+
+    private fun parse(entry: String, bytes: ByteArray): ClassFile {
         DataInputStream(bytes.inputStream()).use { d ->
             require(d.readInt() == 0xCAFEBABE.toInt()) { "$entry is not a class file" }
             d.readUnsignedShort(); d.readUnsignedShort()
@@ -316,15 +404,64 @@ object CorePackageRule {
                 }
                 i++
             }
-            for (idx in classRefs) {
-                val name = utf8[idx] ?: continue
-                if (!name.startsWith("[")) forbidden(name)?.let { found += it }
+            d.skipNBytes(6)
+            d.skipNBytes(2L * d.readUnsignedShort())
+            repeat(2) { // fields, then methods
+                repeat(d.readUnsignedShort()) {
+                    d.skipNBytes(6)
+                    repeat(d.readUnsignedShort()) { d.skipNBytes(2); d.skipNBytes(d.readInt().toLong()) }
+                }
             }
-            for (u in utf8) u?.let { s -> typeRefs(s).forEach { name -> forbidden(name)?.let { found += it } } }
-            for (idx in stringRefs) {
-                val s = utf8[idx] ?: continue
-                if (CLASS_LITERAL.matches(s)) found += "Android class name string \"$s\""
+            var pn: String? = null
+            repeat(d.readUnsignedShort()) {
+                val name = utf8[d.readUnsignedShort()]
+                val length = d.readInt().toLong()
+                if (name == "RuntimeVisibleAnnotations" || name == "RuntimeInvisibleAnnotations") {
+                    repeat(d.readUnsignedShort()) { readAnnotation(d, utf8)?.let { found -> if (pn == null) pn = found } }
+                } else {
+                    d.skipNBytes(length)
+                }
             }
+            return ClassFile(utf8, classRefs, stringRefs, pn?.takeIf { it.isNotEmpty() })
+        }
+    }
+
+    /** The `pn` of a `kotlin.Metadata` annotation, else null; the whole annotation is consumed either way. */
+    private fun readAnnotation(d: DataInputStream, utf8: Array<String?>): String? {
+        val type = utf8[d.readUnsignedShort()]
+        var pn: String? = null
+        repeat(d.readUnsignedShort()) {
+            val name = utf8[d.readUnsignedShort()]
+            val value = readElement(d, utf8)
+            if (type == "Lkotlin/Metadata;" && name == "pn") pn = value
+        }
+        return pn
+    }
+
+    private fun readElement(d: DataInputStream, utf8: Array<String?>): String? {
+        when (val tag = d.readUnsignedByte().toChar()) {
+            's' -> return utf8[d.readUnsignedShort()]
+            'e' -> d.skipNBytes(4)
+            '@' -> readAnnotation(d, utf8)
+            '[' -> repeat(d.readUnsignedShort()) { readElement(d, utf8) }
+            'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z', 'c' -> d.skipNBytes(2)
+            else -> error("unknown annotation element tag $tag")
+        }
+        return null
+    }
+
+    fun scanClass(entry: String, bytes: ByteArray): List<Violation> = check(entry, parse(entry, bytes), emptyList())
+
+    private fun check(entry: String, cf: ClassFile, extraAllowed: List<String>): List<Violation> {
+        val found = linkedSetOf<String>()
+        for (idx in cf.classRefs) {
+            val name = cf.utf8[idx] ?: continue
+            if (name.startsWith("[")) typeRefs(name).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } } else forbidden(name, extraAllowed)?.let { found += it }
+        }
+        for (u in cf.utf8) u?.let { s -> typeRefs(s).forEach { name -> forbidden(name, extraAllowed)?.let { found += it } } }
+        for (idx in cf.stringRefs) {
+            val s = cf.utf8[idx] ?: continue
+            if (CLASS_LITERAL.matches(unwrapArray(s))) found += "Android class name string \"$s\""
         }
         return found.map { Violation(entry, 0, "references $it") }
     }
