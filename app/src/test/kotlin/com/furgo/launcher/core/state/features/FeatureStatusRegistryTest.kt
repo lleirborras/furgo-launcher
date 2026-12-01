@@ -8,9 +8,9 @@ import org.junit.Test
 
 /** REQ-CORE-041. */
 class FeatureStatusRegistryTest {
-    private val speed = FeatureDeclaration("speed", listOf(FeaturePermissions.LOCATION), reason = "Used for speed.")
-    private val media = FeatureDeclaration("media", listOf(FeaturePermissions.NOTIFICATION_ACCESS), reason = "Music.")
-    private val sunrise = FeatureDeclaration("sunrise", listOf(FeaturePermissions.LOCATION), reason = "Day and night.")
+    private val speed = launcherDeclaration("speed", listOf(FeaturePermissions.LOCATION), reason = "Used for speed.")
+    private val media = launcherDeclaration("media", listOf(FeaturePermissions.NOTIFICATION_ACCESS), reason = "Music.")
+    private val sunrise = launcherDeclaration("sunrise", listOf(FeaturePermissions.LOCATION), reason = "Day and night.")
 
     private fun rejected(block: () -> Unit) = assertThrows(IllegalArgumentException::class.java) { block() }
 
@@ -40,21 +40,21 @@ class FeatureStatusRegistryTest {
             val plugin = FeatureDeclaration("plugin.x", listOf(held), reason = "r", source = FeatureSource.PLUGIN)
             rejected { FeatureRegistry.of(listOf(plugin)) }
         }
-        val launcher = FeatureDeclaration("media", listOf(FeaturePermissions.NOTIFICATION_ACCESS), reason = "r")
+        val launcher = launcherDeclaration("media", listOf(FeaturePermissions.NOTIFICATION_ACCESS), reason = "r")
         FeatureRegistry.of(listOf(launcher))
     }
 
     @Test
     fun aForgedPermissionWithTheSameIdIsRejected() {
         val forged = FeaturePermission("notification.access", GrantRoute.RUNTIME_PROMPT)
-        rejected { FeatureRegistry.of(listOf(FeatureDeclaration("f", listOf(forged), reason = "r"))) }
+        rejected { FeatureRegistry.of(listOf(launcherDeclaration("f", listOf(forged), reason = "r"))) }
         val unknown = FeaturePermission("camera", GrantRoute.RUNTIME_PROMPT)
-        rejected { FeatureRegistry.of(listOf(FeatureDeclaration("f", listOf(unknown), reason = "r"))) }
+        rejected { FeatureRegistry.of(listOf(launcherDeclaration("f", listOf(unknown), reason = "r"))) }
     }
 
     @Test
     fun anUnknownCapabilityIsRejected() {
-        val d = FeatureDeclaration("f", capabilities = listOf(FeatureCapability("flux.capacitor")), reason = "r")
+        val d = launcherDeclaration("f", capabilities = listOf(FeatureCapability("flux.capacitor")), reason = "r")
         rejected { FeatureRegistry.of(listOf(d)) }
     }
 
@@ -78,34 +78,34 @@ class FeatureStatusRegistryTest {
 
     @Test
     fun blankReasonAndBadIdsAreRejected() {
-        rejected { FeatureDeclaration("x", reason = " ") }
-        rejected { FeatureDeclaration("Bad Id", reason = "r") }
+        rejected { launcherDeclaration("x", reason = " ") }
+        rejected { launcherDeclaration("Bad Id", reason = "r") }
         rejected { FeaturePermission("", GrantRoute.RUNTIME_PROMPT) }
         rejected { FeatureCapability("A B") }
-        rejected { FeatureDeclaration("a".repeat(FeatureRegistry.MAX_ID_LENGTH + 1), reason = "r") }
+        rejected { launcherDeclaration("a".repeat(FeatureRegistry.MAX_ID_LENGTH + 1), reason = "r") }
     }
 
     @Test
     fun reasonIsCappedSingleLineAndFreeOfControlAndBidiCharacters() {
-        FeatureDeclaration("x", reason = "a".repeat(FeatureRegistry.MAX_REASON_LENGTH))
-        rejected { FeatureDeclaration("x", reason = "a".repeat(FeatureRegistry.MAX_REASON_LENGTH + 1)) }
-        rejected { FeatureDeclaration("x", reason = "two\nlines") }
-        rejected { FeatureDeclaration("x", reason = "tab\there") }
-        rejected { FeatureDeclaration("x", reason = "nul\u0000") }
-        rejected { FeatureDeclaration("x", reason = "flip‮me") }
-        rejected { FeatureDeclaration("x", reason = "isolate⁦x") }
-        rejected { FeatureDeclaration("x", reason = "mark‏x") }
-        rejected { FeatureDeclaration("x", reason = "sep x") }
+        launcherDeclaration("x", reason = "a".repeat(FeatureRegistry.MAX_REASON_LENGTH))
+        rejected { launcherDeclaration("x", reason = "a".repeat(FeatureRegistry.MAX_REASON_LENGTH + 1)) }
+        rejected { launcherDeclaration("x", reason = "two\nlines") }
+        rejected { launcherDeclaration("x", reason = "tab\there") }
+        rejected { launcherDeclaration("x", reason = "nul\u0000") }
+        rejected { launcherDeclaration("x", reason = "flip‮me") }
+        rejected { launcherDeclaration("x", reason = "isolate⁦x") }
+        rejected { launcherDeclaration("x", reason = "mark‏x") }
+        rejected { launcherDeclaration("x", reason = "sep x") }
     }
 
     @Test
     fun countsAreCapped() {
-        val ids = (0..FeatureRegistry.MAX_FEATURES).map { FeatureDeclaration("f$it", reason = "r") }
+        val ids = (0..FeatureRegistry.MAX_FEATURES).map { launcherDeclaration("f$it", reason = "r") }
         FeatureRegistry.of(ids.take(FeatureRegistry.MAX_FEATURES))
         rejected { FeatureRegistry.of(ids) }
         val many = List(FeatureRegistry.MAX_ITEMS_PER_FEATURE + 1) { FeaturePermissions.LOCATION }
-        rejected { FeatureDeclaration("x", permissions = many, reason = "r") }
+        rejected { launcherDeclaration("x", permissions = many, reason = "r") }
         val manyCaps = List(FeatureRegistry.MAX_ITEMS_PER_FEATURE + 1) { FeatureCapabilities.APP_WIDGETS }
-        rejected { FeatureDeclaration("x", capabilities = manyCaps, reason = "r") }
+        rejected { launcherDeclaration("x", capabilities = manyCaps, reason = "r") }
     }
 }

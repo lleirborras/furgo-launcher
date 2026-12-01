@@ -7,17 +7,17 @@ import org.junit.Test
 
 /** REQ-CORE-041, REQ-CORE-045, REQ-CORE-053. */
 class FeatureStatusResolverTest {
-    private val media = FeatureDeclaration(
+    private val media = launcherDeclaration(
         id = "media.now_playing",
         permissions = listOf(FeaturePermissions.NOTIFICATION_ACCESS),
         reason = "Shows and controls your music.",
     )
-    private val speed = FeatureDeclaration(
+    private val speed = launcherDeclaration(
         id = "speed",
         permissions = listOf(FeaturePermissions.LOCATION),
         reason = "Used for speed.",
     )
-    private val widgets = FeatureDeclaration(
+    private val widgets = launcherDeclaration(
         id = "widgets",
         capabilities = listOf(FeatureCapabilities.APP_WIDGETS),
         reason = "Hosts widgets.",
@@ -60,7 +60,7 @@ class FeatureStatusResolverTest {
 
     @Test
     fun unsupportedIsDecidedBeforeAnyMissingGrantOfTheSameFeature() {
-        val both = FeatureDeclaration(
+        val both = launcherDeclaration(
             id = "both",
             permissions = listOf(FeaturePermissions.LOCATION, FeaturePermissions.NOTIFICATION_ACCESS),
             reason = "Both.",
@@ -77,7 +77,7 @@ class FeatureStatusResolverTest {
 
     @Test
     fun nonCandidateSystemScreenPermissionGetsNoRestrictedGuidance() {
-        val overlay = FeatureDeclaration("overlay.feature", listOf(FeaturePermissions.OVERLAY), reason = "Draws over apps.")
+        val overlay = launcherDeclaration("overlay.feature", listOf(FeaturePermissions.OVERLAY), reason = "Draws over apps.")
         val r = FeatureStatusResolver(FeatureRegistry.of(listOf(overlay)))
         val i = inputs(
             api = Reading.Known(33),
@@ -258,7 +258,7 @@ class FeatureStatusResolverTest {
 
     @Test
     fun missingCapabilityWinsOverMissingPermission() {
-        val both = FeatureDeclaration(
+        val both = launcherDeclaration(
             id = "both",
             permissions = listOf(FeaturePermissions.LOCATION),
             capabilities = listOf(FeatureCapabilities.MULTI_WINDOW),

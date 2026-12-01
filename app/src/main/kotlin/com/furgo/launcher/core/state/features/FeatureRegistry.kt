@@ -64,6 +64,8 @@ object FeatureCapabilities {
 /**
  * What one feature or plugin needs, and the sentence setup shows before it asks (REQ-CORE-041).
  * [reason] is one line of at most [FeatureRegistry.MAX_REASON_LENGTH] characters without control or bidi characters.
+ * [source] has no default: plugin adapters must build declarations with [FeatureSource.PLUGIN] and the plugin package,
+ * and launcher declarations come only from launcher code.
  * For permissions the launcher holds back from plugins the UI shows launcher-owned text, not this one.
  */
 data class FeatureDeclaration(
@@ -71,7 +73,7 @@ data class FeatureDeclaration(
     val permissions: List<FeaturePermission> = emptyList(),
     val capabilities: List<FeatureCapability> = emptyList(),
     val reason: String,
-    val source: FeatureSource = FeatureSource.LAUNCHER,
+    val source: FeatureSource,
 ) {
     init {
         require(FeatureRegistry.ID_PATTERN.matches(id)) { "feature id" }
