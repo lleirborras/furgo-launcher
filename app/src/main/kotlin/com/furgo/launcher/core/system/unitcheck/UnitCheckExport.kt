@@ -48,6 +48,7 @@ object UnitCheckExport {
     const val REDACTED = "[removed]"
     const val SECTION_PREFIX = "[section] "
     const val MAX_FIELD_CHARS = 256
+    const val SCAN_CHARS = 1024
     const val MAX_LINES = 64
     const val MAX_SECTIONS = 32
 
@@ -66,6 +67,8 @@ object UnitCheckExport {
                 render(entry, coreLabels)
             } catch (e: Exception) {
                 null
+            } catch (e: StackOverflowError) {
+                null
             }
             if (section == null) {
                 out.append(SECTION_PREFIX).append(entry.id).append(": unavailable\n")
@@ -83,7 +86,7 @@ object UnitCheckExport {
         val out = StringBuilder(SECTION_PREFIX).append(title).append('\n')
         for (line in section.lines.take(MAX_LINES)) {
             val name = label(line.label)
-            require(name.isNotBlank() && name.lowercase() !in coreLabels) { "bad label" }
+            require(name.isNotBlank() && name.lowercase() !in coreLabels && !name.startsWith(SECTION_PREFIX)) { "bad label" }
             out.append(name)
             if (line.reported) out.append(UnitCapabilityReport.REPORTED_SUFFIX)
             out.append(": ").append(clean(line.value, entry.allowPackageNames)).append('\n')
@@ -111,28 +114,44 @@ object UnitCheckExport {
     /** Seven or more digits with up to two separator characters between them: phone, IMEI, serial. */
     private val phone = Regex("(?<![0-9])\\+?[0-9](?:[ ().-]{0,2}[0-9]){6,}")
     private val isoDate = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
-    private val dottedVersion = Regex("[0-9]{1,2}(?:\\.[0-9]{1,2}){3,}")
+
+    /** At most 4 groups of 1 to 2 digits, first not 0-led: "10.0.19.1" is a version, "06.12.34.56.78" is a phone. */
+    private val dottedVersion = Regex("[1-9][0-9]?(?:\\.[0-9]{1,2}){3}")
+    private val units = listOf("kHz", "MHz", "GHz", "Hz", "MB", "GB", "KB", "ms", "%")
     private val packageName = Regex("(?<![\\p{L}\\p{N}_.])\\p{L}[\\p{L}\\p{N}_]*(?:\\.\\p{L}[\\p{L}\\p{N}_]*)+")
     private val dropped = Regex("[\\p{Cf}]")
     private val lineBreaks = Regex("[\\p{Cc}\\p{Zl}\\p{Zp}]+")
 
     /**
-     * Bounds the text first, normalises it (NFKC, no format or control characters), then removes
-     * email, VIN, coordinate, phone and package-name patterns. Only explicit classes and lookarounds
-     * are used, so the JVM and Android regex engines agree.
+     * Scans a bounded window (SCAN_CHARS), normalises it (NFKC, no format or control characters),
+     * removes email, VIN, DMS, phone, decimal-coordinate and package-name patterns, and only then cuts
+     * the result to MAX_FIELD_CHARS, so an identifier straddling the cut leaves no prefix. The window
+     * bound is also what keeps the repeating groups of the phone and package patterns from a
+     * StackOverflowError on long input. Phone runs before the decimal rule so "123.456.789" leaves no
+     * tail. Only explicit classes and lookarounds are used, so the JVM and Android regex engines agree.
      */
     internal fun clean(text: String, allowPackageNames: Boolean): String {
-        val bounded = text.take(MAX_FIELD_CHARS)
-        val normal = Normalizer.normalize(bounded, Normalizer.Form.NFKC).take(MAX_FIELD_CHARS)
+        val normal = Normalizer.normalize(text.take(SCAN_CHARS), Normalizer.Form.NFKC).take(SCAN_CHARS)
         var s = lineBreaks.replace(dropped.replace(normal, ""), " ").trim()
         s = email.replace(s, REDACTED)
         s = vin.replace(s, REDACTED)
         s = dms.replace(s, REDACTED)
+        s = phone.replace(s) { if (isBenign(s, it)) it.value else REDACTED }
         s = decimalCoordinate.replace(s, REDACTED)
-        s = phone.replace(s) { if (isBenign(it.value)) it.value else REDACTED }
         if (!allowPackageNames) s = packageName.replace(s, REDACTED)
-        return s
+        return s.take(MAX_FIELD_CHARS).trim()
     }
 
-    private fun isBenign(run: String) = isoDate.matches(run) || dottedVersion.matches(run)
+    private fun isBenign(whole: String, match: MatchResult): Boolean {
+        val run = match.value
+        if (isoDate.matches(run) || dottedVersion.matches(run)) return true
+        return run.all { it in '0'..'9' } && unitFollows(whole, match.range.last + 1)
+    }
+
+    private fun unitFollows(whole: String, from: Int): Boolean {
+        val start = if (from < whole.length && whole[from] == ' ') from + 1 else from
+        return units.any { unit ->
+            whole.startsWith(unit, start) && !(start + unit.length < whole.length && whole[start + unit.length].isLetter())
+        }
+    }
 }

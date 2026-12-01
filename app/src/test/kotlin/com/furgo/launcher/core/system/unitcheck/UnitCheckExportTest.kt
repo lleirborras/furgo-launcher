@@ -126,18 +126,35 @@ class UnitCheckExportTest {
         }
     }
 
+    private fun valueLine(text: String) = text.lines().first { it.startsWith("Value: ") }
+
     @Test
     fun phoneLikeDigitRunsAreRedactedWhateverTheSeparators() {
-        for (v in listOf("004915112345678", "(0049) 151 1234 5678", "490154 123456 7", "35-209900-176148-1", "123.456.789")) {
-            val text = exportValue(v)
-            assertTrue(v, text.contains(UnitCheckExport.REDACTED))
+        val inputs = listOf(
+            "004915112345678", "(0049) 151 1234 5678", "490154 123456 7", "35-209900-176148-1", "123.456.789",
+            "+34.612.345.678", "06.12.34.56.78",
+        )
+        for (v in inputs) {
+            val line = valueLine(exportValue(v))
+            assertTrue(v, line.contains(UnitCheckExport.REDACTED))
+            assertFalse("$v leaves $line", Regex("[0-9]{3,}").containsMatchIn(line))
+            assertFalse("$v leaves $line", Regex("[0-9]\\.[0-9]").containsMatchIn(line))
         }
     }
 
     @Test
-    fun datesAndDottedVersionsAreNotTakenForPhones() {
+    fun datesAndShortDottedVersionsAreNotTakenForPhones() {
         assertTrue(exportValue("2026-12-01").contains("Value: 2026-12-01\n"))
-        assertTrue(exportValue("1.2.3.4.5.6.7").contains("Value: 1.2.3.4.5.6.7\n"))
+        assertTrue(exportValue("10.12.34.56").contains("Value: 10.12.34.56\n"))
+    }
+
+    @Test
+    fun digitRunsDirectlyBeforeAUnitSurvive() {
+        for (v in listOf("1800000 kHz", "1800000kHz", "2400000 MHz", "12345678 MB", "1234567 ms", "10000000%")) {
+            assertTrue(v, exportValue(v).contains("Value: $v\n"))
+        }
+        assertFalse(exportValue("1234567 kHzfoo").contains("1234567"))
+        assertFalse(exportValue("1234567 people").contains("1234567"))
     }
 
     @Test
@@ -151,11 +168,26 @@ class UnitCheckExportTest {
     }
 
     @Test
-    fun obfuscatedEmailsAreRedacted() {
-        for (v in listOf("josé@examäple.com", "jane＠example.com", "j​ane@example.com", "ｊａｎｅ@example.com")) {
-            val text = exportValue(v)
-            assertTrue(v, text.contains(UnitCheckExport.REDACTED))
-        }
+    fun obfuscatedEmailsAreRedactedExactly() {
+        val inputs = listOf(
+            "jos\u00e9@exam\u00e4ple.com", "jane\uFF20example.com", "j\u200Bane@example.com",
+            "\uFF4A\uFF41\uFF4E\uFF45@example.com", "jane@example",
+        )
+        for (v in inputs) assertTrue(v, exportValue(v).contains("Value: ${UnitCheckExport.REDACTED}\n"))
+    }
+
+    @Test
+    fun aLabelStartingWithTheSectionPrefixIsRejected() {
+        val registry = UnitCheckRegistry()
+        registry.register("p") { UnitCheckSection("Fine", listOf(UnitCheckLine("[section] Core", "x"))) }
+        assertTrue(UnitCheckExport.text(report(), registry).contains("[section] p: unavailable\n"))
+    }
+
+    @Test
+    fun anIdentifierStraddlingTheFieldCapLeavesNoPrefix() {
+        val vin = "1HGCM82633A004352"
+        val text = exportValue("x".repeat(UnitCheckExport.MAX_FIELD_CHARS - 9) + " " + vin)
+        assertFalse(text.contains("1HGCM"))
     }
 
     @Test
