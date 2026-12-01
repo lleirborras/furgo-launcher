@@ -1,5 +1,6 @@
 package com.furgo.launcher.core.signals.units
 
+import com.furgo.launcher.core.signals.SampleQuality
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -20,10 +21,12 @@ class UnitFormatTest {
             Triple(DisplayUnit.FAHRENHEIT, 100.0, 212.0),
             Triple(DisplayUnit.FAHRENHEIT, 0.0, 32.0),
             Triple(DisplayUnit.KELVIN, 0.0, 273.15),
+            Triple(DisplayUnit.FAHRENHEIT, -40.0, -40.0),
+            Triple(DisplayUnit.KELVIN, -10.0, 263.15),
             Triple(DisplayUnit.KPA, 220.0, 220.0),
             Triple(DisplayUnit.PA, 220.0, 220_000.0),
             Triple(DisplayUnit.BAR, 220.0, 2.2),
-            Triple(DisplayUnit.PSI, 220.0, 31.908283),
+            Triple(DisplayUnit.PSI, 220.0, 31.908302),
             Triple(DisplayUnit.L_PER_100KM, 8.0, 8.0),
             Triple(DisplayUnit.KM_PER_L, 8.0, 12.5),
             Triple(DisplayUnit.MPG_US, 8.0, 29.401823),
@@ -67,21 +70,64 @@ class UnitFormatTest {
         assertEquals("8.0 L/100 km", live(8.0, DisplayUnit.L_PER_100KM))
         assertEquals("29.4 mpg US", live(8.0, DisplayUnit.MPG_US))
         assertEquals("2.2 bar", live(220.0, DisplayUnit.BAR))
+        assertEquals("31.9 psi", live(220.0, DisplayUnit.PSI))
+        assertEquals("220.0 kPa", live(220.0, DisplayUnit.KPA))
+        assertEquals("220000 Pa", live(220.0, DisplayUnit.PA))
+        assertEquals("-40 °F", live(-40.0, DisplayUnit.FAHRENHEIT))
+        assertEquals("263 K", live(-10.0, DisplayUnit.KELVIN))
     }
 
     @Test fun negativeValuesKeepSignAndNeverShowNegativeZero() {
         assertEquals("-12 °C", live(-12.0, DisplayUnit.CELSIUS))
         assertEquals("0 °C", live(-0.2, DisplayUnit.CELSIUS))
-        assertEquals("0.0 km", live(-0.04, DisplayUnit.KM))
+        assertEquals("0.0 kPa", live(-0.04, DisplayUnit.KPA))
     }
 
     // REQ-UX-222: placeholder with the unit, never zero.
     @Test fun notLiveShowsPlaceholderWithUnit() {
-        for (q in SampleQuality.values().filter { it != SampleQuality.LIVE }) {
+        val notLive = listOf(SampleQuality.STALE, SampleQuality.UNSUPPORTED, SampleQuality.SOURCE_OFFLINE)
+        assertEquals(SampleQuality.values().toSet() - setOf(SampleQuality.LIVE, SampleQuality.SIMULATED), notLive.toSet())
+        for (q in notLive) {
             val v = UnitFormat.format(80.0, q, DisplayUnit.MPH)
             assertEquals("--", v.number)
             assertEquals("-- mph", v.text)
         }
+    }
+
+    @Test fun simulatedFormatsLikeLive() {
+        assertEquals("62 mph", UnitFormat.format(100.0, SampleQuality.SIMULATED, DisplayUnit.MPH).text)
+    }
+
+    @Test fun negativeConsumptionIsPlaceholderInEveryUnit() {
+        for (u in listOf(DisplayUnit.L_PER_100KM, DisplayUnit.KM_PER_L, DisplayUnit.MPG_US, DisplayUnit.MPG_UK)) {
+            assertEquals("-- ${u.symbol}", live(-5.0, u))
+        }
+    }
+
+    @Test fun hugeInverseConsumptionIsPlaceholder() {
+        assertEquals("-- km/L", live(0.01, DisplayUnit.KM_PER_L))
+        assertEquals("-- mpg US", live(0.01, DisplayUnit.MPG_US))
+        assertEquals("-- mpg UK", live(0.01, DisplayUnit.MPG_UK))
+        assertEquals("100.0 km/L", live(1.0, DisplayUnit.KM_PER_L))
+    }
+
+    @Test fun implausibleValuesAreAPlaceholder() {
+        assertEquals("-- km/h", live(-1.0, DisplayUnit.KMH))
+        assertEquals("-- mph", live(501.0, DisplayUnit.MPH))
+        assertEquals("-- km", live(-0.1, DisplayUnit.KM))
+        assertEquals("-- km/h", live(1e300, DisplayUnit.KMH))
+        assertEquals("-- °C", live(-101.0, DisplayUnit.CELSIUS))
+        assertEquals("-- kPa", live(1e300, DisplayUnit.KPA))
+        assertEquals("-- L/100 km", live(1001.0, DisplayUnit.L_PER_100KM))
+    }
+
+    @Test fun rangeEdgesAreShown() {
+        assertEquals("0 km/h", live(0.0, DisplayUnit.KMH))
+        assertEquals("500 km/h", live(500.0, DisplayUnit.KMH))
+    }
+
+    @Test fun everyQuantityHasARange() {
+        assertEquals(Quantity.values().toSet(), PlausibleRanges.canonical.keys)
     }
 
     @Test fun missingNanAndInfiniteShowPlaceholder() {

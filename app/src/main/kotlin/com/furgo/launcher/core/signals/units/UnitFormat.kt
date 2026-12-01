@@ -1,5 +1,6 @@
 package com.furgo.launcher.core.signals.units
 
+import com.furgo.launcher.core.signals.SampleQuality
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -36,6 +37,8 @@ enum class DisplayUnit(
     MPG_US(Quantity.CONSUMPTION, "mpg US", { MPG_US_FACTOR / it }, { MPG_US_FACTOR / it }),
     MPG_UK(Quantity.CONSUMPTION, "mpg UK", { MPG_UK_FACTOR / it }, { MPG_UK_FACTOR / it });
 
+    val isInverseConsumption: Boolean get() = this == KM_PER_L || this == MPG_US || this == MPG_UK
+
     fun toCanonical(value: Double): Double = toCanonicalFn(value)
     fun fromCanonical(canonical: Double): Double = fromCanonicalFn(canonical)
 
@@ -48,9 +51,6 @@ enum class DisplayUnit(
         const val MPG_UK_FACTOR = 100.0 * 4.54609 / KM_PER_MILE
     }
 }
-
-/** Sample quality as the broker reports it (architecture.md: live, stale, unsupported, source offline). */
-enum class SampleQuality { LIVE, STALE, UNSUPPORTED, SOURCE_OFFLINE }
 
 /** Number and unit are separate so the UI can size them apart (screens.md: numeral 72 sp, unit 24 sp). */
 data class FormattedValue(val number: String, val unit: String) {
@@ -68,16 +68,21 @@ object UnitFormat {
      */
     fun format(canonical: Double?, quality: SampleQuality, unit: DisplayUnit): FormattedValue {
         val missing = FormattedValue(PLACEHOLDER, unit.symbol)
-        if (quality != SampleQuality.LIVE || canonical == null || !canonical.isFinite()) return missing
+        // SIMULATED formats like LIVE; the demo marker is the widget's job.
+        if (quality != SampleQuality.LIVE && quality != SampleQuality.SIMULATED) return missing
+        if (canonical == null || !canonical.isFinite()) return missing
+        if (canonical !in PlausibleRanges.canonical.getValue(unit.quantity)) return missing
         val shown = unit.fromCanonical(canonical)
         if (!shown.isFinite()) return missing
-        return FormattedValue(round(shown, decimals(unit.quantity)), unit.symbol)
+        if (unit.isInverseConsumption && shown > PlausibleRanges.MAX_INVERSE_CONSUMPTION_SHOWN) return missing
+        return FormattedValue(round(shown, decimals(unit)), unit.symbol)
     }
 
-    // Pressure precision is not fixed by REQ-UX-222; one decimal keeps bar readable.
-    private fun decimals(q: Quantity): Int = when (q) {
+    // Pressure precision is not fixed by REQ-UX-222: one decimal, except whole Pa.
+    private fun decimals(unit: DisplayUnit): Int = when (unit.quantity) {
         Quantity.SPEED, Quantity.TEMPERATURE -> 0
-        Quantity.DISTANCE, Quantity.CONSUMPTION, Quantity.PRESSURE -> 1
+        Quantity.PRESSURE -> if (unit == DisplayUnit.PA) 0 else 1
+        Quantity.DISTANCE, Quantity.CONSUMPTION -> 1
     }
 
     private fun round(value: Double, decimals: Int): String =

@@ -37,3 +37,20 @@ object RegionalUnitDefaults {
     /** [region] is an ISO 3166 alpha-2 code; null, blank or unknown gives the "every other region" row. */
     fun forRegion(region: String?): UnitPreferences = byRegion[region?.trim()?.uppercase()] ?: other
 }
+
+/**
+ * Plausible range per quantity, in canonical units, inclusive. A value outside it shows "--" (REQ-UX-222).
+ * Data, like the regional table. Pressure allows a negative gauge reading (vacuum).
+ */
+object PlausibleRanges {
+    val canonical: Map<Quantity, ClosedFloatingPointRange<Double>> = mapOf(
+        Quantity.SPEED to 0.0..500.0,
+        Quantity.DISTANCE to 0.0..10_000_000.0,
+        Quantity.TEMPERATURE to -100.0..2000.0,
+        Quantity.PRESSURE to -200.0..100_000.0,
+        Quantity.CONSUMPTION to 0.0..1000.0,
+    )
+
+    /** Largest value shown in km/L, mpg US or mpg UK; a tiny L/100 km would otherwise give a huge number. */
+    const val MAX_INVERSE_CONSUMPTION_SHOWN = 1000.0
+}
