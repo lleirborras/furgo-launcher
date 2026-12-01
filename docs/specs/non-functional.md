@@ -56,7 +56,7 @@ Rules for builders: avoid reflection on the hot path, keep view or composition t
 
 Kept as the owner's shape; the mechanism is specified in `shell-performance-level.md` and ADR-0013.
 - One setting, starting with **Low / Medium / High**. More levels can be added if testing shows a need.
-- Levels are cumulative: a higher level enables more effects and features on top of the lower ones. No per-feature toggles (a reduce-motion accessibility switch may be the only exception).
+- Levels are cumulative: a higher level enables more effects and features on top of the lower ones. No per-feature toggles (a reduce-motion accessibility switch and the glass level of REQ-UX-033 are the only exceptions; owner decision 2026-12-01, issue #297).
 - The user can change the level at any time.
 - A **Recommend** button checks the device's specs (and may run a short frame-time check) and suggests the best level. The user decides whether to apply it. Architect note: because specs can be falsified, the measured frame check decides and reported specs only cap the result (ADR-0013).
 - What each level enables is not decided. It will be set from measurements on real units. Low must meet every NFR-PERF budget on the weakest supported unit.

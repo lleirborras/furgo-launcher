@@ -37,7 +37,7 @@ Quality bar for every row: `docs/specs/non-functional.md` (NFR-PERF, NFR-UX, NFR
 
 | ID | Feature | Evidence | HW | Priority | Milestone | Status |
 |---|---|---|---|---|---|---|
-| DES-01 | Tokens only, night theme by default, one accent, no shadows or blur, no decorative motion while moving (`design-language.md`) | `driver-ux-and-safety.md`; `performance-low-end-android.md` (GPU cost of effects unsourced, so effects are excluded) | none | MUST | M2, M5 | draft |
+| DES-01 | Tokens only, night theme by default, one accent, no shadows or glow, glass panels in three levels (blur, translucent, solid) with a measured default, no decorative motion while moving (`design-language.md`, REQ-UX-033..035) | `driver-ux-and-safety.md`; `performance-low-end-android.md` (GPU cost of blur and translucency unsourced, so weak units default to Solid); owner decision 2026-12-01 (issue #297) | none | MUST | M2, M5 | draft |
 | DES-02 | Units, number and clock formats by region and locale; start and end layout (right-to-left mirroring is SHOULD, REQ-UX-216, until an RTL locale is named); accessible names and key navigation (`design-language-inclusive.md`) | hypothesis: competitors' largest user bases are Russian- and Chinese-speaking (`_gap-check.md`); localization and accessibility were not researched | none | MUST | M2, M4 | draft |
 
 ## Widgets and information

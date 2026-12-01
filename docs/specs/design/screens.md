@@ -62,6 +62,8 @@ Not in the template: weather (WID-07 cut, `feature-catalog.md`), compass, trip, 
 
 Satisfies: REQ-UX-001..025, 100..109, 200, 201, 210..215, 220..224.
 
+Glass home (2026-12-01, issue #297, REQ-UX-033..036 and 144..152): Home is now left widget column, centre slot (normal, over left, over right, full width), right widget column, and the dock; panels follow the glass level (Blur, Translucent, Solid; default Solid until measured); one column below 1000 dp. Sections 2 to 4 below still show the older 2-row grid and are not redrawn yet (design-language-screens.md open item 5). Where they differ, the requirements win.
+
 ### Layout (R-1280, 5 columns, driver side left, default template)
 
 Drawing not yet updated (2026-11-30): the CLOCK 2x1 cell below is two Pinned 1x1 cells under the section 3 template, and the dock no longer has a Day/Night slot (REQ-UX-106). Redraw: designer.

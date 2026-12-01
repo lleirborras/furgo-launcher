@@ -12,7 +12,7 @@ Evidence labels follow the research files: `official` (platform or standards tex
 3. **Stable layout.** Positions do not change with speed or state. Muscle memory beats adaptive layouts, and Tier D sizes already fit driving (REQ-UX-025).
 4. **Dark-first, one accent.** Night theme is default. The accent marks what can be touched and nothing else (REQ-UX-009).
 5. **Tokens only.** No one-off value in any screen (REQ-UX-001).
-6. **Nothing decorative that costs frames.** No blur, shadow, glow, ambient motion. Depth by tonal surface. Motion confirms an action or shows direction, 200 ms at most (REQ-UX-013, 014).
+6. **Nothing decorative that costs frames.** No shadow, glow, ambient motion. Depth by tonal surface. Glass (blur or translucent panels) is allowed as a three-level user setting whose default comes from a measured frame-time budget and is Solid on weak units; panel opacity has a contrast floor (REQ-UX-013, 033..035; owner decision 2026-12-01). Motion confirms an action or shows direction, 200 ms at most (REQ-UX-014).
 7. **Never wait.** Home draws at final size from cache with placeholders; no screen waits on a widget, plugin, GPS, or network (REQ-UX-102; NFR-PERF-007, 009).
 8. **Keep the factory path.** Factory radio, Bluetooth, camera and the stock launcher stay reachable (REQ-UX-112, 141).
 9. **Say what is blocked and why.** A blocked control is visible, dimmed, with a lock glyph and a short non-modal notice (REQ-UX-023). No modal dialogs while moving (REQ-VEH-031).

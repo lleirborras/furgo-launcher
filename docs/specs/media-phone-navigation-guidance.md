@@ -88,7 +88,7 @@ The navigation app the driver uses is one tap from home and comes back with the 
 | Candidate | Decision | Reason |
 |---|---|---|
 | Route guidance or minimap inside the launcher (NAV-03, AGAMA claim, Car Launcher Pro, StradaOS) | Cut | Weaker than the driver's navigation app and draws complaints (jumpy minimap, few options) and endless feature requests (speed limits, 3D, street names) (other-launchers-and-oem-uis.md "Patterns to avoid" 15). GPU and memory cost on weak units (StradaOS tells users to turn its live map off). |
-| Live navigation card embedding the navigation app's UI (AAOS, Polestar 4) | Deferred | Needs system permissions; possible only in a privileged build, which is undecided (android-platform-headunits.md open question 4). |
+| Live navigation card embedding the navigation app's UI (AAOS, Polestar 4) | Deferred | Needs system permissions; possible only in a privileged build, which is undecided (android-platform-headunits.md open question 4). Still deferred on 2026-12-01: the home centre slot (REQ-UX-144) may host a map app, but the hosting method is undecided until spike #296 reports (REQ-UX-150); split-screen stays best effort (REQ-SYS-131, REQ-NAV-021). |
 | Speed-limit display | Deferred | Requested (StradaOS issues) but no data source researched. Researcher. |
 | Home/work and favourite destination shortcuts (Android Auto frequent destinations) | Deferred | Deep-link formats per navigation app not researched (_gap-check.md). Researcher. |
 | Second navigation app slot | Cut | No evidence that drivers switch navigation apps during a drive; the app drawer covers it. |

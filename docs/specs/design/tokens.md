@@ -1,13 +1,13 @@
 # Design tokens
 
 Owner: designer. Reviewer: architect (token and NFR-UX review). Status: draft, 2026-11-30.
-Requirements: REQ-UX-001..017, 028, 029 in `docs/specs/design-language.md` (and 011, 012, 016, 032 for theme, motion policy and override); REQ-UX-200..224 for type and format. Reasoning for tiers: `docs/specs/design/language.md` section 2.
+Requirements: REQ-UX-001..017, 028, 029, 033..036 in `docs/specs/design-language.md` (and 011, 012, 016, 032 for theme, motion policy and override); REQ-UX-200..224 for type and format. Reasoning for tiers: `docs/specs/design/language.md` section 2.
 
 These are the only values screens may use (REQ-UX-001). Names are toolkit-neutral. The source format (JSON, XML, or code) and the generator are decided in D-UX-01 and D-UX-02 (toolkit is the architect's decision). Values marked "hypothesis" have no source and may change after the first unit test. Contrast figures in this file were computed by hand from the sRGB formula and are approximate; the token contrast test (REQ-UX-007, issue D-UX-03) is the authority and replaces these numbers when it exists.
 
 ## 1. Color roles
 
-One accent hue (blue). Neutral surfaces. Day and night share role names; only values differ. Text always sits on an opaque surface role, never directly on a wallpaper or album art, so contrast holds for any wallpaper (REQ-UX-007; driver-ux DS-06).
+One accent hue (blue). Neutral surfaces. Day and night share role names; only values differ. Text always sits on a surface role, never directly on a wallpaper, album art or a hosted backdrop. At the Solid glass level the surface is opaque, so contrast holds for any wallpaper; at the Blur and Translucent levels the panel keeps at least `glass.opacity.min` (section 9) so contrast holds over the worst-case backdrop (REQ-UX-007, REQ-UX-035; driver-ux DS-06).
 
 | Role | Use | Night | Day | Approx. contrast (night, day) |
 |---|---|---|---|---|
@@ -29,7 +29,7 @@ Rules:
 
 - The accent has one hue in both themes. Day and night values differ only because one value cannot pass contrast on both backgrounds.
 - A selected control uses a 3 dp accent outline plus a check or selected glyph, not a new fill color. Pressed uses `color.surface.pressed`. Blocked controls use `color.text.tertiary` plus a lock glyph and are not given a pressed state (tertiary on pressed is below 4.5:1).
-- No gradient, no tint from album art in v1, no translucent fills, no scrim. Sheets and dialogs are opaque `surface.2` with a 1 dp `outline` where they overlap other content. A scrim is a candidate effect only (section 9).
+- No gradient, no tint from album art in v1. Translucent fills exist only as the glass panels of section 9 (REQ-UX-033); at the Solid level they are the opaque roles above. Sheets and dialogs are opaque `surface.2` with a 1 dp `outline` where they overlap other content, at every glass level. The night backdrop dim (section 8) is the only scrim.
 - Night text is never `#FFFFFF`; 96% white is the Google value (driver-ux 3.3). Hierarchy steps on black are the 88%, 72% and 56% steps; the three text roles are the closest on the 8-bit grid (hypothesis), `#F5F5F5`, `#B8B8B8` (72%), `#8F8F8F` (56%).
 - Theme plugins may override color roles, the wallpaper, and the icon pack. They are validated by the contrast test before apply and cannot change anything in sections 3 to 7 (NFR-UX-008).
 - Day palette is a hypothesis pending a sunlight test (language.md section 7).
@@ -91,7 +91,7 @@ There is no caption or small style. Numerals for changing values use tabular fig
 
 ## 5. Elevation
 
-Depth by tonal step, no shadow (REQ-UX-013).
+Depth by tonal step, no shadow (REQ-UX-013). Glass panels (section 9) use the same level roles with a partly transparent fill; they add no elevation level.
 
 | Level | Role | Use |
 |---|---|---|
@@ -126,7 +126,8 @@ Contiguous list rows are one list: separate rows need no 24 dp gap, but any two 
 
 - Token sets: night and day (section 1). Auto resolves to one of them (REQ-UX-010, 011, 012). The switch is instant (`motion.none`) or a 120 ms fade; never a slide.
 - A third set (black in daytime, Google's Android Auto choice) is deferred until a sunlight test.
-- Wallpaper: a static image is optional, shown only in gutters and margins, dimmed in night by choosing a darker image (no runtime dimming overlay). Cards are opaque, so text contrast does not depend on the wallpaper. Wallpaper is stored at screen size: 3.5 MB at 1280x720, 2.3 MB at 1024x600 (derived, performance 3.4).
+- Backdrop dim (REQ-UX-152): the night set carries `dim.backdrop`, a black overlay alpha applied over the wallpaper and the centre slot backdrop; the day set carries 0. Value is a hypothesis (0.35) until a night test. It changes colors only, never layout, and switches with the theme (REQ-UX-012). It is not applied over panels or text.
+- Wallpaper: a static image is optional. At the Solid level it shows only in gutters and margins and night dimming is by choosing a darker image (no overlay). At Blur and Translucent it also shows through the panels, dimmed by `dim.backdrop` at night. Text contrast never depends on the wallpaper (section 1). Wallpaper is stored at screen size: 3.5 MB at 1280x720, 2.3 MB at 1024x600 (derived, performance 3.4).
 
 ## 9. Performance-level degradation of effects
 
@@ -143,8 +144,20 @@ What each level enables is not decided; it is set from measurements on real unit
 | Cover-art tint | Off | Accent unchanged; extraction is not in v1 | Color extraction named as GPU and CPU cost (other-launchers risks); cut for v1 | not offered |
 | Live widget count and update rate | Fewer widgets, lower update rate | Higher caps | Binder calls and per-frame allocation are documented stall causes (performance 3.2, idea 10); caps unsourced | to be measured |
 | Live map or other heavy card | Static shortcut | Live | StradaOS gates its live map (other-launchers idea 20); belongs to the nav spec and registers itself here | to be measured |
-| Scrim or translucency | Not used in v1 | Not used in v1 | `unverified` GPU cost (performance 3.3 item 4) | not offered |
-| Blur, shadow, glow | Never | Never | REQ-UX-013 | not offered |
+| Glass panels: translucent fill | Solid panels (opaque `surface.1` and `surface.2`) | Panel fill alpha at or above `glass.opacity.min` | `unverified` GPU cost (performance 3.3 item 4) | set by the glass level, not the performance level (REQ-UX-033, REQ-CORE-090) |
+| Glass panels: blur of the backdrop | Not drawn (Translucent or Solid) | Backdrop blurred behind the panel | `unverified` GPU cost (performance 3.3 item 4) | set by the glass level (Blur) |
+| Shadow, glow | Never | Never | REQ-UX-013 | not offered |
+
+Glass tokens (hypothesis values; the contrast test decides):
+
+| Token | Value | Use |
+|---|---|---|
+| `glass.opacity.min` | 0.80 | Lowest panel fill alpha at Blur and Translucent; hand calculation in REQ-UX-035 needs about 0.78 for secondary night text over white |
+| `glass.opacity.default` | 0.85 | Panel fill alpha at Blur and Translucent unless the owner changes it (REQ-UX-036) |
+| `glass.blur.radius` | 24 dp | Backdrop blur radius at the Blur level; a candidate to lower after measurement |
+| `dim.backdrop` | night 0.35, day 0 | Section 8 |
+
+The glass level is not a performance level: Solid is the no-effect state that REQ-UX-028 requires to look finished.
 
 Rules independent of the level (not effects): Tier D sizes, contrast, the 24 sp minimum, the restricted-state motion cut-off (REQ-UX-015), and the 200 ms ceiling.
 

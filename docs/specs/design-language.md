@@ -10,7 +10,7 @@ Companion files: `docs/specs/design-language-screens.md` (REQ-UX-1xx, screens), 
 
 ## Goal
 
-Give every screen one visual and interaction system that a driver can read in one glance, operate with one finger, and that costs almost nothing to draw on a weak head unit. The system is dark-first with one accent, one 8 dp grid, and tokens only. Driving-reachable screens use the larger of the two touch tiers all the time, so the layout does not depend on a driving signal that many aftermarket units cannot supply (REQ-SYS-121, driver-ux 3.4 and section 8). The design is made "with reference to" NHTSA and Google car guidance; it does not claim compliance, because compliance needs a 24-participant test (driver-ux section 8, last bullet).
+Give every screen one visual and interaction system that a driver can read in one glance, operate with one finger, and that costs almost nothing to draw on a weak head unit. The system is dark-first with one accent, one 8 dp grid, and tokens only. Glass panels (blur, translucent, or solid) are a three-level setting whose default follows measured frame time (REQ-UX-033..035). Driving-reachable screens use the larger of the two touch tiers all the time, so the layout does not depend on a driving signal that many aftermarket units cannot supply (REQ-SYS-121, driver-ux 3.4 and section 8). The design is made "with reference to" NHTSA and Google car guidance; it does not claim compliance, because compliance needs a 24-participant test (driver-ux section 8, last bullet).
 
 ## Requirements
 
@@ -52,9 +52,21 @@ Give every screen one visual and interaction system that a driver can read in on
 - REQ-UX-012 (MUST): A day and night switch changes token values in place within one frame, as an instant change or a 120 ms fade, and changes no size, position, or layout.
   - Acceptance: a test switches the mode and compares the bounds of all nodes before and after (equal); the transition duration read from the motion token is 0 or at most 120 ms.
   - Evidence: REQ-SYS-104 (no reload, no rebind); NFR-UX-006; REQ-UX-025. The 120 ms value is a hypothesis.
-- REQ-UX-013 (MUST): Depth is shown by tonal surface steps, not by shadow, blur, or glow. No shadow, blur or translucent blur effect exists in the v1 token set.
-  - Acceptance: the token data defines elevation as surface roles only; a scan test finds no shadow, blur or render-effect API in UI source.
-  - Evidence: performance 3.2 item 3 (clip and path costs), 3.3 item 4 (blur, translucency and shadow cost on head-unit GPUs `unverified`), NFR-PERF-004. Cutting them is a cost decision made before measurement.
+- REQ-UX-013 (MUST): Depth is shown by tonal surface steps. Shadow and glow do not exist in the token set. Blur and translucent fills exist only as the glass surface of REQ-UX-033, at the levels of that requirement; at the Solid level every surface is opaque.
+  - Acceptance: the token data defines elevation as surface roles only and has no shadow or glow token; a scan test finds no shadow, glow, blur or render-effect API in UI source outside the one glass surface component of REQ-UX-033.
+  - Evidence: performance 3.2 item 3 (clip and path costs), 3.3 item 4 (blur, translucency and shadow cost on head-unit GPUs `unverified`), NFR-PERF-004. Reworded 2026-12-01 (issue #297, owner decision): the earlier text banned blur and translucency in v1; the owner wants glass with levels. The GPU cost is still unmeasured, which is why weak units default to Solid (REQ-UX-034).
+- REQ-UX-033 (MUST): A glass setting has three levels: Blur (translucent panels over a blurred backdrop), Translucent (translucent panels, no blur), and Solid (opaque panels, the token surfaces of tokens.md section 1). It applies to the panels of Home (widget columns, centre slot frame, dock) and to quick settings. It is chosen in Settings > Display and theme as three selectable Tier P buttons with a one-line summary each. It is a setup action: blocked with the notice when restricted (REQ-UX-023).
+  - Acceptance: a UI test finds exactly three options in Settings > Display and theme; selecting each changes the resolved panel style on Home without restarting the launcher and without changing any node bounds (REQ-UX-025); in the restricted state the control is dimmed and shows the notice.
+  - Evidence: owner decision 2026-12-01 (issue #297). Glass levels are a second user setting next to the performance level; REQ-CORE-081 and REQ-CORE-082 name it as the one exception besides reduce motion.
+- REQ-UX-034 (MUST): The unit picks the default glass level from a measured frame-time budget, by the Recommend run of REQ-CORE-090. Before any measurement the level is Solid. The owner can change it at any time; a level the owner has chosen is never changed by the launcher, and a later Recommend run only proposes. Weak units default to Solid because the GPU cost of blur and translucency on head-unit GPUs is unmeasured (performance 3.3 item 4; `unverified`).
+  - Acceptance: a fresh install resolves to Solid; a JVM test of the default function with fake frame statistics in the passing, borderline and failing bands returns Blur, Translucent and Solid; after the owner picks a level, a fake Recommend result leaves it unchanged until Apply.
+  - Evidence: owner decision 2026-12-01; REQ-CORE-084, REQ-CORE-085 (measurement decides); performance 3.3 item 4 and open question 9 (what blur costs on target GPUs). The bands and thresholds are data and `provisional` until measured on reference units (D-CORE-29).
+- REQ-UX-035 (MUST): Panel opacity has a floor. At Blur and Translucent, a panel's fill alpha is never below the floor token `glass.opacity.min`, and every text and informational-icon pairing on a panel holds the 4.5:1 contrast of REQ-UX-007 against the worst-case backdrop (pure white and pure black behind the panel), in the day and night themes. Text never sits directly on a backdrop without a panel. The Solid level needs no floor.
+  - Acceptance: the token contrast test of REQ-UX-007 composites each glass panel role over a white and a black backdrop at `glass.opacity.min` and fails below 4.5:1 for text and 3:1 for control shapes; a token set with alpha below the floor fails the token test; a theme plugin's glass roles are checked the same way before apply.
+  - Evidence: REQ-UX-007; NFR-UX-003; driver-ux DS-06. Hypothesis: a hand calculation with the night tokens (primary text `#F5F5F5`, secondary `#B8B8B8` on `surface.1` `#161616` over white) needs alpha of about 0.55 for primary and 0.78 for secondary text; the day tokens need about 0.51 and 0.76 over black. The floor is set at 0.80 in tokens.md section 9; the contrast test decides.
+- REQ-UX-036 (COULD): The owner can lower or raise one panel opacity for all panels in Settings > Display and theme within the floor of REQ-UX-035, parked only. A per-widget opacity option is not offered in v1.
+  - Acceptance: with the setting at its minimum, the contrast test of REQ-UX-035 still passes; a test finds no per-widget opacity control.
+  - Evidence: user-pain-points positive signals (widget background options requested in one open-source launcher's issues); owner decision 2026-12-01. Hypothesis: one global value is enough and keeps the contrast test finite.
 
 ### Motion
 
@@ -111,7 +123,7 @@ Give every screen one visual and interaction system that a driver can read in on
 
 - REQ-UX-028 (MUST): Every visual effect of the token set (tokens.md section 9) is declared as a capability with a cost class in the level registry of REQ-CORE-082, never compared against the level directly. With every capability off, every screen is fully legible, every target keeps its size, and every contrast rule holds.
   - Acceptance: a test builds the UI with an empty capability set and runs the Tier D size test (REQ-UX-003), the token contrast test (REQ-UX-007) and a bounds-equality check against the full set; a scan test finds no screen reading the level value.
-  - Evidence: NFR-PERF-010 idea (Low meets every budget); REQ-CORE-081, REQ-CORE-082; performance idea 2. Which level enables which capability is not decided and comes from measurements (REQ-CORE-082 marks entries provisional); candidate list with cost evidence in tokens.md section 9.
+  - Evidence: NFR-PERF-010 idea (Low meets every budget); REQ-CORE-081, REQ-CORE-082; performance idea 2. The glass level (REQ-UX-033) is the one capability set by its own setting instead of the level; Solid is its no-effect state. Which level enables which capability is not decided and comes from measurements (REQ-CORE-082 marks entries provisional); candidate list with cost evidence in tokens.md section 9.
 - REQ-UX-029 (SHOULD): The UI scale setting of REQ-CORE-009 offers 100%, 115% and 130% and scales all dp tokens together, so Tier D sizes only grow. A calibration card in Settings draws a box whose edge is stated as 12 mm for the 76 dp target at 100%, with a "does it measure 12 mm?" prompt that offers the next size up.
   - Acceptance: with 130% set, a test finds all targets at least 76 x 1.3 dp; the calibration card is reachable from Settings in two taps. Whether the physical size is right is checked with a ruler on a real unit (needs-human).
   - Evidence: driver-ux 3.7 and section 8 (density misreporting on head units `unverified`, so 76 dp may not be 12 mm); performance 3.9 (specs are falsified on cheap units). Hypothesis: whether installers or users need this is unknown; cut it if the first units report density correctly.
@@ -143,26 +155,30 @@ Give every screen one visual and interaction system that a driver can read in on
 5. The manual "Driving" switch (REQ-UX-024) is new behavior that the system spec does not define; the system owner confirms or rejects it.
 6. Whether the day theme is light (as the AAOS framework says for direct sun) or black (as Google's Android Auto color page says for both themes). Both are official and no sunlight data exists. Needs a sunlight test on a real unit (driver-ux DS-09).
 7. The toolkit decision (D-CORE-01) and the token source format (D-UX-01) change how REQ-UX-001, REQ-UX-013, REQ-UX-014 are scanned, not what they require.
+8. Label sizes: NFR-UX-003 and REQ-UX-005 say primary text 32 sp and secondary 24 sp on driving screens, but several rules place 24 sp labels on driving-reachable controls (drawer tiles, REQ-UX-110; pinned apps, screens.md section 4). Which labels on the glass home (dock quick links, widget captions, centre slot title) are primary (32 sp) and which secondary (24 sp) is not decided here. Open for the architect (token and NFR-UX review); the glass home mock used sizes below 24 sp, which is invalid (REQ-UX-005).
+9. Whether the Low performance level should cap the glass level at Solid, or the two settings stay independent with only the measured default linking them (REQ-CORE-090). Proposed: independent. Architect.
 
 ## Assumptions (with source or "unverified")
 
 - Verified from official documents, not on a device: 76 dp and 23 dp gap, 32 sp and 24 sp text, 4.5:1 contrast, negative polarity at night, parked-app tier 64 dp and 24 dp and 24 sp, 5-step task limit, 0.25 s response, 2 s and 12 s NHTSA criteria (driver-ux 3.1, 3.3).
 - Assumed: the unit reports density correctly, so 76 dp is about 12 mm (driver-ux 3.7; `unverified`); Google's car guidance applies to aftermarket units (it is written for Android Auto and AAOS; NHTSA Phase 2 proposes the same criteria for aftermarket head units but is a 2016 proposal of unknown status, driver-ux 3.2).
-- Unverified: units expose a speed source; touch quality on cheap panels; sunlight legibility of any palette; GPU cost of translucency.
+- Unverified: units expose a speed source; touch quality on cheap panels; sunlight legibility of any palette; GPU cost of blur and translucency (hence the Solid default, REQ-UX-034).
 - No hands-on evidence exists for any value in this file (_gap-check).
 
 ## Cut or deferred
 
 | Candidate | Decision | Reason |
 |---|---|---|
-| Blur, glass or translucent cards, shadows, glow | Cut | Cost on head-unit GPUs unmeasured (performance 3.3 item 4); depth by tonal surface is enough; fails "would a driver notice and care". |
+| Shadows, glow | Cut | Depth by tonal surface is enough; fails "would a driver notice and care". |
+| Blur, glass or translucent panels | In (three levels, 2026-12-01) | Owner decision, issue #297: REQ-UX-033..035. Reversed from "Cut". The original reason stays as the reason weak units default to Solid: GPU cost on head-unit GPUs is unmeasured (performance 3.3 item 4), so the default comes from a measured frame-time budget (REQ-UX-034). |
 | Animated or live wallpaper, visualizer on Home | Cut for v1 | Moving content unrelated to driving is restricted in every source (driver-ux 3.1, 3.3); memory cost (performance 3.4). A static wallpaper stays. |
-| Per-widget transparency and background-alpha options | Cut | Requested in one open-source launcher's issues (user-pain-points positive signals), but translucency breaks the contrast guarantee of REQ-UX-007 and its GPU cost is unmeasured. |
+| Global panel opacity option | In as COULD (2026-12-01) | REQ-UX-036, bounded by the contrast floor of REQ-UX-035. |
+| Per-widget transparency and background-alpha options | Cut | Requested in one open-source launcher's issues (user-pain-points positive signals); the glass levels and one global opacity within the floor answer the request, and a per-widget value would multiply the contrast cases the test must cover. |
 | Drag-and-drop with wiggle animation | Cut for v1 | Edit uses tap-to-place (design-language-screens.md); drag needs sustained per-frame work and precise input on unverified touch panels. Drag may return as a COULD later. |
 | More than one home page in the default layout | Deferred | The shell spec allows pages (REQ-CORE-007, SHOULD); the design provides a dock page switcher (REQ-UX-106) but the default template is one page, because evidence is a listing claim and one open request, and one page plus the drawer meets the 3-tap rule. |
 | Edge-swipe and swipe-down panels as navigation | Cut | Gestures cannot be the only path (REQ-UX-019); no source quantifies swipe cost (driver-ux 3.8). |
 | Predictive home (Mercedes "Zero Layer" style) | Cut | Needs a usage model; no evidence of value; a wrong suggestion costs attention (other-launchers risks). |
-| Split-screen and two-app view | Cut | Only route is an accessibility service with manufacturer-dependent results (other-launchers 5, pattern to avoid 8). |
+| Split-screen and two-app view | Cut | Only route is an accessibility service with manufacturer-dependent results (other-launchers 5, pattern to avoid 8). The standard best-effort request stays (REQ-SYS-131). How the centre slot hosts an app is undecided (REQ-UX-150, spike #296). |
 | Seek by dragging while moving | Cut | Precise drag is forbidden (DS-24). Seek bar is display-only while restricted. |
 | Screen-off or standby clock | Deferred | Needs the vendor brightness and screen API (HW-04), unverified; a black window on an LCD does not remove the backlight. Evidence of demand: other-launchers 11. |
 | In-call compact UI and call-over-navigation behaviour | Deferred | Call ownership on MCU units is not researched (_gap-check, phone and contacts). |
