@@ -78,15 +78,22 @@ output-metadata.json  402B
 
 ## Manifest hygiene (T-004)
 
-`ManifestHygieneTest` (`app/src/test/kotlin/com/furgo/launcher/hygiene/`) reads the merged manifest of every variant under `app/build/intermediates/merged_manifests/` (every variant except `debug` is checked as release) and the xml files they reference from `app/src/main/res/xml`. It does not read the merged or packaged resources; instead it fails when any other `app/src/*/res/xml*` dir (another source set or a qualifier such as `xml-v24`) holds a file with a referenced name. The `Test` tasks depend on each variant's `process<Variant>Manifest` and treat `app/src/*/res/xml*` as inputs. XML is parsed with DOCTYPE, external entities and XInclude disabled. Planted failures live in `app/src/test/resources/hygiene/<case>/`; the `clean` case supplies the xml files that other cases do not override.
+`ManifestHygieneTest` (`app/src/test/kotlin/com/furgo/launcher/hygiene/`) checks what ships, for every variant that `androidComponents.onVariants` reports:
+
+- The merged manifest (`SingleArtifact.MERGED_MANIFEST`) is read for permissions and attributes.
+- The xml resources it references are read from the variant's linked resources (`processXxxResources` output, `.ap_`) with `aapt2 dump resources` and `aapt2 dump xmltree`. Each must have exactly one configuration of type file (no alias, no qualifier variants). The decoded XML then gets the network, data-extraction and backup rule checks.
+- A variant is checked as release unless its build type is debuggable. Gradle passes the flag and both paths to the test as `-Dhygiene.variant.<name>=...`, and the SDK directory as `-Dhygiene.sdkDir`.
+- `aapt2` is the highest `build-tools/<version>/aapt2` under the SDK. If there is none the test fails (it does not skip), so SDK build-tools must be installed.
+- A second, cheap layer scans `app/src/*/res/xml*` and `app/src/*/res/values*` (except `main/res/xml`, `test` and `androidTest`) for a file or an xml item with a referenced name.
+- XML is parsed with DOCTYPE, external entities and XInclude disabled.
+
+Planted failures live in `app/src/test/resources/hygiene/<case>/`; the `clean` case supplies the xml files that other cases do not override. Captured `aapt2` dump text is in `hygiene/aapt2/`. The `Test` tasks depend on each variant's `process<Variant>Resources` and take the manifests, linked resources and `src/*/res/xml*` and `values*` as inputs. The expected count is the number of `@Test` methods in `ManifestHygieneTest`; read it from `app/build/test-results/testDebugUnitTest/TEST-com.furgo.launcher.hygiene.ManifestHygieneTest.xml`.
 
 ```
-$ ./gradlew :app:processReleaseManifest
+$ ./gradlew --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests '*ManifestHygiene*'
 BUILD SUCCESSFUL
-$ ./gradlew :app:testDebugUnitTest --tests '*ManifestHygiene*'
-BUILD SUCCESSFUL   (25 tests, 0 failures, 0 skipped)
 $ ./gradlew lint testDebugUnitTest assembleDebug
-BUILD SUCCESSFUL in 7s
+BUILD SUCCESSFUL
 ```
 
 ## Updating dependencies

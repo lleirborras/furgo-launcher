@@ -1,0 +1,12 @@
+E: network-security-config (line=2)
+    E: base-config (line=3)
+      A: cleartextTrafficPermitted=false
+        E: trust-anchors (line=4)
+            E: certificates (line=5)
+              A: src="system" (Raw: "system")
+    E: debug-overrides (line=8)
+        E: trust-anchors (line=9)
+            E: certificates (line=10)
+              A: src="system" (Raw: "system")
+            E: certificates (line=11)
+              A: src="user" (Raw: "user")

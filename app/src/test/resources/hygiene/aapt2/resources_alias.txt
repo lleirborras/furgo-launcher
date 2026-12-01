@@ -1,0 +1,11 @@
+Binary APK
+Package name=com.furgo.launcher id=7f
+  type xml id=01 entryCount=4
+    resource 0x7f010000 xml/backup_rules
+      () (file) res/xml/backup_rules.xml type=XML
+    resource 0x7f010001 xml/data_extraction_rules
+      () (file) res/xml/data_extraction_rules.xml type=XML
+    resource 0x7f010002 xml/network_security_config
+      () @xml/permissive
+    resource 0x7f010003 xml/permissive
+      () (file) res/xml/permissive.xml type=XML
