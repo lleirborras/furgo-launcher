@@ -8,7 +8,7 @@ import org.junit.Test
 class LocalLogNoNetworkTest {
     private val forbidden = listOf(
         "java.net", "javax.net", "java.nio.channels", "okhttp", "HttpURLConnection", "Socket", "URLConnection",
-        "kotlinx.coroutines",
+        "kotlinx.coroutines", "import android.", "import androidx.", "android.os.", "android.content.", "android.net.",
     )
 
     private fun sources(): List<File> {

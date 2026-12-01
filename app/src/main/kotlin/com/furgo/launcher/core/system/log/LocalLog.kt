@@ -4,7 +4,6 @@ import com.furgo.launcher.core.common.Clock
 import com.furgo.launcher.core.system.start.StartClassification
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -30,13 +29,16 @@ data class LocalLogConfig(
 ) {
     init {
         require(maxEntries >= 1) { "maxEntries must be at least 1" }
-        require(maxEntryChars >= 1) { "maxEntryChars must be at least 1" }
+        require(maxEntryChars >= MIN_ENTRY_CHARS) { "maxEntryChars must be at least $MIN_ENTRY_CHARS" }
         require(maxBytes >= maxEntryChars + LINE_OVERHEAD) { "maxBytes cannot hold one entry" }
     }
 
     companion object {
         /** Wall stamp (20), two tabs, longest type name (17) and the newline, rounded up. */
         const val LINE_OVERHEAD: Int = 48
+
+        /** A crash entry with its type and one frame must fit whole; a cut message would fail the load check. */
+        const val MIN_ENTRY_CHARS: Int = 200
     }
 }
 
@@ -51,7 +53,13 @@ data class LocalLogConfig(
  * app's package name can be passed in. Loading a file drops any line that is not printable ASCII.
  *
  * Logging never throws on a file error: the entry stays in memory and the next record rewrites the
- * file. All methods are safe to call from any thread.
+ * file. All methods are safe to call from any thread, except that construction (it reads the file) and
+ * recording (it writes and syncs) are file I/O: call them off the main thread.
+ *
+ * [file] must be under the app's private `filesDir` or `noBackupFilesDir` with a dedicated name such as
+ * `diagnostics.log`, never on external storage. The log also uses `<name>.tmp` beside it, so the name must
+ * not clash with an ADR-0011 state file or its `.tmp`. Once at a cap, a trim drops about a quarter of the
+ * entries, so most records append and the full synced rewrite happens rarely (flash wear).
  */
 class LocalLog(
     private val file: File,
@@ -64,12 +72,24 @@ class LocalLog(
     private var needsRewrite = false
     private var tailCut = false
 
+    /** Full rewrites done so far; tests read it to check the wear bound. */
+    internal var rewriteCount = 0
+        private set
+
     init {
         synchronized(lock) { load() }
     }
 
-    fun recordCrash(error: Throwable, attributed: Boolean) =
-        add(LogEntryType.CRASH, LogMessages.crash(error, attributed))
+    /** Skipped when called again on the same thread from inside this call, so a failing logger cannot recurse. */
+    fun recordCrash(error: Throwable, attributed: Boolean) {
+        if (recording.get() == true) return
+        recording.set(true)
+        try {
+            add(LogEntryType.CRASH, LogMessages.crash(error, attributed, config.maxEntryChars))
+        } finally {
+            recording.set(false)
+        }
+    }
 
     /** A main-thread stall of [stalledMillis] over the threshold, from [FreezeWatchdog]. */
     fun recordFreeze(stalledMillis: Long) = add(LogEntryType.FREEZE, LogMessages.freeze(stalledMillis))
@@ -77,12 +97,12 @@ class LocalLog(
     fun recordStartPath(classification: StartClassification) =
         add(LogEntryType.START_PATH, LogMessages.startPath(classification))
 
-    fun recordAutostartRefusal(reason: AutostartRefusalReason) =
-        add(LogEntryType.AUTOSTART_REFUSAL, LogMessages.autostartRefusal(reason))
+    /** [position] is the entry's place in the autostart list (0 to 4); it is never a package name. A value outside that range is left out. */
+    fun recordAutostartRefusal(reason: AutostartRefusalReason, position: Int? = null) =
+        add(LogEntryType.AUTOSTART_REFUSAL, LogMessages.autostartRefusal(reason, position))
 
-    /** [stateName] is a short lower-case name such as "layout"; anything else is logged as "unknown". */
-    fun recordStateFallback(stateName: String, source: StateFallbackSource) =
-        add(LogEntryType.STATE_FALLBACK, LogMessages.stateFallback(stateName, source))
+    fun recordStateFallback(file: StateFileType, source: StateFallbackSource) =
+        add(LogEntryType.STATE_FALLBACK, LogMessages.stateFallback(file, source))
 
     /** The entries, oldest first. */
     fun entries(): List<LogEntry> = synchronized(lock) { entries.toList() }
@@ -111,13 +131,15 @@ class LocalLog(
         }
     }
 
+    /** Over a cap, drops oldest entries down to three quarters of both caps; the newest entry always stays. */
     private fun trim(): Boolean {
-        var dropped = false
-        while (entries.size > config.maxEntries || bytes > config.maxBytes) {
+        if (entries.size <= config.maxEntries && bytes <= config.maxBytes) return false
+        val targetEntries = maxOf(1, (config.maxEntries.toLong() * 3 / 4).toInt())
+        val targetBytes = (config.maxBytes.toLong() * 3 / 4).toInt()
+        while (entries.size > 1 && (entries.size > targetEntries || bytes > targetBytes)) {
             bytes -= line(entries.removeFirst()).length
-            dropped = true
         }
-        return dropped
+        return true
     }
 
     private fun sanitize(message: String): String {
@@ -140,6 +162,7 @@ class LocalLog(
     }
 
     private fun rewrite() {
+        rewriteCount++
         val temp = File(file.path + ".tmp")
         try {
             FileOutputStream(temp).use { stream ->
@@ -169,7 +192,11 @@ class LocalLog(
         var malformed = false
         val lines = text.split('\n')
         for ((index, raw) in lines.withIndex()) {
-            if (index == lines.lastIndex && raw.isEmpty()) break
+            if (index == lines.lastIndex) {
+                // No newline after the last segment: a write was cut short, and a cut number still parses.
+                if (raw.isNotEmpty()) malformed = true
+                break
+            }
             val entry = parse(raw)
             if (entry == null) {
                 malformed = true
@@ -185,22 +212,20 @@ class LocalLog(
     /** Reads at most the last [LocalLogConfig.maxBytes] bytes, so a huge or hostile file costs a bounded read. */
     private fun readTail(): String? {
         if (!file.isFile) return null
-        val length = file.length()
-        val limit = config.maxBytes.toLong()
+        val limit = config.maxBytes
         val buffer = ByteArrayOutputStream()
-        if (length > limit) {
-            tailCut = true
-            RandomAccessFile(file, "r").use { raf ->
-                raf.seek(length - limit)
-                val chunk = ByteArray(8192)
-                while (true) {
-                    val n = raf.read(chunk)
-                    if (n < 0) break
-                    buffer.write(chunk, 0, n)
-                }
+        RandomAccessFile(file, "r").use { raf ->
+            val length = raf.length()
+            tailCut = length > limit
+            if (tailCut) raf.seek(length - limit)
+            val chunk = ByteArray(8192)
+            var remaining = limit
+            while (remaining > 0) {
+                val n = raf.read(chunk, 0, minOf(chunk.size, remaining))
+                if (n < 0) break
+                buffer.write(chunk, 0, n)
+                remaining -= n
             }
-        } else {
-            FileInputStream(file).use { it.copyTo(buffer) }
         }
         var text = buffer.toString(Charsets.US_ASCII.name())
         if (tailCut) {
@@ -217,10 +242,13 @@ class LocalLog(
         val type = LogEntryType.entries.firstOrNull { it.name == parts[1] } ?: return null
         val message = parts[2]
         if (message.length > config.maxEntryChars || message.any { it !in ' '..'~' }) return null
+        if (!LogMessages.matches(type, message)) return null
         return LogEntry(wall, type, message)
     }
 
     private fun line(entry: LogEntry): String = "${entry.wallMillis}\t${entry.type.name}\t${entry.message}\n"
+
+    private val recording = ThreadLocal<Boolean>()
 
     companion object {
         const val EXPORT_HEADER = "furgo launcher local log v1"

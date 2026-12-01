@@ -1,5 +1,6 @@
 package com.furgo.launcher.core.system.log
 
+import com.furgo.launcher.core.common.Clock
 import com.furgo.launcher.core.common.FakeClock
 import com.furgo.launcher.core.system.start.StartInputs
 import com.furgo.launcher.core.system.start.classifyStart
@@ -35,7 +36,7 @@ class LocalLogTest {
         log.recordFreeze(5_400)
         log.recordStartPath(classifyStart(StartInputs(true, true, 1_234L, 120_000L)))
         log.recordAutostartRefusal(AutostartRefusalReason.SAFE_MODE)
-        log.recordStateFallback("layout", StateFallbackSource.LAST_GOOD_BACKUP)
+        log.recordStateFallback(StateFileType.LAYOUT, StateFallbackSource.LAST_GOOD_BACKUP)
         val entries = log.entries()
         assertEquals(LogEntryType.entries.toList(), entries.map { it.type })
         assertEquals(1_700_000_000_000L, entries[0].wallMillis)
@@ -51,7 +52,7 @@ class LocalLogTest {
     @Test fun entriesSurviveARestart() {
         val first = log()
         first.recordFreeze(6_000)
-        first.recordAutostartRefusal(AutostartRefusalReason.USER_DISABLED)
+        first.recordAutostartRefusal(AutostartRefusalReason.PLATFORM_REFUSED, 2)
         assertEquals(first.entries(), log().entries())
     }
 
@@ -65,7 +66,7 @@ class LocalLogTest {
 
     // REQ-SYS-052
     @Test fun byteCapHoldsForTheFileAndTheEntriesAfterEveryRecord() {
-        val config = LocalLogConfig(maxBytes = 400, maxEntries = 1_000, maxEntryChars = 100)
+        val config = LocalLogConfig(maxBytes = 600, maxEntries = 1_000, maxEntryChars = 200)
         val log = log(config)
         repeat(200) {
             log.recordFreeze(it.toLong())
@@ -80,11 +81,12 @@ class LocalLogTest {
 
     // REQ-SYS-052
     @Test fun entryLengthIsCappedAndAlwaysFitsTheByteCap() {
-        val config = LocalLogConfig(maxBytes = LocalLogConfig.LINE_OVERHEAD + 20, maxEntryChars = 20)
+        val config = LocalLogConfig(maxBytes = LocalLogConfig.LINE_OVERHEAD + 200, maxEntryChars = 200)
         val log = log(config)
         log.recordCrash(RuntimeException(), attributed = true)
         log.recordFreeze(Long.MAX_VALUE)
-        assertTrue(log.entries().all { it.message.length <= 20 })
+        assertTrue(log.entries().all { it.message.length <= 200 })
+        assertEquals(log.entries(), log().entries())
         assertTrue(file.length() <= config.maxBytes)
         assertTrue(log.entries().isNotEmpty())
     }
@@ -99,7 +101,7 @@ class LocalLogTest {
     @Test fun anOversizedFileIsCutToTheCapOnLoad() {
         val big = log(LocalLogConfig(maxBytes = 100_000, maxEntries = 10_000))
         repeat(300) { big.recordFreeze(it.toLong()) }
-        val small = LocalLogConfig(maxBytes = 500, maxEntries = 10_000, maxEntryChars = 100)
+        val small = LocalLogConfig(maxBytes = 500, maxEntries = 10_000, maxEntryChars = 200)
         val loaded = log(small)
         assertTrue(file.length() <= small.maxBytes)
         assertEquals("stalledMs=299", loaded.entries().last().message)
@@ -113,7 +115,13 @@ class LocalLogTest {
                 "1\tFREEZE\tstalledMs=7000\n" +
                 "x\tFREEZE\tbad stamp\n" +
                 "2\tNOT_A_TYPE\tm\n" +
-                "3\tFREEZE\tcafé\n",
+                "3\tFREEZE\tcaf\u00e9\n" +
+                "4\tFREEZE\tstalledMs=abc\n" +
+                "5\tCRASH\ttype=org.evil.Widget attributed=true frames=none\n" +
+                "6\tCRASH\ttype=java.lang.Error attributed=true frames=org.evil.Widget.run:3\n" +
+                "7\tAUTOSTART_REFUSAL\treason=platform_refused position=9\n" +
+                "8\tSTATE_FALLBACK\tfile=/sdcard/x used=bak\n" +
+                "9\tSTART_PATH\tstart path=boot fresh=true boot=true gapMs=12 thresholdMs=1 extra=com.other.app\n",
             Charsets.UTF_8,
         )
         val log = log()
@@ -141,15 +149,6 @@ class LocalLogTest {
                 "1700000000000\tAUTOSTART_REFUSAL\treason=start_path_not_eligible\n",
             out.toString(Charsets.US_ASCII.name()),
         )
-    }
-
-    // REQ-SYS-052, REQ-SYS-222
-    @Test fun recordingNeverWritesToAnExportStream() {
-        val out = ByteArrayOutputStream()
-        val log = log()
-        log.recordFreeze(5_100)
-        assertEquals(0, out.size())
-        assertEquals(1, log.export(out).also { assertTrue(out.size() > 0) })
     }
 
     // REQ-SYS-052, REQ-SYS-222
@@ -218,16 +217,126 @@ class LocalLogTest {
     }
 
     // REQ-SYS-221, REQ-SYS-052
-    @Test fun aStateNameThatIsNotAPlainNameIsNotLogged() {
-        val log = log()
-        log.recordStateFallback("/sdcard/Android/data/com.other.app/files", StateFallbackSource.DEFAULTS)
-        log.recordStateFallback("WVWZZZ1JZXW000001", StateFallbackSource.DEFAULTS)
-        log.recordStateFallback("a".repeat(33), StateFallbackSource.COMPLETE_TEMP_FILE)
+    @Test fun stateFallbackNamesComeFromTheClosedAdr0011Set() {
         assertEquals(
-            listOf("file=unknown used=defaults", "file=unknown used=defaults", "file=unknown used=tmp"),
+            listOf("layout", "settings", "widgets", "plugin-grants", "media-last", "autostart", "recovery"),
+            StateFileType.entries.map { it.logName },
+        )
+        val log = log()
+        log.recordStateFallback(StateFileType.PLUGIN_GRANTS, StateFallbackSource.DEFAULTS)
+        assertEquals("file=plugin-grants used=defaults", log.entries().single().message)
+        assertEquals(log.entries(), log().entries())
+    }
+
+    // REQ-SYS-021, REQ-SYS-052
+    @Test fun platformRefusedEntryCarriesAPositionNotAPackageName() {
+        val log = log()
+        log.recordAutostartRefusal(AutostartRefusalReason.PLATFORM_REFUSED, 2)
+        log.recordAutostartRefusal(AutostartRefusalReason.PLATFORM_REFUSED, 5)
+        log.recordAutostartRefusal(AutostartRefusalReason.PLATFORM_REFUSED, -1)
+        log.recordAutostartRefusal(AutostartRefusalReason.PLATFORM_REFUSED)
+        log.recordAutostartRefusal(AutostartRefusalReason.SAFE_MODE)
+        assertEquals(
+            listOf(
+                "reason=platform_refused position=2", "reason=platform_refused", "reason=platform_refused",
+                "reason=platform_refused", "reason=safe_mode",
+            ),
             log.entries().map { it.message },
         )
+        assertEquals(log.entries(), log().entries())
     }
+
+    // REQ-SYS-052
+    @Test fun aTornLastLineIsDroppedAndTheFileIsRepairedOnLoad() {
+        file.writeText("1\tFREEZE\tstalledMs=7000\n2\tFREEZE\tstalledMs=51")
+        val log = log()
+        assertEquals(listOf(LogEntry(1, LogEntryType.FREEZE, "stalledMs=7000")), log.entries())
+        assertEquals("1\tFREEZE\tstalledMs=7000\n", file.readText())
+        log.recordFreeze(5_100)
+        assertEquals(serialized(log), file.readText())
+        assertEquals(log.entries(), log().entries())
+        assertEquals(listOf("stalledMs=7000", "stalledMs=5100"), log().entries().map { it.message })
+    }
+
+    // REQ-SYS-052
+    @Test fun aFileWithOnlyATornLineLoadsEmpty() {
+        file.writeText("1\tFREEZE\tstalledMs=5")
+        assertTrue(log().entries().isEmpty())
+        assertEquals("", file.readText())
+    }
+
+    // REQ-SYS-052
+    @Test fun aHugeFileWithoutNewlinesCostsABoundedReadAndLoadsEmpty() {
+        file.writeText("x".repeat(2_000_000))
+        val config = LocalLogConfig()
+        val log = log(config)
+        assertTrue(log.entries().isEmpty())
+        assertTrue(file.length() <= config.maxBytes)
+    }
+
+    // REQ-SYS-052
+    @Test fun loadAppliesSmallerEntryAndLengthCapsThanTheFileWasWrittenWith() {
+        val first = log()
+        repeat(10) { first.recordFreeze(it.toLong()) }
+        val error = RuntimeException()
+        error.stackTrace = Array(8) { StackTraceElement("com.furgo.launcher.core.Deep$it", "call", "Deep.kt", it) }
+        first.recordCrash(error, attributed = false)
+        assertTrue(first.entries().last().message.length > 200)
+        val small = LocalLogConfig(maxEntries = 4, maxEntryChars = 200)
+        val loaded = log(small)
+        assertTrue(loaded.entries().none { it.type == LogEntryType.CRASH })
+        assertTrue(loaded.entries().size in 1..4)
+        assertEquals("stalledMs=9", loaded.entries().last().message)
+        assertEquals(serialized(loaded), file.readText())
+    }
+
+    // REQ-SYS-052
+    @Test fun afterACapTriggeredRewriteTheFileEqualsTheSerializedEntries() {
+        val log = log(LocalLogConfig(maxEntries = 8))
+        repeat(30) {
+            log.recordFreeze(it.toLong())
+            assertEquals(serialized(log), file.readText())
+        }
+    }
+
+    // REQ-SYS-052
+    @Test fun atTheCapMostRecordsAppendAndFullRewritesAreRare() {
+        val log = log(LocalLogConfig(maxEntries = 100))
+        repeat(1_000) { log.recordFreeze(it.toLong()) }
+        assertTrue("rewrites ${log.rewriteCount}", log.rewriteCount in 1..60)
+        assertTrue(log.entries().size in 75..100)
+        assertEquals("stalledMs=999", log.entries().last().message)
+        assertEquals(serialized(log), file.readText())
+    }
+
+    // REQ-SYS-052
+    @Test fun aNestedCrashRecordOnTheSameThreadIsSkipped() {
+        lateinit var log: LocalLog
+        var calls = 0
+        val reentrant = object : Clock {
+            override fun monotonicNanos() = 0L
+            override fun wallMillis(): Long {
+                if (++calls == 1) log.recordCrash(RuntimeException(), attributed = false)
+                return 5L
+            }
+        }
+        log = LocalLog(file, reentrant)
+        log.recordCrash(IllegalStateException(), attributed = true)
+        assertEquals(1, log.entries().size)
+        log.recordCrash(IllegalStateException(), attributed = true)
+        assertEquals(2, log.entries().size)
+    }
+
+    // REQ-SYS-052
+    @Test fun defaultCapsArePinned() {
+        val c = LocalLogConfig()
+        assertEquals(64 * 1024, c.maxBytes)
+        assertEquals(500, c.maxEntries)
+        assertEquals(400, c.maxEntryChars)
+    }
+
+    private fun serialized(log: LocalLog) =
+        log.entries().joinToString("") { "${it.wallMillis}\t${it.type.name}\t${it.message}\n" }
 
     // REQ-SYS-221, REQ-SYS-052
     @Test fun noRecordedEntryCarriesControlOrNonAsciiCharacters() {
@@ -248,5 +357,6 @@ class LocalLogTest {
         val message = log.entries().single().message
         assertTrue(message.length <= LocalLogConfig().maxEntryChars)
         assertEquals(8, message.substringAfter("frames=").split(' ').size)
+        assertEquals(log.entries(), log().entries())
     }
 }
