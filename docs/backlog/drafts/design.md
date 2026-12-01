@@ -32,7 +32,7 @@ Propose one token source format and the generator that produces toolkit resource
 
 ## Acceptance criteria
 - [ ] A proposed ADR names the format and what it generates for the toolkit chosen in the D-CORE-01 ADR. (REQ-UX-001)
-- [ ] It states how "no literals outside tokens" (REQ-UX-001), "no shadow or blur API" (REQ-UX-013) and "no layout animation, 200 ms ceiling" (REQ-UX-014) are enforced in that toolkit: lint, scan test, or not possible.
+- [ ] It states how "no literals outside tokens" (REQ-UX-001), "no shadow, glow or blur API outside the glass surface component of REQ-UX-033 and the dim overlay of REQ-UX-013" (REQ-UX-013) and "no layout animation, 200 ms ceiling" (REQ-UX-014) are enforced in that toolkit: lint, scan test, or not possible.
 - [ ] The ADR chooses nothing by itself; the architect accepts it.
 
 ## Out of scope
@@ -129,7 +129,7 @@ Make the token and motion rules fail the build instead of relying on review.
 
 ## Acceptance criteria
 - [ ] A test fails on a color, dp, sp or duration literal in UI source or layout files outside the token source. (REQ-UX-001)
-- [ ] A test fails on a shadow, blur or render-effect API in UI source. (REQ-UX-013)
+- [ ] A test fails on a shadow, glow, blur or render-effect API in UI source outside the glass surface component of REQ-UX-033 and the dim overlay of REQ-UX-013. (REQ-UX-013)
 - [ ] A test fails on animation of padding, margin, width or height, and on any duration above 200 ms. (REQ-UX-014)
 - [ ] A test fails on a marquee or auto-scroll text property. (REQ-UX-006)
 - [ ] A text scan of string resources and `docs/` fails on the claims listed in REQ-UX-030.

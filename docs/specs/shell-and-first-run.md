@@ -4,7 +4,7 @@ Status: draft
 Catalog ref: CORE-01, CORE-02, CORE-03, CORE-06, CORE-08, CORE-09 (shell part only), CORE-11, CORE-12 to CORE-16 (added with this spec)
 Hardware: none for the shell itself. The parked-only rules (REQ-CORE-022, REQ-CORE-031, REQ-CORE-052) consume a driving state that needs a speed source: GPS on any unit with a GPS receiver; parking brake or gear signal only on units with a CAN or vendor adapter (not available, see PLAN.md open question 1a).
 
-Related specs: `shell-backup-and-sharing.md` (REQ-CORE-060 to 069), `shell-performance-level.md` (REQ-CORE-080 to 089). Shared with the system domain and not repeated here: first frame (REQ-SYS-001), durable storage (REQ-SYS-004), default-home detection, notice and fix route (REQ-SYS-010, REQ-SYS-011), "Leave this launcher" (REQ-SYS-013), driving state and its policy (REQ-SYS-120 to REQ-SYS-126), unit check screen (REQ-SYS-230), on-unit schema migration (REQ-SYS-213). Budgets: `non-functional.md`.
+Related specs: `shell-backup-and-sharing.md` (REQ-CORE-060 to 069), `shell-performance-level.md` (REQ-CORE-080 to 090). Shared with the system domain and not repeated here: first frame (REQ-SYS-001), durable storage (REQ-SYS-004), default-home detection, notice and fix route (REQ-SYS-010, REQ-SYS-011), "Leave this launcher" (REQ-SYS-013), driving state and its policy (REQ-SYS-120 to REQ-SYS-126), unit check screen (REQ-SYS-230), on-unit schema migration (REQ-SYS-213). Budgets: `non-functional.md`.
 
 ## Goal
 
@@ -111,7 +111,7 @@ The shell is what the driver touches most: the home screen, the app drawer, sett
 - REQ-CORE-047 (COULD): The unit step adds a vendor-family hint (for example FYT or MTCx) when a package from a known-vendor table is installed, labelled as a hint.
   - Acceptance: With a fake package from the table installed, the hint shows that family; with none, it shows "unknown".
   - Evidence: hypothesis. Vendor-package presence is how CleanDash finds factory apps (`other-launchers-and-oem-uis.md` section 2, `official` project claim), but no source lists package names per family, and reported model strings are unreliable (`android-platform-headunits.md` 11.5). Stays empty until a hands-on pass supplies entries.
-- REQ-CORE-048 (MUST): Setup offers the performance Recommend check (REQ-CORE-084) as one step and applies a level only if the user accepts.
+- REQ-CORE-048 (MUST): Setup offers the performance Recommend check (REQ-CORE-084) as one step and applies a level only if the user accepts. The step also shows the proposed glass level (REQ-CORE-090) and applies it only on the same accept.
   - Acceptance: Run setup: the Recommend step shows a proposed level and reason; Dismiss leaves the level at its default; Accept sets it.
   - Evidence: NFR-PERF-010 idea; catalog SYS-06.
 - REQ-CORE-049 (MUST): Setup and every shell function work with no network connection and without Google Play services.

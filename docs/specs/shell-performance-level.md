@@ -22,10 +22,10 @@ Evidence base: NFR-PERF-010 idea (owner's shape: one setting, cumulative levels,
 - REQ-CORE-080 (MUST): One setting offers the levels Low, Medium and High. Before the user has run Recommend or chosen a level, the level is Low.
   - Acceptance: Fresh install: settings show Low selected. The setting offers exactly three levels.
   - Evidence: NFR-PERF-010 idea. Default Low is a hypothesis: Low is the only level required to meet every NFR-PERF budget on the weakest unit, so it is the safe state until the unit is known; setup offers Recommend at once (REQ-CORE-048).
-- REQ-CORE-081 (MUST): Levels are cumulative. Every costed capability enabled at a level is also enabled at every higher level. There are no per-capability toggles, except a reduce-motion switch (REQ-CORE-086).
-  - Acceptance: JVM test over the level registry: for every capability, enabled(Low) implies enabled(Medium) implies enabled(High). Settings contain no per-effect switch other than reduce motion.
-  - Evidence: NFR-PERF-010 idea.
-- REQ-CORE-082 (MUST): Whether a costed capability is enabled is decided only by the level registry and the current level. Built-in features and plugins declare their capabilities and a cost class; the registry assigns the minimum level. Until measurements exist, every registry entry is marked as provisional.
+- REQ-CORE-081 (MUST): Levels are cumulative. Every costed capability enabled at a level is also enabled at every higher level. There are no per-capability toggles, except a reduce-motion switch (REQ-CORE-086), the glass level (REQ-UX-033, REQ-CORE-090) and the global panel opacity (REQ-UX-036).
+  - Acceptance: JVM test over the level registry: for every capability, enabled(Low) implies enabled(Medium) implies enabled(High). Settings contain no per-effect switch other than reduce motion, the glass level and the global panel opacity.
+  - Evidence: NFR-PERF-010 idea. Glass level and panel opacity added as exceptions on 2026-12-01 (issue #297, owner decision).
+- REQ-CORE-082 (MUST): Whether a costed capability is enabled is decided only by the level registry and the current level, except the blur and translucency capabilities, which the glass level decides (REQ-CORE-090). Built-in features and plugins declare their capabilities and a cost class; the registry assigns the minimum level. Until measurements exist, every registry entry is marked as provisional.
   - Acceptance: JVM test: a capability not in the registry is treated as enabled only at High. Code review check: no feature compares the level directly. The performance settings screen marks provisional entries as provisional.
   - Evidence: NFR-PERF-010 idea ("how widgets and plugins declare their cost" open); `performance-low-end-android.md` feature ideas 2 and 10 (candidate knobs with documented cost; caps are a proposal with no source).
 - REQ-CORE-083 (MUST): Changing the level takes effect on home without restarting the launcher and without losing layout, widget placement or settings.
@@ -50,6 +50,10 @@ Evidence base: NFR-PERF-010 idea (owner's shape: one setting, cumulative levels,
   - Acceptance: With a fake driving state in Moving, the level control and the Recommend button are dimmed and show the parked message.
   - Evidence: `driver-ux-and-safety.md` DS-28. Running a frame workload while driving would also show moving content (DS-26).
 
+- REQ-CORE-090 (MUST): The Recommend run of REQ-CORE-084 also proposes a default glass level (Blur, Translucent or Solid; REQ-UX-033) from the same measured frame durations, with a second workload step that draws a translucent panel and a blurred panel over a moving backdrop. The proposal comes from a frame-time budget held as data, with thresholds `provisional` until measured (REQ-CORE-085). Rules: below API 31 the proposal is at most Translucent and the blur workload step is skipped (Blur falls back to Translucent, REQ-UX-033); the measurement decides; a failed or missing measurement, or the low-RAM flag, proposes Solid; Recommend never changes the glass level by itself: the proposal is applied only by Apply, in the Performance screen result (REQ-UX-132) and in the setup step (REQ-CORE-048), and it never overwrites a level the owner chose; changing the glass level is a setup action allowed only in Parked or Unknown (REQ-CORE-089). The glass level takes effect live, without restart (REQ-CORE-083).
+  - Acceptance: JVM table test: frame statistics in each of three bands give Blur, Translucent, Solid; no measurement gives Solid; low-RAM flag gives Solid; on a fake API 30 with frame statistics in the best band the proposal is Translucent and the blur step is not run; with an owner-chosen level set, the result is shown as a proposal and the level is unchanged until Apply; with no owner-chosen level, the proposal is also not applied until Apply; with a fake Moving state the glass control is dimmed with the parked message.
+  - Evidence: owner decision 2026-12-01 (issue #297): the unit picks the default from a measured frame-time budget and the owner can change it; REQ-UX-034; performance 3.3 item 4 and open question 9 (GPU cost unmeasured). Which band maps to which level, and whether the performance level caps glass, are open (below).
+
 ## Out of scope
 
 - What each level enables. Set by the architect from measurements (D-CORE-29), recorded in `non-functional.md` NFR-PERF-010.
@@ -62,6 +66,7 @@ Evidence base: NFR-PERF-010 idea (owner's shape: one setting, cumulative levels,
 2. Should the low-RAM flag cap the recommendation (REQ-CORE-085 provisional rule)? Proposed yes, because low-RAM units also lose notification access (`android-platform-headunits.md` 6.2), but no measurement supports it yet.
 3. Is a fourth level needed? NFR-PERF-010 allows more levels if testing shows a need.
 4. Does Recommend run again automatically after a launcher update that changes the registry? Proposed: no; the launcher shows a parked-only hint.
+5. Glass default (REQ-CORE-090): the frame-time bands for Blur and Translucent, and whether the performance level Low caps the glass level at Solid (open; proposed independent). Architect, from reference-unit measurements (D-CORE-29).
 
 ## Assumptions (with source or "unverified")
 
@@ -74,5 +79,5 @@ Evidence base: NFR-PERF-010 idea (owner's shape: one setting, cumulative levels,
 - **Heat-aware automatic throttling.** Deferred: the thermal API is absent below Android 10 or 11 and may report nothing on head units (`performance-low-end-android.md` Risks 4); likely target units run 8.1 to 10.
 - **Automatic silent downgrade on jank.** Cut in favor of a parked-only suggestion (REQ-CORE-087); the owner's shape says the user decides.
 - **Spec-only Recommend (RAM and Android version rules alone).** Cut: specs are falsified on some units (`performance-low-end-android.md` 3.9).
-- **Per-effect toggles (blur, shadows, animations individually).** Cut: contradicts the cumulative one-switch design; reduce motion is the only exception.
+- **Per-effect toggles (shadows, animations individually).** Cut: contradicts the cumulative one-switch design; reduce motion, the glass level (REQ-CORE-090) and the global panel opacity (REQ-UX-036) are the only exceptions (owner decision 2026-12-01). Blur and translucency were in this cut; they now have the glass level.
 - **Head-unit vitals widget (CPU, memory, temperature).** Not in this domain; the widget domain may pick it up (`other-launchers-and-oem-uis.md` feature idea 21).

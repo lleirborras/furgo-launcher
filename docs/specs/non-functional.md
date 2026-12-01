@@ -22,6 +22,7 @@ Status: proposed, 2026-11-30. Owner: architect (budget numbers, reference device
 - NFR-UX-005: added the depth and tap rules of REQ-UX-020.
 - NFR-EXT-002, -003: AppWidget rendering is in the launcher process (`plugin-and-widget-architecture.md` F2); recorded as a contained exception (ADR-0004).
 - NFR-EXT-006: original wording kept; appended that head-unit adapters are data providers with an extension contract (ADR-0010).
+- 2026-12-01, designer (issue #297, owner decision): NFR-PERF-010 now says Low is measured at Solid glass level, and lists the glass level and global panel opacity as exceptions to "no per-feature toggles". Whether Low caps glass is open for the architect (`shell-performance-level.md` open question 5).
 - "Rules for builders": "Compose or View trees" made toolkit-neutral, icon cache at grid-cell size and media sessions added, pointer to the startup phases in `architecture.md` section 8; added a paragraph on which measurements run in CI and which on units.
 - NFR-EXT-007: split into a CI emulator run and a once-per-release device run (REQ-ENG-053, REQ-ENG-056).
 - "Open for architect" replaced by "Resolved and still open".
@@ -47,7 +48,7 @@ Reference devices. No unit model is named yet (decision HD-07 in `docs/specs/dec
 | NFR-PERF-007 | Widget or plugin cannot block home render | Proposed, unmeasured: request deadline 500 ms (ADR-0001); placeholder or stale state on timeout; first frame never waits for any widget or plugin | Fault-injection plugin (REQ-ENG-012) on the CI emulator; deadline value checked against IPC timing on R1 |
 | NFR-PERF-008 | Base APK size | Proposed: launcher APK at most 15 MB (plugin and provider APKs are separate) | Build check on the release APK (REQ-ENG-028) |
 | NFR-PERF-009 | Startup work | No disk or network I/O and no binder call to another app on the main thread; no widget data load before the first frame (supported by `performance-low-end-android.md` 3.6 item 3) | StrictMode in debug builds (REQ-ENG-029); `am trace-ipc` during the startup test |
-| NFR-PERF-010 | Performance level | Contents undefined until measured; mechanism in `shell-performance-level.md` and ADR-0013. Low must meet every NFR-PERF budget on R1 | Device runs that calibrate the registry (draft D-CORE-29) |
+| NFR-PERF-010 | Performance level | Contents undefined until measured; mechanism in `shell-performance-level.md` and ADR-0013. Low, at Solid glass level (REQ-UX-033), must meet every NFR-PERF budget on R1 | Device runs that calibrate the registry (draft D-CORE-29) |
 | NFR-PERF-011 | OBD provider active | Proposed, unmeasured: provider process at most 40 MB PSS while connected; provider CPU at most 10% of one core averaged over 5 minutes at the adapter's maximum polling rate; added launcher CPU for delivery at most 3% of one core; no polling while `unit.awake` is false; launcher plus provider at most 190 MB PSS | `dumpsys meminfo` and `top` on R1 with a real adapter (spike D-VEH-36) |
 
 Rules for builders: avoid reflection on the hot path, keep view or composition trees shallow on home, load icons off the main thread with a persistent cache at grid-cell size, and never block the first frame on GPS, OBD, media sessions or network. The startup phases and their trace sections are in `architecture.md` section 8.
@@ -56,7 +57,7 @@ Rules for builders: avoid reflection on the hot path, keep view or composition t
 
 Kept as the owner's shape; the mechanism is specified in `shell-performance-level.md` and ADR-0013.
 - One setting, starting with **Low / Medium / High**. More levels can be added if testing shows a need.
-- Levels are cumulative: a higher level enables more effects and features on top of the lower ones. No per-feature toggles (a reduce-motion accessibility switch may be the only exception).
+- Levels are cumulative: a higher level enables more effects and features on top of the lower ones. No per-feature toggles (a reduce-motion accessibility switch, the glass level of REQ-UX-033 and the global panel opacity of REQ-UX-036 are the only exceptions; owner decision 2026-12-01, issue #297).
 - The user can change the level at any time.
 - A **Recommend** button checks the device's specs (and may run a short frame-time check) and suggests the best level. The user decides whether to apply it. Architect note: because specs can be falsified, the measured frame check decides and reported specs only cap the result (ADR-0013).
 - What each level enables is not decided. It will be set from measurements on real units. Low must meet every NFR-PERF budget on the weakest supported unit.

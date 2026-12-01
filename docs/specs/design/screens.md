@@ -1,7 +1,7 @@
 # Screens
 
 Owner: designer. Reviewer: architect. Status: draft, 2026-11-30.
-Requirements: `docs/specs/design-language.md` (REQ-UX-001..032), `design-language-screens.md` (REQ-UX-100..143), `design-language-inclusive.md` (REQ-UX-200..224). Tokens: `docs/specs/design/tokens.md`. Reasoning: `docs/specs/design/language.md`.
+Requirements: `docs/specs/design-language.md` (REQ-UX-001..036), `design-language-screens.md` (REQ-UX-100..153), `design-language-inclusive.md` (REQ-UX-200..224). Tokens: `docs/specs/design/tokens.md`. Reasoning: `docs/specs/design/language.md`.
 
 Landscape only. All sizes in dp; pixel-to-dp mapping assumes the density in tokens.md section 2, which is `unverified` per unit. Everything here is a design on paper: nothing was rendered or tested on a unit.
 
@@ -60,7 +60,9 @@ Not in the template: weather (WID-07 cut, `feature-catalog.md`), compass, trip, 
 
 ## 4. Home
 
-Satisfies: REQ-UX-001..025, 100..109, 200, 201, 210..215, 220..224.
+Satisfies: REQ-UX-001..025, 033..036, 100..109, 144..153, 200, 201, 210..215, 220..224.
+
+Glass home (2026-12-01, issue #297, REQ-UX-033..036 and 144..153): Home is now left widget column, centre slot (normal, over left, over right, full width), right widget column, and the dock; panels follow the glass level (Blur, Translucent, Solid; default Solid until measured); one column below 1000 dp. Sections 2 to 4 below still show the older 2-row grid and are not redrawn yet (design-language-screens.md open item 5). Where they differ, the requirements win.
 
 ### Layout (R-1280, 5 columns, driver side left, default template)
 
@@ -213,7 +215,7 @@ Entry only from Quick settings or the drawer's Settings tile, parked only. Two l
 
 | Category | Contains | Notes |
 |---|---|---|
-| Display and theme | Day, Night, Auto; Auto trigger (time, sunrise and sunset, illumination if available); Display size; calibration card; wallpaper; reduce motion | REQ-UX-010..012, 016, 029 |
+| Display and theme | Day, Night, Auto; Auto trigger (time, sunrise and sunset, illumination if available); Display size; calibration card; wallpaper; reduce motion; glass level (Blur, Translucent, Solid) and panel opacity | REQ-UX-010..012, 016, 029, 033..036 |
 | Home layout | Edit home; reset; driver side | REQ-UX-109, 120, 122 |
 | Apps | Hidden apps; pinned apps; navigation app choice | REQ-UX-112 |
 | Performance | Level selector, Recommend | REQ-UX-132 |
@@ -289,7 +291,7 @@ Driver side moves only the Media slot and the rail; reading direction decides ev
 
 | Screen | Requirement IDs |
 |---|---|
-| Home | REQ-UX-001..025, 100..109, 200, 201, 210..215, 220..224 |
+| Home | REQ-UX-001..025, 033..036, 100..109, 144..153, 200, 201, 210..215, 220..224 |
 | Drawer and search | REQ-UX-003, 004, 018..022, 025, 110..112 |
 | Quick settings | REQ-UX-003, 010, 018, 023, 024, 108 |
 | Edit mode and picker | REQ-UX-018, 023, 026, 027, 120..123, 202 |
