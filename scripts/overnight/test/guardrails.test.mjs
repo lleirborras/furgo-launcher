@@ -36,6 +36,13 @@ test('protected paths', () => {
   assert.equal(check({ files: ['docs/specs/a.md', 'app/scripts/x.kt', 'my.environment'] }).violations.length, 0)
 })
 
+test('.claude/ is protected at any depth', () => {
+  const files = ['module/.claude/x', 'a/b/.CLAUDE/settings.json', './.claude/x']
+  const prot = check({ files }).violations.filter((v) => v.rule === 'protected-path')
+  assert.equal(prot.length, 3)
+  assert.equal(check({ files: ['app/not.claude/x.kt', 'app/.claudex/y'] }).violations.length, 0)
+})
+
 test('diff size: S limit 300, M limit 800', () => {
   const lines = (n) => Array.from({ length: n }, (_, i) => `val a${i} = ${i}`)
   assert.equal(check({ diffText: diff(HOME, lines(300)) }).violations.length, 0)

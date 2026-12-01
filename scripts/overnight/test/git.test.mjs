@@ -260,6 +260,48 @@ test('unexpectedIgnored lists planted ignored files but not build output', async
   assert.deepEqual((await git.unexpectedIgnored(wt.dir)).sort(), ['.claude/', 'CLAUDE.local.md']);
 });
 
+test('unexpectedIgnored allows per-module build outputs and nothing else', async () => {
+  const wt = await newWt2(43, 'mods');
+  fs.writeFileSync(path.join(wt.dir, '.gitignore'), 'build/\n.cxx/\n.gradle/\n.kotlin/\n/evil/\n');
+  for (const m of ['core', 'feature']) {
+    fs.mkdirSync(path.join(wt.dir, m), { recursive: true });
+    fs.writeFileSync(path.join(wt.dir, m, 'Src.kt'), 'x');
+  }
+  await git.commitAll(wt.dir, 'ignore rules and modules');
+  for (const d of ['core/build', 'core/.cxx', '.gradle', '.kotlin', 'feature/build']) {
+    fs.mkdirSync(path.join(wt.dir, d), { recursive: true });
+    fs.writeFileSync(path.join(wt.dir, d, 'o.txt'), 'x');
+  }
+  assert.deepEqual(await git.unexpectedIgnored(wt.dir), []);
+  fs.mkdirSync(path.join(wt.dir, 'evil'));
+  fs.writeFileSync(path.join(wt.dir, 'evil', 'o.txt'), 'x');
+  assert.deepEqual(await git.unexpectedIgnored(wt.dir), ['evil/']);
+});
+
+test('untracked lists ?? entries only, not ignored files', async () => {
+  const wt = await newWt2(44, 'untr');
+  fs.writeFileSync(path.join(wt.dir, '.gitignore'), 'ign.txt\n');
+  await git.commitAll(wt.dir, 'ignore rule');
+  assert.deepEqual(await git.untracked(wt.dir), []);
+  fs.writeFileSync(path.join(wt.dir, 'ign.txt'), 'x');
+  assert.deepEqual(await git.untracked(wt.dir), []);
+  fs.mkdirSync(path.join(wt.dir, 'sub'));
+  fs.writeFileSync(path.join(wt.dir, 'sub', 'new.txt'), 'x');
+  fs.writeFileSync(path.join(wt.dir, 'top.txt'), 'x');
+  assert.deepEqual((await git.untracked(wt.dir)).sort(), ['sub/new.txt', 'top.txt']);
+});
+
+test('fetchSha fetches the exact commit even after the branch moved, and rejects non-shas', async () => {
+  const sha = await git.remoteSha(repo, 'main');
+  fs.writeFileSync(path.join(repo, 'moved.txt'), 'x\n');
+  sh(repo, 'add', '-A');
+  sh(repo, 'commit', '-m', 'moved');
+  sh(repo, 'push', 'origin', 'main');
+  await git.fetchSha(repo, sha);
+  assert.equal(sh(repo, 'cat-file', '-t', sha).trim(), 'commit');
+  await assert.rejects(git.fetchSha(repo, 'main'), GitError);
+});
+
 test('remoteSha reads origin, and push passes --no-follow-tags with an explicit sha', async () => {
   assert.equal(await git.remoteSha(repo, 'main'), sh(origin, 'rev-parse', 'refs/heads/main').trim());
   const calls = [];

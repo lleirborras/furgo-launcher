@@ -50,7 +50,7 @@ function protectedReason(path) {
   const p = norm(path).toLowerCase()
   const base = basename(p)
   if (p.startsWith('.github/')) return '.github/'
-  if (p.startsWith('.claude/')) return '.claude/'
+  if (/(^|\/)\.claude\//.test(p)) return '.claude/'
   if (p.startsWith('docs/workflow/')) return 'docs/workflow/'
   if (p.startsWith('scripts/')) return 'scripts/'
   if (['claude.md', 'claude.local.md', 'agents.md', '.mcp.json'].includes(base)) return 'agent instruction/config file'

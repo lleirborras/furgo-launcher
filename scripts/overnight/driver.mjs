@@ -214,7 +214,7 @@ export async function main(argv, deps = {}) {
 
   async function agent(lane, role, prompt, { cwd, addDirs = [] }) {
     const phaseName = role === 'builder' ? 'builder' : role;
-    if (role !== 'builder') await assertNoIgnored(lane);
+    if (role !== 'builder') { await assertNoUntracked(lane); await assertNoIgnored(lane); }
     let last = 'no attempt';
     let crash = false;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -259,8 +259,14 @@ export async function main(argv, deps = {}) {
 
   // The base the guards and the gate diff against: the remote's main, not a ref a builder can rewrite.
   async function resolveBase() {
-    await git.fetch(repoDir, 'main');
-    return git.remoteSha(repoDir, 'main');
+    const sha = await git.remoteSha(repoDir, 'main');
+    await git.fetchSha(repoDir, sha);
+    return sha;
+  }
+
+  async function assertNoUntracked(lane) {
+    const extra = await git.untracked(lane.dir);
+    if (extra.length) throw new NeedsHuman(`untracked files in the worktree: ${extra.slice(0, 5).join(', ')}`);
   }
 
   async function assertNoIgnored(lane) {
@@ -299,6 +305,7 @@ export async function main(argv, deps = {}) {
     // Guard first, so the driver itself never runs verify commands for a rejected diff. The builder session
     // can still run ./gradlew in the worktree before this point; that needs a sandbox (see INDEX Concerns).
     const guardedSha = await git.headSha(lane.dir);
+    await assertNoUntracked(lane);
     if (!(await git.isClean(lane.dir))) throw new NeedsHuman('builder left uncommitted changes');
     const stat = await git.diffStat(lane.dir, lane.baseSha, guardedSha);
     if (stat.gitlinks > 0) throw new NeedsHuman('diff contains a gitlink (submodule); it needs a human');

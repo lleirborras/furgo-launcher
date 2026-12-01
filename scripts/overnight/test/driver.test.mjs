@@ -71,6 +71,8 @@ function makeWorld() {
   const dirIssue = (dir) => Number(/issue-(\d+)/.exec(dir)?.[1]);
   const git = {
     fetch: async () => {},
+    fetchSha: async (dir, sha) => { w.fetchedShas = [...(w.fetchedShas ?? []), sha]; },
+    untracked: async () => w.untracked ?? [],
     createWorktree: async ({ wtRoot, issueNumber, slug, branch }) => {
       w.gitWrites.push('createWorktree');
       const dir = path.join(wtRoot, `issue-${issueNumber}`);
@@ -636,4 +638,35 @@ test('guards diff against the base sha resolved from the remote before the build
   world.git.diffStat = async (d, b, r) => { bases.push(b); return stat(d, b, r); };
   await run(world);
   assert.equal(bases[0], 'base-sha');
+});
+
+test('untracked files left by the builder are needs-human before verify and push', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.untracked = ['notes.txt'];
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
+  assert.deepEqual(w.pushes.filter((b) => !b.startsWith('agent/report-')), []);
+  assert.ok(botBodies(w, 1).some((b) => /untracked files/.test(b)));
+});
+
+test('an untracked file that appears before review stops the reviewers from running', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const createPr = world.gh.createPr;
+  world.gh.createPr = async (a) => { const r = await createPr(a); w.untracked = ['planted.txt']; return r; };
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.deepEqual(w.agents.filter((a) => a.role !== 'builder'), []);
+});
+
+test('the base is fetched by its exact sha', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  await run(world);
+  assert.equal(w.fetchedShas[0], 'base-sha');
 });

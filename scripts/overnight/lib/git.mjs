@@ -14,7 +14,7 @@ const isolatedEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_CO
 const configEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1' });
 
 // Paths that are normally ignored and harmless; anything else ignored in a lane worktree is suspicious.
-const IGNORED_OK = /^(build\/|app\/build\/|\.gradle\/|local\.properties|\.kotlin\/)$/;
+const IGNORED_OK = /^(build\/|[^/]+\/build\/|[^/]+\/\.cxx\/|\.gradle\/|local\.properties|\.kotlin\/)$/;
 
 export function createGit({ exec = defaultExec } = {}) {
   async function git(dir, args, { input, allowFail = false, config = false } = {}) {
@@ -55,6 +55,12 @@ export function createGit({ exec = defaultExec } = {}) {
 
     async fetch(repoDir, ref) {
       await git(repoDir, ['fetch', 'origin', ref], { config: true });
+    },
+
+    /** Fetch one exact commit, so a ref that moves after remoteSha cannot change the base. */
+    async fetchSha(repoDir, sha) {
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha ?? '')) throw new GitError(`refusing to fetch non-sha ${sha}`);
+      await git(repoDir, ['fetch', 'origin', sha], { config: true });
     },
 
     async createWorktree({ repoDir, wtRoot, issueNumber, slug, baseRef, branch, checkoutExisting = false }) {
@@ -138,6 +144,12 @@ export function createGit({ exec = defaultExec } = {}) {
     async isClean(dir, { ignore = [] } = {}) {
       const out = (await git(dir, ['status', '--porcelain'])).stdout;
       return out.split('\n').filter(Boolean).every((l) => ignore.includes(l.slice(3).trim()));
+    },
+
+    /** Untracked, not-ignored paths (`??` entries of status --porcelain). */
+    async untracked(dir) {
+      const out = (await git(dir, ['status', '--porcelain', '--untracked-files=all', '-z'])).stdout;
+      return out.split('\0').filter((r) => r.startsWith('?? ')).map((r) => r.slice(3));
     },
 
     async headSha(dir) {
