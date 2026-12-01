@@ -274,4 +274,56 @@ class CrashLoopTest {
     @Test fun emptyComponentSuspensionIsRejected() {
         assertTrue(runCatching { SafeModeDecision.SuspendComponents(emptySet()) }.isFailure)
     }
+
+    // REQ-SYS-050
+    @Test fun suspensionSurvivesRebootWithFreshDetector() {
+        repeat(3) { startAndCrash(1_000, a) }
+        detector.onStart()
+        clock.reboot(1_000L)
+        val fresh = CrashLoopDetector(store, clock, config)
+        assertEquals(SafeModeDecision.SuspendComponents(setOf(a)), fresh.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun newlyNamedComponentsAreAddedNotEscalated() {
+        repeat(3) { startAndCrash(1_000, a) }
+        detector.onStart()
+        repeat(3) { startAndCrash(1_000, b) }
+        assertEquals(SafeModeDecision.SuspendComponents(setOf(a, b)), detector.onStart())
+        assertTrue(detector.reenable(a))
+        assertEquals(SafeModeDecision.SuspendComponents(setOf(b)), detector.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun crashNamingAlreadySuspendedComponentEscalates() {
+        repeat(3) { startAndCrash(1_000, a) }
+        detector.onStart()
+        startAndCrash(1_000, b)
+        startAndCrash(1_000, a)
+        startAndCrash(1_000, b)
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun unattributedCrashWhileSuspendedEscalates() {
+        repeat(3) { startAndCrash(1_000, a) }
+        detector.onStart()
+        startAndCrash(1_000, b)
+        startAndCrash(1_000, null)
+        startAndCrash(1_000, b)
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun suspendingMoreThanEightComponentsEscalates() {
+        fun c(n: Int) = ThirdPartyComponent.of("org.example.p$n", "C")
+        repeat(3) { startAndCrash(1_000, c(0)) }
+        assertTrue(detector.onStart() is SafeModeDecision.SuspendComponents)
+        for (n in 1..7) {
+            repeat(3) { startAndCrash(1_000, c(n)) }
+            assertEquals(n + 1, (detector.onStart() as SafeModeDecision.SuspendComponents).components.size)
+        }
+        repeat(3) { startAndCrash(1_000, c(8)) }
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+    }
 }

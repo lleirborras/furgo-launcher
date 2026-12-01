@@ -61,8 +61,9 @@ data class CrashLoopState(
 )
 
 /**
- * Persistence seam (REQ-SYS-050). Production must survive process death and should drop the state
- * when the device reboots; the detector also drops a start stamp ahead of the clock. [load] must
+ * Persistence seam (REQ-SYS-050). Production must survive process death and reboot. After a reboot it
+ * may drop only [CrashLoopState.startNanos] and the counted crashes, never the suspension; the
+ * detector itself ignores a start stamp ahead of the clock. [load] must
  * not throw: on a missing or corrupt file it returns an empty [CrashLoopState]. This slice ships no
  * production implementation.
  */
@@ -116,6 +117,10 @@ sealed interface SafeModeDecision {
  * more after each start never trigger safe mode. A crash recorded before [onStart] ran in this
  * process is counted. Only the first crash of a process counts.
  *
+ * While components are suspended, a new loop adds the newly named components (at most 8), and
+ * escalates only when a counted crash is unattributed or names an already-suspended component.
+ * Per-item re-enable under [SafeModeDecision.SuspendAll] belongs to T-072.
+ *
  * Attribution rule: when every counted crash names a component the decision suspends those
  * components only; one crash without a name makes the whole loop unattributed.
  */
@@ -136,7 +141,7 @@ class CrashLoopDetector(
         val atThreshold = state.crashes.size >= config.maxCrashes
         val decision = when (val current = state.suspension) {
             SafeModeDecision.Normal -> if (atThreshold) fromCrashes(state.crashes) else current
-            is SafeModeDecision.SuspendComponents -> if (atThreshold) SafeModeDecision.SuspendAll else current
+            is SafeModeDecision.SuspendComponents -> if (atThreshold) extend(current, state.crashes) else current
             SafeModeDecision.SuspendAll -> current
         }
         val crashes = if (atThreshold) emptyList() else state.crashes
@@ -193,6 +198,18 @@ class CrashLoopDetector(
         return now - startNanos <= windowNanos
     }
 
+    /**
+     * Another loop while components are suspended. Escalates when a counted crash is unattributed
+     * or names a component that is already suspended (the suspension did not help), or when the
+     * set would pass [MAX_SUSPENDED_COMPONENTS]. Otherwise adds the newly named components.
+     */
+    private fun extend(current: SafeModeDecision.SuspendComponents, crashes: List<CrashRecord>): SafeModeDecision {
+        val named = crashes.map { it.component }
+        if (named.any { it == null || it in current.components }) return SafeModeDecision.SuspendAll
+        val all = current.components + named.filterNotNull()
+        return if (all.size > MAX_SUSPENDED_COMPONENTS) SafeModeDecision.SuspendAll else SafeModeDecision.SuspendComponents(all)
+    }
+
     private fun fromCrashes(crashes: List<CrashRecord>): SafeModeDecision {
         val components = crashes.map { it.component }
         return if (components.all { it != null }) {
@@ -204,5 +221,6 @@ class CrashLoopDetector(
 
     private companion object {
         const val NANOS_PER_MILLI = 1_000_000L
+        const val MAX_SUSPENDED_COMPONENTS = 8
     }
 }
