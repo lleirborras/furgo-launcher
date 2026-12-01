@@ -6,7 +6,9 @@ import com.furgo.launcher.core.driving.state.DrivingState.PARKED
 import com.furgo.launcher.core.driving.state.DrivingState.STOPPED
 import com.furgo.launcher.core.driving.state.DrivingState.UNKNOWN
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Tags: REQ-SYS-120, REQ-SYS-121, REQ-SYS-122. */
@@ -17,12 +19,21 @@ class DrivingStateMachineTest {
     private fun machine(policy: UnknownPolicy = UnknownPolicy.AS_MOVING, cfg: DrivingStateConfig = config) =
         DrivingStateMachine(clock, policy, cfg)
 
-    /** Reports speed, lets the hold time pass and reports it again, so that a low reading settles. */
+    /** Reports a speed, waits the hold time and reports it again, so that a low reading settles. */
     private fun DrivingStateMachine.settleSpeed(kmh: Double) {
         updateSpeed(kmh)
         clock.advanceMillis(config.holdMillis)
         updateSpeed(kmh)
     }
+
+    /** Reports [kmh] once a second for [seconds] seconds and returns the state seen after each report. */
+    private fun DrivingStateMachine.feed(seconds: Int, kmh: (Int) -> Double): List<DrivingState> =
+        (0 until seconds).map { i ->
+            updateSpeed(kmh(i))
+            state().also { clock.advanceMillis(1_000) }
+        }
+
+    private fun List<DrivingState>.changes() = zipWithNext().count { (a, b) -> a != b }
 
     // REQ-SYS-120
     @Test
@@ -38,34 +49,56 @@ class DrivingStateMachineTest {
         assertEquals(MOVING, m.state())
     }
 
+    // REQ-SYS-120: "at or above" the threshold
+    @Test
+    fun speedExactlyAtThresholdIsMoving() {
+        val m = machine()
+        m.updateSpeed(5.0)
+        assertEquals(MOVING, m.state())
+        val n = machine()
+        n.updateSpeed(4.99)
+        assertFalse(n.state() == MOVING)
+    }
+
     // REQ-SYS-120
     @Test
     fun zeroSpeedWithGearNotParkIsStopped() {
         val m = machine()
-        m.updateGear(Gear.DRIVE)
+        m.updateGearPark(false)
         m.settleSpeed(0.0)
         assertEquals(STOPPED, m.state())
     }
 
-    // REQ-SYS-120: the first low reading is not trusted before the hold time
+    // REQ-SYS-120: the first low reading is not trusted before the hold time, and time alone never commits
     @Test
-    fun firstLowSpeedReadingIsUnknownUntilHeld() {
+    fun firstLowSpeedReadingIsUnknownUntilAHeldSampleArrives() {
         val m = machine()
         m.updateSpeed(0.0)
         assertEquals(UNKNOWN, m.state())
         clock.advanceMillis(4_999)
+        m.updateSpeed(0.0)
         assertEquals(UNKNOWN, m.state())
         clock.advanceMillis(1)
+        assertEquals(UNKNOWN, m.state())
+        m.updateSpeed(0.0)
         assertEquals(STOPPED, m.state())
     }
 
     // REQ-SYS-120
     @Test
-    fun gearParkIsParkedWithOrWithoutSpeed() {
+    fun gearParkWithLowSpeedIsParked() {
         val m = machine()
-        m.updateGear(Gear.PARK)
-        assertEquals(PARKED, m.state())
+        m.updateGearPark(true)
         m.settleSpeed(0.0)
+        assertEquals(PARKED, m.state())
+    }
+
+    // REQ-SYS-120: no UNKNOWN flicker on the first speed sample while parked
+    @Test
+    fun gearParkFirstSpeedSampleIsParkedNotUnknown() {
+        val m = machine()
+        m.updateGearPark(true)
+        m.updateSpeed(0.0)
         assertEquals(PARKED, m.state())
     }
 
@@ -73,24 +106,75 @@ class DrivingStateMachineTest {
     @Test
     fun speedBeatsGearPark() {
         val m = machine()
-        m.updateGear(Gear.PARK)
+        m.updateGearPark(true)
+        m.settleSpeed(0.0)
+        assertEquals(PARKED, m.state())
         m.updateSpeed(60.0)
         assertEquals(MOVING, m.state())
+    }
+
+    // Security: gear PARK must not give PARKED while a Moving change waits out its hold
+    @Test
+    fun gearParkNeverParkedWhileMovingChangePending() {
+        val m = machine()
+        m.updateGearPark(true)
+        m.settleSpeed(0.0)
+        m.updateSpeed(6.0)
+        assertEquals(STOPPED, m.state())
+        clock.advanceMillis(500)
+        m.updateSpeed(6.0)
+        assertEquals(STOPPED, m.state())
+    }
+
+    // Security: jitter keeps resetting the pending change; never PARKED once speed is moving-class
+    @Test
+    fun gearParkJitterNeverParked() {
+        val m = machine()
+        m.updateGearPark(true)
+        m.settleSpeed(0.0)
+        val seen = m.feed(12) { if (it % 2 == 0) 6.0 else 4.0 }
+        assertFalse(seen.contains(PARKED))
+        assertEquals(MOVING, seen.last())
+    }
+
+    // Security: gear PARK reported at a speed over the parked limit is not PARKED
+    @Test
+    fun gearParkAtSpeedOverLimitIsNotParked() {
+        val m = machine()
+        m.updateGearPark(true)
+        m.settleSpeed(0.0)
+        m.updateSpeed(9.0)
+        assertFalse(m.state() == PARKED)
     }
 
     // REQ-SYS-120
     @Test
     fun gearKnownNotParkWithoutSpeedIsUnknown() {
         val m = machine()
-        m.updateGear(Gear.DRIVE)
+        m.updateGearPark(false)
         assertEquals(UNKNOWN, m.state())
     }
 
-    // REQ-SYS-120 manual-gearbox rule
+    // REQ-SYS-120: gear or brake alone without speed is not enough; both together are
     @Test
-    fun parkBrakeAndLowSpeedIsParkedForManual() {
+    fun parkWithoutSpeedNeedsBrakeConfirmed() {
+        val a = machine()
+        a.updateGearPark(true)
+        assertEquals(UNKNOWN, a.state())
+        val b = machine()
+        b.updateParkBrake(true)
+        assertEquals(UNKNOWN, b.state())
+        val c = machine()
+        c.updateGearPark(true)
+        c.updateParkBrake(true)
+        assertEquals(PARKED, c.state())
+    }
+
+    // REQ-SYS-120: park brake set and speed under 8 km/h when both inputs exist
+    @Test
+    fun parkBrakeAndLowSpeedIsParked() {
         val m = machine()
-        m.updateGear(Gear.MANUAL_FORWARD)
+        m.updateGearPark(false)
         m.updateParkBrake(true)
         m.settleSpeed(0.0)
         assertEquals(PARKED, m.state())
@@ -114,34 +198,14 @@ class DrivingStateMachineTest {
         assertEquals(STOPPED, m.state())
     }
 
-    // REQ-SYS-120
-    @Test
-    fun parkBrakeAloneWithoutSpeedIsNotParked() {
-        val m = machine()
-        m.updateParkBrake(true)
-        assertEquals(UNKNOWN, m.state())
-    }
-
     // REQ-SYS-120: the limit is "under 8 km/h"; 8.0 itself is not Parked
     @Test
     fun parkBrakeNeedsSpeedUnderEight() {
-        val cfg = config.copy(movingThresholdKmh = 9.0)
-        val m = machine(cfg = cfg)
+        val m = machine(cfg = config.copy(movingThresholdKmh = 9.0))
         m.updateParkBrake(true)
         m.settleSpeed(7.99)
         assertEquals(PARKED, m.state())
         m.updateSpeed(8.0)
-        assertNotEquals(PARKED, m.state())
-        assertEquals(STOPPED, m.state())
-    }
-
-    // REQ-SYS-120: an automatic in Drive with the brake set is not Parked
-    @Test
-    fun parkBrakeWithGearDriveIsStopped() {
-        val m = machine()
-        m.updateGear(Gear.DRIVE)
-        m.updateParkBrake(true)
-        m.settleSpeed(0.0)
         assertEquals(STOPPED, m.state())
     }
 
@@ -154,11 +218,39 @@ class DrivingStateMachineTest {
         assertEquals(MOVING, m.state())
     }
 
-    // REQ-SYS-120: absent is not zero
+    // REQ-SYS-121: a park brake not refreshed within the timeout no longer counts
     @Test
-    fun absentSpeedIsNotZero() {
+    fun staleParkBrakeDoesNotGiveParked() {
+        val m = machine()
+        m.updateParkBrake(true)
+        m.settleSpeed(0.0)
+        assertEquals(PARKED, m.state())
+        repeat(5) {
+            clock.advanceMillis(2_500)
+            m.updateSpeed(0.0)
+        }
+        assertEquals(STOPPED, m.state())
+    }
+
+    // REQ-SYS-120, REQ-SYS-121: one absent sample does not drop MOVING; the timeout does
+    @Test
+    fun absentSpeedKeepsMovingUntilTimeout() {
         val m = machine()
         m.updateSpeed(50.0)
+        m.updateSpeed(null)
+        assertEquals(MOVING, m.state())
+        clock.advanceMillis(10_000)
+        assertEquals(MOVING, m.state())
+        clock.advanceMillis(1)
+        assertEquals(UNKNOWN, m.state())
+    }
+
+    // REQ-SYS-120: absent is never zero; outside MOVING it gives UNKNOWN at once
+    @Test
+    fun absentSpeedWhileStoppedIsUnknown() {
+        val m = machine()
+        m.settleSpeed(0.0)
+        assertEquals(STOPPED, m.state())
         m.updateSpeed(null)
         assertEquals(UNKNOWN, m.state())
     }
@@ -166,11 +258,15 @@ class DrivingStateMachineTest {
     // REQ-SYS-120
     @Test
     fun invalidSpeedCountsAsAbsent() {
-        val m = machine()
         for (bad in listOf(Double.NaN, -1.0, Double.POSITIVE_INFINITY)) {
+            val m = machine()
             m.updateSpeed(50.0)
             m.updateSpeed(bad)
-            assertEquals(UNKNOWN, m.state())
+            assertEquals(MOVING, m.state())
+            val n = machine()
+            n.settleSpeed(0.0)
+            n.updateSpeed(bad)
+            assertEquals(UNKNOWN, n.state())
         }
     }
 
@@ -185,11 +281,12 @@ class DrivingStateMachineTest {
         assertEquals(UNKNOWN, m.state())
     }
 
-    // REQ-SYS-121: a stale gear does not keep Parked
+    // REQ-SYS-121: stale gear-park and brake flags do not keep Parked
     @Test
-    fun staleGearParkExpires() {
+    fun staleParkFlagsExpire() {
         val m = machine()
-        m.updateGear(Gear.PARK)
+        m.updateGearPark(true)
+        m.updateParkBrake(true)
         clock.advanceMillis(10_001)
         assertEquals(UNKNOWN, m.state())
     }
@@ -198,12 +295,9 @@ class DrivingStateMachineTest {
     @Test
     fun staleSpeedFallsBackToUnknownNotStopped() {
         val m = machine()
-        m.updateGear(Gear.DRIVE)
+        m.updateGearPark(false)
         m.settleSpeed(0.0)
-        clock.advanceMillis(5_000)
-        m.updateGear(Gear.DRIVE)
-        clock.advanceMillis(5_001)
-        m.updateGear(Gear.DRIVE)
+        clock.advanceMillis(10_001)
         assertEquals(UNKNOWN, m.state())
     }
 
@@ -215,6 +309,23 @@ class DrivingStateMachineTest {
         clock.advanceMillis(10_001)
         assertEquals(UNKNOWN, m.state())
         m.updateSpeed(0.0)
+        assertEquals(UNKNOWN, m.state())
+    }
+
+    // REQ-SYS-122: MOVING, one low sample, then silence is never STOPPED or PARKED
+    @Test
+    fun glitchThenSilenceNeverStoppedOrParked() {
+        val m = machine()
+        m.updateGearPark(true)
+        m.updateParkBrake(true)
+        m.updateSpeed(50.0)
+        clock.advanceMillis(1_000)
+        m.updateSpeed(0.0)
+        repeat(10) {
+            clock.advanceMillis(1_000)
+            assertEquals(MOVING, m.state())
+        }
+        clock.advanceMillis(1)
         assertEquals(UNKNOWN, m.state())
     }
 
@@ -244,63 +355,94 @@ class DrivingStateMachineTest {
         }
     }
 
-    // REQ-SYS-121: the default is the restricted one (HD-10)
+    // REQ-SYS-121: interim default pending T-023, the restricted one
     @Test
     fun defaultPolicyIsRestricted() {
         assertEquals(MOVING, DrivingStateMachine(clock).restrictionState())
     }
 
-    // REQ-SYS-122
+    // REQ-SYS-122: jitter around the threshold while stopped changes state at most once
     @Test
-    fun oscillationAroundThresholdWhileStoppedNeverChangesState() {
+    fun oscillationWhileStoppedChangesAtMostOnce() {
         val m = machine()
         m.settleSpeed(0.0)
-        val seen = mutableListOf<DrivingState>()
-        repeat(20) { i ->
-            m.updateSpeed(if (i % 2 == 0) 6.0 else 4.0)
-            seen += m.state()
-            clock.advanceMillis(1_000)
-        }
-        assertEquals(setOf(STOPPED), seen.toSet())
+        val seen = m.feed(20) { if (it % 2 == 0) 6.0 else 4.0 }
+        assertTrue(seen.changes() <= 1)
     }
 
-    // REQ-SYS-122
+    // REQ-SYS-122: jitter while moving never reaches STOPPED
     @Test
-    fun oscillationAroundThresholdWhileMovingNeverChangesState() {
+    fun oscillationWhileMovingNeverChangesState() {
         val m = machine()
         m.updateSpeed(50.0)
-        val seen = mutableListOf<DrivingState>()
-        repeat(20) { i ->
-            m.updateSpeed(if (i % 2 == 0) 4.0 else 6.0)
-            seen += m.state()
-            clock.advanceMillis(1_000)
-        }
+        val seen = m.feed(20) { if (it % 2 == 0) 4.0 else 6.0 }
         assertEquals(setOf(MOVING), seen.toSet())
     }
 
-    // REQ-SYS-122: at most one change when the oscillation ends on the other side
+    // Security: jitter must not hold STOPPED while the vehicle is moving
     @Test
-    fun oscillationThenSettlingChangesStateOnce() {
+    fun jitterDoesNotHoldStoppedWhileMoving() {
         val m = machine()
         m.settleSpeed(0.0)
-        val seen = mutableListOf<DrivingState>()
-        repeat(6) { i ->
-            m.updateSpeed(if (i % 2 == 0) 6.0 else 4.0)
-            seen += m.state()
-            clock.advanceMillis(1_000)
-        }
-        repeat(8) {
-            m.updateSpeed(30.0)
-            seen += m.state()
-            clock.advanceMillis(1_000)
-        }
-        assertEquals(1, seen.zipWithNext().count { (a, b) -> a != b })
+        val seen = m.feed(12) { if (it % 3 == 2) 4.0 else 6.0 }
         assertEquals(MOVING, seen.last())
+        assertTrue(seen.changes() <= 1)
     }
 
-    // REQ-SYS-122: a stop at a light shorter than the hold keeps Moving
+    // REQ-SYS-122: speed at twice the threshold is MOVING at once
     @Test
-    fun movingToStoppedNeedsHoldTime() {
+    fun fastSpeedCommitsMovingAtOnce() {
+        val m = machine()
+        m.settleSpeed(0.0)
+        m.updateSpeed(10.0)
+        assertEquals(MOVING, m.state())
+    }
+
+    // REQ-SYS-122: a sample just above the threshold waits the short hold (1 s)
+    @Test
+    fun slowRiseCommitsAfterShortHold() {
+        val m = machine()
+        m.settleSpeed(0.0)
+        m.updateSpeed(6.0)
+        assertEquals(STOPPED, m.state())
+        clock.advanceMillis(999)
+        m.updateSpeed(6.0)
+        assertEquals(STOPPED, m.state())
+        clock.advanceMillis(1)
+        m.updateSpeed(6.0)
+        assertEquals(MOVING, m.state())
+    }
+
+    // REQ-SYS-122: a low dip shorter than the hold does not cancel a pending MOVING
+    @Test
+    fun shortLowDipKeepsPendingMoving() {
+        val m = machine()
+        m.settleSpeed(0.0)
+        m.updateSpeed(6.0)
+        clock.advanceMillis(500)
+        m.updateSpeed(4.0)
+        clock.advanceMillis(600)
+        m.updateSpeed(6.0)
+        assertEquals(MOVING, m.state())
+    }
+
+    // REQ-SYS-122: low samples sustained for the full hold cancel the pending MOVING
+    @Test
+    fun sustainedLowCancelsPendingMoving() {
+        val m = machine()
+        m.settleSpeed(0.0)
+        m.updateSpeed(6.0)
+        m.updateSpeed(4.0)
+        clock.advanceMillis(5_000)
+        m.updateSpeed(4.0)
+        clock.advanceMillis(2_000)
+        m.updateSpeed(6.0)
+        assertEquals(STOPPED, m.state())
+    }
+
+    // REQ-SYS-122: a stop at a light shorter than the hold keeps MOVING; time alone never commits
+    @Test
+    fun movingToStoppedNeedsHeldSample() {
         val m = machine()
         m.updateSpeed(50.0)
         m.updateSpeed(0.0)
@@ -308,19 +450,21 @@ class DrivingStateMachineTest {
         m.updateSpeed(0.0)
         assertEquals(MOVING, m.state())
         clock.advanceMillis(1)
+        assertEquals(MOVING, m.state())
+        m.updateSpeed(0.0)
         assertEquals(STOPPED, m.state())
     }
 
-    // REQ-SYS-122
+    // REQ-SYS-122: a high sample during the stop hold restarts it
     @Test
-    fun stoppedToMovingNeedsHoldTime() {
+    fun highSampleRestartsStopHold() {
         val m = machine()
-        m.settleSpeed(0.0)
-        m.updateSpeed(30.0)
-        clock.advanceMillis(4_999)
-        m.updateSpeed(30.0)
-        assertEquals(STOPPED, m.state())
-        clock.advanceMillis(1)
+        m.updateSpeed(50.0)
+        m.updateSpeed(0.0)
+        clock.advanceMillis(3_000)
+        m.updateSpeed(6.0)
+        clock.advanceMillis(3_000)
+        m.updateSpeed(0.0)
         assertEquals(MOVING, m.state())
     }
 
@@ -341,6 +485,23 @@ class DrivingStateMachineTest {
         m.updateSpeed(50.0)
         m.updateSpeed(0.0)
         clock.jumpWallMillis(3_600_000)
+        m.updateSpeed(0.0)
         assertEquals(MOVING, m.state())
+    }
+
+    @Test
+    fun configValidation() {
+        assertThrows(IllegalArgumentException::class.java) { DrivingStateConfig(movingThresholdKmh = Double.NaN) }
+        assertThrows(IllegalArgumentException::class.java) {
+            DrivingStateConfig(movingThresholdKmh = Double.POSITIVE_INFINITY)
+        }
+        assertThrows(IllegalArgumentException::class.java) { DrivingStateConfig(parkedMaxSpeedKmh = Double.NaN) }
+        assertThrows(IllegalArgumentException::class.java) { DrivingStateConfig(holdMillis = 60_001) }
+        assertThrows(IllegalArgumentException::class.java) { DrivingStateConfig(holdMillis = -1) }
+        assertThrows(IllegalArgumentException::class.java) { DrivingStateConfig(inputTimeoutMillis = 600_001) }
+        assertThrows(IllegalArgumentException::class.java) {
+            DrivingStateConfig(holdMillis = 10_000, inputTimeoutMillis = 10_000)
+        }
+        DrivingStateConfig(holdMillis = 60_000, inputTimeoutMillis = 600_000)
     }
 }

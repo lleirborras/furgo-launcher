@@ -3,22 +3,32 @@ package com.furgo.launcher.core.driving.state
 import com.furgo.launcher.core.common.Clock
 
 /**
- * Computes the driving state from speed, gear and park brake, any of which may be absent
- * (REQ-SYS-120, -121, -122).
+ * Computes the driving state from speed, the gear-park flag and the park brake, any of which may be
+ * absent (REQ-SYS-120, -121, -122). Inputs follow the signal catalogue booleans `vehicle.gear_park` and
+ * `vehicle.handbrake`.
  *
- * Report each input with its `update*` call whenever it arrives; pass null when the source says the value
- * is absent or stale. Absent is never zero. An input not refreshed within
+ * Report each input with its `update*` call whenever it arrives; pass null when the source says it is
+ * absent or stale. Absent is never zero. An input not refreshed within
  * [DrivingStateConfig.inputTimeoutMillis] counts as absent, so sources must keep re-reporting a steady
  * value. Time comes from [clock] (monotonic).
  *
- * Rules, in order:
- * - Speed fresh and Moving (held for the hold time): MOVING. Speed above the threshold from no earlier
- *   state counts at once; a first reading below it waits the hold time, and the state is UNKNOWN until then.
- * - Otherwise PARKED when gear is PARK, or when the park brake is set, speed is under the parked limit and
- *   the gear is absent, neutral or manual. Park brake alone, without speed, is not enough.
- * - Otherwise STOPPED when speed is fresh and below the threshold.
- * - Without fresh speed: PARKED when gear is PARK, else UNKNOWN.
- * - No fresh input: UNKNOWN.
+ * Speed side (hysteresis, fail closed):
+ * - Speed at or above the threshold commits MOVING at once from no prior state, or at twice the
+ *   threshold; otherwise after min(hold, 1 s) of high samples. Low samples cancel a pending MOVING only
+ *   when they have lasted the full hold.
+ * - MOVING changes to STOPPED only after a low sample that arrives a full hold after the first low
+ *   one, with no high sample in between. Time passing alone never commits a change.
+ * - One absent or invalid sample keeps MOVING; MOVING ends as UNKNOWN when the timeout passes. Any other
+ *   state falls to UNKNOWN at once on an absent sample.
+ *
+ * State, in order:
+ * - Committed MOVING: MOVING.
+ * - Fresh speed under the parked limit and no MOVING change pending: PARKED when gear-park or the park
+ *   brake is set. This is the spec's brake rule for inputs that exist, plus gear-park.
+ * - Otherwise STOPPED when speed is slow and committed, UNKNOWN while the first low reading is held.
+ * - No fresh speed: PARKED only when gear-park AND park brake are both set (conservative reading: gear
+ *   or brake alone, without speed, cannot tell parked from rolling; the spec owner should confirm);
+ *   otherwise UNKNOWN.
  *
  * Use [restrictionState] where a decision needs Parked, Stopped or Moving only.
  */
@@ -31,39 +41,44 @@ class DrivingStateMachine(
 
     private var speedKmh: Double? = null
     private var speedAt = 0L
-    private var gear: Gear? = null
-    private var gearAt = 0L
+    private var gearPark: Boolean? = null
+    private var gearParkAt = 0L
     private var parkBrake: Boolean? = null
     private var parkBrakeAt = 0L
 
-    /** The speed side: null before any reading or after loss; else true for moving. */
+    /** Null before any reading or after loss; true for moving. */
     private var committedMoving: Boolean? = null
     private var pendingMoving: Boolean? = null
     private var pendingSince = 0L
+    private var opposeSince: Long? = null
 
     fun updateSpeed(kmh: Double?) = synchronized(lock) {
         val now = clock.monotonicNanos()
-        advance(now)
-        if (kmh == null || kmh.isNaN() || kmh.isInfinite() || kmh < 0.0) {
-            speedKmh = null
-            resetSpeedSide()
+        expire(now)
+        if (kmh == null || !kmh.isFinite() || kmh < 0.0) {
+            if (committedMoving == true) {
+                pendingMoving = null
+            } else {
+                speedKmh = null
+                resetSpeedSide()
+            }
             return@synchronized
         }
         speedKmh = kmh
         speedAt = now
-        observe(kmh >= config.movingThresholdKmh, now)
+        observe(kmh, now)
     }
 
-    fun updateGear(value: Gear?) = synchronized(lock) {
+    fun updateGearPark(set: Boolean?) = synchronized(lock) {
         val now = clock.monotonicNanos()
-        advance(now)
-        gear = value
-        gearAt = now
+        expire(now)
+        gearPark = set
+        gearParkAt = now
     }
 
     fun updateParkBrake(set: Boolean?) = synchronized(lock) {
         val now = clock.monotonicNanos()
-        advance(now)
+        expire(now)
         parkBrake = set
         parkBrakeAt = now
     }
@@ -71,71 +86,94 @@ class DrivingStateMachine(
     /** The state now, [DrivingState.UNKNOWN] included. */
     fun state(): DrivingState = synchronized(lock) {
         val now = clock.monotonicNanos()
-        advance(now)
+        expire(now)
         compute(now)
     }
 
     /** The state with UNKNOWN mapped by [unknownPolicy]; never UNKNOWN. */
     fun restrictionState(): DrivingState = restrictionState(state(), unknownPolicy)
 
-    private fun timeoutNanos() = config.inputTimeoutMillis * NANOS_PER_MILLI
+    private fun ms(millis: Long) = millis * NANOS_PER_MILLI
 
-    private fun fresh(at: Long, now: Long) = now - at <= timeoutNanos()
+    private fun fresh(at: Long, now: Long) = now - at <= ms(config.inputTimeoutMillis)
 
     private fun resetSpeedSide() {
         committedMoving = null
         pendingMoving = null
+        opposeSince = null
     }
 
-    /** Expires a stale speed and commits a pending change whose hold time has passed. */
-    private fun advance(now: Long) {
+    /** Drops a stale speed. Never commits a change. */
+    private fun expire(now: Long) {
         if (speedKmh != null && !fresh(speedAt, now)) {
             speedKmh = null
             resetSpeedSide()
-            return
-        }
-        val pending = pendingMoving ?: return
-        if (now - pendingSince >= config.holdMillis * NANOS_PER_MILLI) {
-            committedMoving = pending
-            pendingMoving = null
         }
     }
 
-    private fun observe(moving: Boolean, now: Long) {
-        when {
-            moving == committedMoving -> pendingMoving = null
-            committedMoving == null && moving -> {
-                committedMoving = true
-                pendingMoving = null
+    private fun commit(moving: Boolean) {
+        committedMoving = moving
+        pendingMoving = null
+        opposeSince = null
+    }
+
+    private fun observe(kmh: Double, now: Long) {
+        val high = kmh >= config.movingThresholdKmh
+        val holdNanos = ms(config.holdMillis)
+        val movingHoldNanos = ms(minOf(config.holdMillis, MOVING_HOLD_MAX_MILLIS))
+        if (high) {
+            when {
+                committedMoving == true -> pendingMoving = null
+                committedMoving == null || kmh >= 2 * config.movingThresholdKmh -> commit(true)
+                else -> {
+                    if (pendingMoving != true) {
+                        pendingMoving = true
+                        pendingSince = now
+                    }
+                    opposeSince = null
+                    if (now - pendingSince >= movingHoldNanos) commit(true)
+                }
             }
-            pendingMoving != moving -> {
-                pendingMoving = moving
-                pendingSince = now
-                if (config.holdMillis == 0L) advance(now)
+        } else {
+            when (committedMoving) {
+                false -> if (pendingMoving == true) {
+                    val since = opposeSince ?: now.also { opposeSince = it }
+                    if (now - since >= holdNanos) {
+                        pendingMoving = null
+                        opposeSince = null
+                    }
+                }
+                else -> {
+                    if (pendingMoving != false) {
+                        pendingMoving = false
+                        pendingSince = now
+                    }
+                    if (now - pendingSince >= holdNanos) commit(false)
+                }
             }
         }
     }
 
     private fun compute(now: Long): DrivingState {
         val speed = speedKmh
-        val g = gear?.takeIf { fresh(gearAt, now) }
+        val gp = gearPark?.takeIf { fresh(gearParkAt, now) }
         val brake = parkBrake?.takeIf { fresh(parkBrakeAt, now) }
-        if (speed == null) return if (g == Gear.PARK) DrivingState.PARKED else DrivingState.UNKNOWN
-        return when (committedMoving) {
-            true -> DrivingState.MOVING
-            null -> DrivingState.UNKNOWN
-            false -> if (parkedEvidence(g, brake, speed)) DrivingState.PARKED else DrivingState.STOPPED
+        if (speed == null) {
+            return if (gp == true && brake == true) DrivingState.PARKED else DrivingState.UNKNOWN
         }
-    }
-
-    private fun parkedEvidence(g: Gear?, brake: Boolean?, speed: Double): Boolean {
-        if (g == Gear.PARK) return true
-        val brakeRuleApplies = g == null || g == Gear.NEUTRAL || g == Gear.MANUAL_FORWARD
-        return brakeRuleApplies && brake == true && speed < config.parkedMaxSpeedKmh
+        if (committedMoving == true) return DrivingState.MOVING
+        val parked = pendingMoving != true &&
+            speed < config.parkedMaxSpeedKmh && (gp == true || brake == true)
+        return when {
+            parked -> DrivingState.PARKED
+            committedMoving == null -> DrivingState.UNKNOWN
+            else -> DrivingState.STOPPED
+        }
     }
 
     companion object {
         private const val NANOS_PER_MILLI = 1_000_000L
+        private const val MOVING_HOLD_MAX_MILLIS = 1_000L
 
         /** Maps UNKNOWN by [policy]: AS_MOVING gives MOVING, AS_PARKED gives PARKED. Others pass through. */
         fun restrictionState(state: DrivingState, policy: UnknownPolicy): DrivingState =
