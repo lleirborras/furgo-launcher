@@ -16,3 +16,7 @@
 /app/src/test/kotlin/com/furgo/launcher/arch/      @lleirborras
 /app/src/test/kotlin/com/furgo/launcher/hygiene/   @lleirborras
 /app/src/test/kotlin/com/furgo/launcher/provenance/ @lleirborras
+# Root build entry points: an edited wrapper script could skip a guard and still print its task line.
+/gradlew             @lleirborras
+/gradlew.bat         @lleirborras
+/gradle.properties   @lleirborras

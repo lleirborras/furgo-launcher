@@ -75,6 +75,7 @@ jobs:
           path: |
             **/build/reports/**
             **/build/test-results/**
+            release-build.log
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:

@@ -422,6 +422,9 @@ tasks.register<Test>(harnessCheckName) {
     }
     testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
     maxHeapSize = "1g"
+    // Always runs, never cached: the CI release step requires this guard's plain task line, not FROM-CACHE or UP-TO-DATE.
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
     inputs.files(fileTree(harnessSrcDir) { include("*/AndroidManifest.xml") }).withPropertyName("harnessSourceManifests").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.files(fileTree(harnessSrcDir) { include("*/res/**", "*/assets/**", "*/kotlin/**/*.kt", "*/java/**/*.java") }).withPropertyName("harnessSourceResources").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir(harnessFactsDir).withPropertyName("harnessFacts").withPathSensitivity(PathSensitivity.RELATIVE)

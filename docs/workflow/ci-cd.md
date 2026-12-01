@@ -22,7 +22,7 @@ What runs on GitHub, what is required to merge, and what is deliberately not in 
 ### `ci.yml` jobs
 
 - `repo-checks`: `scripts/check-specs.sh` (every requirement has an Acceptance line; IDs unique) and `scripts/check-agents.sh` (agent frontmatter valid). Runs always, seconds.
-- `android-unit`: JDK 21 (Temurin), Gradle setup action with its cache, `./gradlew lint testDebugUnitTest assembleDebug`, uploads reports and the debug APK. 30 minute timeout.
+- `android-unit`: JDK 21 (Temurin), Gradle setup action with its cache, `./gradlew lint testDebugUnitTest assembleDebug`, uploads reports and the debug APK. 30 minute timeout. Then the release step runs `./gradlew :app:assembleRelease` (fixed command, no `-x`, no `--tests`) and fails unless each build guard ran in that build: `checkDependencyDenylist` (T-005), `checkReleaseApkSize` (T-007), `checkReleaseHarnessFree` and `verifyHarnessResults` (T-006); a skipped, up-to-date, cached or missing guard fails the job. A separate step measures the release APK itself with `stat` against `build-logic/apk-size-budget.properties`, without trusting the Gradle report. `release-build.log` is uploaded with the reports.
 - `android-instrumented`: enables KVM on the runner, runs `connectedDebugAndroidTest` on an API 29 x86_64 emulator through `reactivecircus/android-emulator-runner`. 45 minute timeout.
 - Static analysis (ktlint or detekt) is not wired yet: the choice needs an ADR. When chosen, add it to `android-unit` so `ci-ok` covers it.
 
