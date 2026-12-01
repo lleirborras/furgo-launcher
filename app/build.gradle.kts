@@ -129,3 +129,44 @@ tasks.withType<Test>().configureEach {
         },
     ).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("fixtureProvenanceScan")
 }
+
+// BEGIN T-005 dependency denylist (ADR-0012 point 4). Own block: keep edits from other slices outside it.
+extra["dependencyDenylistFile"] = rootProject.file("build-logic/dependency-denylist.txt")
+apply(from = rootProject.file("build-logic/dependency-denylist.gradle.kts"))
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn("checkDependencyDenylist") }
+// DependencyDenylistTest runs the script above in nested Gradle builds from this Gradle distribution.
+val denylistFileForTests = rootProject.file("build-logic/dependency-denylist.txt")
+val denylistScriptForTests = rootProject.file("build-logic/dependency-denylist.gradle.kts")
+val denylistGradleHome = gradle.gradleHomeDir
+val denylistTmp = layout.buildDirectory.dir("tmp/denylist")
+// The build tasks whose dependency closure contains the check, read from the real task graph.
+val denylistWiring = provider {
+    fun reachesCheck(start: String): Boolean {
+        val todo = ArrayDeque<Task>().apply { tasks.findByName(start)?.let { add(it) } }
+        val seen = mutableSetOf<Task>()
+        while (todo.isNotEmpty()) {
+            val t = todo.removeFirst()
+            if (!seen.add(t)) continue
+            if (t.project == project && t.name == "checkDependencyDenylist") return true
+            todo.addAll(t.taskDependencies.getDependencies(t))
+        }
+        return false
+    }
+    listOf("assembleDebug", "assembleRelease", "lint", "testDebugUnitTest").filter(::reachesCheck).joinToString(",")
+}
+tasks.withType<Test>().configureEach {
+    inputs.files(denylistFileForTests, denylistScriptForTests).withPropertyName("denylistBuildLogic").withPathSensitivity(PathSensitivity.NONE)
+    inputs.property("denylistWiring", denylistWiring)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOfNotNull(
+                "-Ddenylist.file=${denylistFileForTests.absolutePath}",
+                "-Ddenylist.script=${denylistScriptForTests.absolutePath}",
+                "-Ddenylist.tmpDir=${denylistTmp.get().asFile.absolutePath}",
+                "-Ddenylist.wiring=${denylistWiring.get()}",
+                denylistGradleHome?.let { "-Ddenylist.gradleHome=${it.absolutePath}" },
+            )
+        },
+    )
+}
+// END T-005 dependency denylist
