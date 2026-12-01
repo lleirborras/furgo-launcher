@@ -1,7 +1,7 @@
 # Screens
 
 Owner: designer. Reviewer: architect. Status: draft, 2026-11-30.
-Requirements: `docs/specs/design-language.md` (REQ-UX-001..036), `design-language-screens.md` (REQ-UX-100..152), `design-language-inclusive.md` (REQ-UX-200..224). Tokens: `docs/specs/design/tokens.md`. Reasoning: `docs/specs/design/language.md`.
+Requirements: `docs/specs/design-language.md` (REQ-UX-001..036), `design-language-screens.md` (REQ-UX-100..153), `design-language-inclusive.md` (REQ-UX-200..224). Tokens: `docs/specs/design/tokens.md`. Reasoning: `docs/specs/design/language.md`.
 
 Landscape only. All sizes in dp; pixel-to-dp mapping assumes the density in tokens.md section 2, which is `unverified` per unit. Everything here is a design on paper: nothing was rendered or tested on a unit.
 
