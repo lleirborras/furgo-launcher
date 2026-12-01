@@ -16,6 +16,14 @@ export const ROLE_TOOLS = Object.freeze({
   'security-reviewer': REVIEWER_TOOLS,
 });
 
+// Deny rules win over the allowed `git diff/log/show/...` prefixes: these flags write files, run configured programs
+// or read outside the repository. The glob form `Bash(git * --flag*)` is the one `claude --help` documents; whether
+// Claude Code matches it on a given version is not verified here.
+export const DENIED_GIT = Object.freeze([
+  'Bash(git * --output*)', 'Bash(git * --ext-diff*)', 'Bash(git * --textconv*)', 'Bash(git * --no-index*)',
+  'Bash(git * -c *)', 'Bash(git -c *)', 'Bash(git * --exec-path*)', 'Bash(git --exec-path*)',
+]);
+
 const FORBIDDEN = /^Bash\((gh|git push|git checkout|rm|curl|ssh)\b/;
 
 const REVIEW_SEVERITIES = ['blocker', 'major', 'minor', 'critical', 'high', 'medium', 'low'];
@@ -134,6 +142,7 @@ export async function runAgent({
     '--output-format', 'json',
     '--permission-mode', 'dontAsk',
     '--allowedTools', tools.join(' '),
+    '--disallowedTools', DENIED_GIT.join(' '),
   ];
   if (maxBudgetUsd !== undefined) args.push('--max-budget-usd', String(maxBudgetUsd));
   args.push('--setting-sources', 'project,local', '--no-session-persistence');

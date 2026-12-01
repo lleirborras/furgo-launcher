@@ -57,7 +57,7 @@ The driver is the only writer of `status:*`, `blocked`, `gate:*`, and `needs-hum
 
 ## 4. The loop
 
-Per run: `driver --repo owner/name --max-hours 8 --max-parallel 3 --max-prs 25 --budget-usd N`.
+Per run: `driver --repo owner/name --max-hours 8 --max-parallel 1 --max-prs 25 --budget-usd N [--auto-merge]`.
 
 ```
 startup
@@ -103,7 +103,7 @@ Caps: **2 feedback loops per issue.** After the second FAIL, or if two consecuti
 
 ### 4.4 Parallelism
 
-- Up to `max-parallel` builders (default 3), each in its own worktree.
+- Up to `max-parallel` builders (default 1; merging is left to a human unless `--auto-merge` is given), each in its own worktree.
 - Never two builders in the same `area`, and never two whose `files_hint` globs overlap.
 - Reviewers run concurrently with builders; they are read-only.
 - Merges are serialized (§6).

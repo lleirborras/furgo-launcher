@@ -59,7 +59,7 @@ Dry-run first; each step prints before it acts.
 ```
 caffeinate -dimsu node scripts/overnight/driver.mjs \
   --repo owner/name --repo-dir /path/to/run-clone \
-  --max-hours 8 --max-parallel 3 --max-prs 25 --budget-usd <N>
+  --max-hours 8 --max-parallel 1 --max-prs 25 --budget-usd <N>   # add --auto-merge only if you want the driver to merge
 ```
 
 Stop at any time: `touch STOP` in the run clone. The driver finishes in-flight reviews, writes the report, and resets labels.

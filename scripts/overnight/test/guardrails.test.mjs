@@ -10,7 +10,7 @@ function diff(file, added = [], removed = []) {
     `diff --git a/${file} b/${file}`,
     `--- a/${file}`,
     `+++ b/${file}`,
-    '@@ -1,1 +1,1 @@',
+    `@@ -1,${removed.length} +1,${added.length} @@`,
     ...removed.map((l) => `-${l}`),
     ...added.map((l) => `+${l}`),
     '',
@@ -34,6 +34,62 @@ test('protected paths', () => {
   assert.equal(prot.length, 8)
   assert.ok(prot.every((v) => v.action === 'needs-human'))
   assert.equal(check({ files: ['docs/specs/a.md', 'app/scripts/x.kt', 'my.environment'] }).violations.length, 0)
+})
+
+test('.claude/ is protected at any depth', () => {
+  const files = ['module/.claude/x', 'a/b/.CLAUDE/settings.json', './.claude/x']
+  const prot = check({ files }).violations.filter((v) => v.rule === 'protected-path')
+  assert.equal(prot.length, 3)
+  assert.equal(check({ files: ['app/not.claude/x.kt', 'app/.claudex/y'] }).violations.length, 0)
+})
+
+test('non-ASCII paths fail closed', () => {
+  for (const f of ['ſcripts/overnight/driver.mjs', 'gradle.propertieſ', 'app/é.kt']) {
+    const r = check({ files: [f] })
+    assert.ok(rules(r).includes('non-ascii-path'), f)
+    assert.ok(r.violations.filter((v) => v.rule === 'non-ascii-path').every((v) => v.action === 'needs-human'))
+  }
+  assert.ok(!rules(check({})).includes('non-ascii-path'))
+})
+
+test('an added line that looks like a file header cannot re-attribute later lines', () => {
+  const d = [
+    'diff --git a/app/src/main/java/x/home/Grid.kt b/app/src/main/java/x/home/Grid.kt',
+    '--- a/app/src/main/java/x/home/Grid.kt',
+    '+++ b/app/src/main/java/x/home/Grid.kt',
+    '@@ -1,1 +1,3 @@',
+    '+++ b/README.md',
+    '+@Ignore',
+    ' ctx',
+    '',
+  ].join('\n')
+  const r = check({ diffText: d })
+  const m = r.violations.find((v) => v.rule === 'skip-or-stub-marker')
+  assert.ok(m)
+  assert.match(m.detail, /Grid\.kt/)
+  assert.ok(!r.violations.some((v) => /README/.test(v.detail)))
+  // an added line whose text starts with "+ b/" must not re-attribute later lines either
+  const d2 = d.replace('+++ b/README.md', '++ b/README.md')
+  assert.match(check({ diffText: d2 }).violations.find((v) => v.rule === 'skip-or-stub-marker').detail, /Grid\.kt/)
+  // a removed line whose text starts with "-- " looks like a `--- ` header; it must still count toward the size limit
+  const big = diff(HOME, [], Array.from({ length: 301 }, () => '- sql comment'))
+  assert.ok(rules(check({ diffText: big })).includes('diff-size'))
+})
+
+test('a colored or otherwise unreadable diff fails closed', () => {
+  const colored = ['\x1b[1mdiff --git a/x b/x\x1b[m', '\x1b[36m@@ -0,0 +1 @@\x1b[m', '\x1b[32m+@Ignore\x1b[m', ''].join('\n')
+  const r = check({ diffText: colored })
+  assert.ok(rules(r).includes('unparseable-diff'))
+  assert.ok(r.violations.filter((v) => v.rule === 'unparseable-diff').every((v) => v.action === 'needs-human'))
+  assert.ok(!rules(check({ diffText: diff(HOME, ['val x = 1']) })).includes('unparseable-diff'))
+})
+
+test('parsed changed lines must equal the count git reported', () => {
+  const d = diff(HOME, ['val a = 1', 'val b = 2'], ['val old = 0'])
+  assert.deepEqual(rules(check({ diffText: d, expectedChanged: 3 })), [])
+  const r = check({ diffText: d, expectedChanged: 2 })
+  assert.ok(rules(r).includes('diff-count-mismatch'))
+  assert.ok(r.violations.every((v) => v.action === 'needs-human'))
 })
 
 test('diff size: S limit 300, M limit 800', () => {
@@ -115,9 +171,10 @@ test('CRLF diff text and multi-file attribution', () => {
   assert.match(r.violations[0].detail, /Other\.kt/)
 })
 
-test('unicode paths and content', () => {
+test('unicode content is fine; a non-ASCII path needs a human', () => {
+  assert.deepEqual(checkDiff({ files: [HOME], diffText: diff(HOME, ['val s = "ñ ✓"']), meta, acceptedAdrIds: [] }), { violations: [] })
   const f = 'app/src/main/java/x/home/Cuadrícula日本.kt'
-  assert.deepEqual(checkDiff({ files: [f], diffText: diff(f, ['val s = "ñ ✓"']), meta, acceptedAdrIds: [] }), { violations: [] })
+  assert.deepEqual(rules(checkDiff({ files: [f], diffText: diff(f, ['val s = 1']), meta, acceptedAdrIds: [] })), ['non-ascii-path'])
 })
 
 test('dependency: build and supply-chain files always need a human, whatever ADR is cited', () => {
