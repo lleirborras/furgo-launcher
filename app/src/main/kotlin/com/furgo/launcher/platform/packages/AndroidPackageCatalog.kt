@@ -99,13 +99,26 @@ class AndroidPackageCatalog(context: Context) : PackageCatalog {
 
     // ComponentInfo.enabled is the manifest value; the runtime state, such as a disabled launcher alias, is in the package manager.
     private fun componentEnabled(activity: ActivityInfo): Boolean =
-        when (pm.getComponentEnabledSetting(ComponentName(activity.packageName, activity.name))) {
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
-            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> activity.enabled
-            else -> false
+        componentEnabled(activity.enabled) {
+            pm.getComponentEnabledSetting(ComponentName(activity.packageName, activity.name))
         }
 
     private companion object {
         const val FLAGS = PackageManager.MATCH_DISABLED_COMPONENTS
     }
 }
+
+/**
+ * Maps a runtime component setting to enabled. A setting that cannot be read (the package vanished between the
+ * query and the call, or the binder died) counts as disabled, so the package-events thread never crashes.
+ */
+internal fun componentEnabled(manifestEnabled: Boolean, setting: () -> Int): Boolean =
+    try {
+        when (setting()) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> manifestEnabled
+            else -> false
+        }
+    } catch (_: RuntimeException) {
+        false
+    }

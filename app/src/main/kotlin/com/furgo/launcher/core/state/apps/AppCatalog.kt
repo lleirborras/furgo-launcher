@@ -28,18 +28,22 @@ class AppCatalog(
 
     /**
      * Replaces the content with a fresh query. Call off the main thread. When an event arrives during the
-     * query, the snapshot may be stale, so the query runs again.
+     * query, the snapshot may be stale, so the query runs again, at most [MAX_ATTEMPTS] times. The last
+     * snapshot is committed whatever happens; later events correct it.
      */
     fun refresh() {
+        var attempt = 0
         while (true) {
+            attempt++
             val before = synchronized(lock) { generation }
             val entries = source.queryLauncherEntries()
-            synchronized(lock) {
-                if (generation != before) return@synchronized false
+            val done = synchronized(lock) {
+                if (generation != before && attempt < MAX_ATTEMPTS) return@synchronized false
                 byKey.clear()
                 entries.forEach { byKey[keyOf(it)] = it }
                 true
-            }.let { if (it) return }
+            }
+            if (done) return
         }
     }
 
@@ -113,5 +117,9 @@ class AppCatalog(
     private fun replace(packageName: String, entries: List<PackageEntry>) {
         removePackage(packageName)
         entries.filter { it.packageName == packageName }.forEach { byKey[keyOf(it)] = it }
+    }
+
+    private companion object {
+        const val MAX_ATTEMPTS = 3
     }
 }
