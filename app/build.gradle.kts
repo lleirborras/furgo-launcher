@@ -170,3 +170,90 @@ tasks.withType<Test>().configureEach {
     )
 }
 // END T-005 dependency denylist
+
+// BEGIN T-007 release APK size check (REQ-ENG-028). Own block: keep edits from other slices outside it.
+// Measures the APK file AGP packages for each non-debug variant (SingleArtifact.APK, public API), unsigned or signed as built.
+val apkSizeBudgetFile = rootProject.file("build-logic/apk-size-budget.properties")
+val apkSizeScript = rootProject.file("build-logic/apk-size-check.gradle.kts")
+androidComponents {
+    onVariants { variant ->
+        if (variant.buildType == "debug") return@onVariants
+        val cap = variant.name.replaceFirstChar { it.uppercase() }
+        extra["apkSizeBudgetFile"] = apkSizeBudgetFile
+        extra["apkSizeApkDir"] = variant.artifacts.get(SingleArtifact.APK)
+        extra["apkSizeTaskName"] = "check${cap}ApkSize"
+        apply(from = apkSizeScript)
+        // package<Variant> builds the APK and assemble<Variant> depends on it, so this covers both.
+        tasks.matching { it.name == "package$cap" }.configureEach { finalizedBy("check${cap}ApkSize") }
+        tasks.matching { it.name == "check" }.configureEach { dependsOn("check${cap}ApkSize") }
+    }
+}
+// ApkSizeCheckTest runs the script above in a nested Gradle build and reads the wiring from the real task graph.
+val apkSizeGradleHome = gradle.gradleHomeDir
+val apkSizeTmp = layout.buildDirectory.dir("tmp/apk-size")
+val apkSizeNfr = rootProject.file("docs/specs/non-functional.md")
+val apkSizeArch = rootProject.file("docs/specs/architecture.md")
+// One entry per check<Variant>ApkSize task: name, whether assemble<Variant> and `check` reach it, and its input paths.
+val apkSizeWiring = provider {
+    fun reaches(start: String, target: Task): Boolean {
+        val todo = ArrayDeque<Task>().apply { tasks.findByName(start)?.let { add(it) } }
+        val seen = mutableSetOf<Task>()
+        while (todo.isNotEmpty()) {
+            val t = todo.removeFirst()
+            if (!seen.add(t)) continue
+            if (t === target) return true
+            todo.addAll(t.taskDependencies.getDependencies(t))
+            todo.addAll(t.finalizedBy.getDependencies(t))
+        }
+        return false
+    }
+    val root = rootProject.projectDir.toPath()
+    // Relative to the repository root, so the value (a test input) does not depend on the checkout location.
+    fun rel(f: File) = root.relativize(f.toPath()).toString().replace('\\', '/')
+    // Entries are separated by "@@", fields by "##". The test reads them; see ApkSizeCheckTest.
+    tasks.matching { Regex("check.+ApkSize").matches(it.name) }.sortedBy { it.name }.joinToString("@@") { t ->
+        val cap = t.name.removePrefix("check").removeSuffix("ApkSize")
+        // onlyIf has no public getter: TaskInternal is Gradle-internal, so it is read by reflection. Any failure reports
+        // "unknown", which the test rejects, so a Gradle upgrade fails a test and not the build.
+        val runs = runCatching {
+            val spec = t.javaClass.methods.first { it.name == "getOnlyIf" && it.parameterCount == 0 }.invoke(t)
+            @Suppress("UNCHECKED_CAST")
+            (spec as org.gradle.api.specs.Spec<Task>).isSatisfiedBy(t).toString()
+        }.getOrDefault("unknown")
+        listOf(
+            "name=${t.name}",
+            "assemble=${reaches("assemble$cap", t)}",
+            "package=${reaches("package$cap", t)}",
+            "check=${reaches("check", t)}",
+            "enabled=${t.enabled}",
+            "runs=$runs",
+            // Action.displayName is Gradle-internal (ContextAwareTaskAction), read by reflection; a failure reports the class name, which the test rejects.
+            "actions=" + t.actions.joinToString("|") { a ->
+                runCatching { a.javaClass.methods.first { it.name == "getDisplayName" && it.parameterCount == 0 }.apply { isAccessible = true }.invoke(a).toString() }
+                    .getOrElse { "unknown:" + a.javaClass.name }
+            },
+            "class=${t.javaClass.name}",
+            "excluded=${gradle.startParameter.excludedTaskNames.joinToString("|")}",
+            "inputs=" + t.inputs.files.files.joinToString("|") { rel(it) },
+        ).joinToString("##")
+    }
+}
+// Only the unit-test tasks: other Test tasks (a later harness-free check, for one) must not be invalidated by these inputs.
+tasks.withType<Test>().matching { it.name.matches(Regex("test.+UnitTest")) }.configureEach {
+    inputs.files(apkSizeBudgetFile, apkSizeScript, apkSizeNfr, apkSizeArch).withPropertyName("apkSizeBuildLogic").withPathSensitivity(PathSensitivity.NONE)
+    inputs.property("apkSizeWiring", apkSizeWiring)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOfNotNull(
+                "-Dapksize.budget=${apkSizeBudgetFile.absolutePath}",
+                "-Dapksize.script=${apkSizeScript.absolutePath}",
+                "-Dapksize.nfr=${apkSizeNfr.absolutePath}",
+                "-Dapksize.arch=${apkSizeArch.absolutePath}",
+                "-Dapksize.tmpDir=${apkSizeTmp.get().asFile.absolutePath}",
+                "-Dapksize.wiring=${apkSizeWiring.get()}",
+                apkSizeGradleHome?.let { "-Dapksize.gradleHome=${it.absolutePath}" },
+            )
+        },
+    )
+}
+// END T-007 release APK size check
