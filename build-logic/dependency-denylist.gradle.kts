@@ -38,7 +38,7 @@ fun readDenylist(file: File): List<DenyRule> {
 }
 
 // File dependencies and non-module artifacts are refused on every configuration except this explicit set (AGP 9.5.3 creates both with an SDK file dependency: android.jar and the JDK image).
-// The exemption holds only for project configurations (not buildscript or settings ones) and only for files under the Android SDK or the JDK home.
+// The exemption holds only for project configurations (not buildscript or settings ones) and only for files under <sdk>/platforms of the one SDK directory AGP uses.
 val exemptConfigurations = setOf("androidApis", "androidJdkImage")
 
 val denylistFile = project.extra["dependencyDenylistFile"] as File
@@ -94,8 +94,12 @@ tasks.register("checkDependencyDenylist") {
         val trustedRoots: List<java.nio.file.Path> = run {
             val props = java.util.Properties()
             File(denylistRootDir, "local.properties").takeIf { it.isFile }?.inputStream()?.use { props.load(it) }
-            listOfNotNull(props.getProperty("sdk.dir"), System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT"), System.getProperty("java.home"))
-                .filter { it.isNotBlank() }.map { File(it).canonicalFile.toPath() }
+            // The one SDK directory AGP uses (sdk.dir, then ANDROID_HOME, then ANDROID_SDK_ROOT), and only its platforms/ folder: android.jar and
+            // core-for-system-modules.jar live there; extras/ (Play services, Google Repository) must not be trusted.
+            val sdk = listOf(props.getProperty("sdk.dir"), System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT")).firstOrNull { !it.isNullOrBlank() }
+            // The JDK home is trusted only when the nested-test fixture sets this property.
+            val jdk = if (System.getProperty("denylist.trustJavaHome") == "true") System.getProperty("java.home") else null
+            listOfNotNull(sdk?.let { File(it, "platforms").path }, jdk).map { File(it).canonicalFile.toPath() }
         }
         fun outsideTrustedRoots(f: File) = trustedRoots.none { f.canonicalFile.toPath().startsWith(it) }
         // Only a project configuration with an exempt name is exempt; same-named buildscript or settings configurations are not.
@@ -115,7 +119,7 @@ tasks.register("checkDependencyDenylist") {
                     violations += "$label: declares a file dependency (files/fileTree), which cannot be checked against the denylist"
                 } else {
                     fd.files.files.filter(::outsideTrustedRoots).forEach {
-                        violations += "$label: exempt configuration declares file $it outside the Android SDK and the JDK home"
+                        violations += "$label: exempt configuration declares file $it outside <sdk>/platforms"
                     }
                 }
             }
@@ -149,7 +153,7 @@ tasks.register("checkDependencyDenylist") {
                 if (!isExempt(c)) {
                     violations += "$label: resolves artifact ${it.file.name} that is neither a module nor a project artifact"
                 } else if (outsideTrustedRoots(it.file)) {
-                    violations += "$label: exempt configuration resolves ${it.file} outside the Android SDK and the JDK home"
+                    violations += "$label: exempt configuration resolves ${it.file} outside <sdk>/platforms"
                 }
             }
         }

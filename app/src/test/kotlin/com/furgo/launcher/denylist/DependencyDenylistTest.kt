@@ -121,10 +121,14 @@ class DependencyDenylistTest {
         assertDenied("custom_config_files", "customTool: declares a file dependency", "customTool: resolves artifact local.jar")
         assertClean("exempt_jdk_image")
         assertClean("exempt_android_apis")
+        assertClean("exempt_sdk_platforms")
     }
 
+    @Test fun exemptConfigurationRejectsSdkExtras() =
+        assertDenied("exempt_sdk_extras", "androidApis: exempt configuration declares file", "outside <sdk>/platforms")
+
     @Test fun exemptConfigurationsAcceptOnlySdkAndJdkFilesOnProjectConfigurations() {
-        assertDenied("exempt_outside_sdk", "androidApis: exempt configuration declares file", "outside the Android SDK")
+        assertDenied("exempt_outside_sdk", "androidApis: exempt configuration declares file", "outside <sdk>/platforms")
         assertDenied("exempt_extended", "viaApis: declares a file dependency")
         assertDenied("exempt_buildscript_classpath", "buildscript :exempt_buildscript_classpath: classpath: declares a file dependency")
     }
@@ -332,6 +336,8 @@ class DependencyDenylistTest {
             ),
             P("exempt_android_apis", """"androidApis"(files("$jdkFile"))""", """configurations.create("androidApis")"""),
             P("exempt_jdk_image", """"androidJdkImage"(files("$jdkFile"))""", """configurations.create("androidJdkImage")"""),
+            P("exempt_sdk_platforms", """"androidApis"(files("SDKDIR/platforms/android-1/android.jar"))""", """configurations.create("androidApis")"""),
+            P("exempt_sdk_extras", """"androidApis"(files("SDKDIR/extras/google/m2repository/play.jar"))""", """configurations.create("androidApis")"""),
             P("exempt_outside_sdk", """"androidApis"(files("libs/local.jar"))""", """configurations.create("androidApis")"""),
             P(
                 "exempt_extended", """"androidApis"(files("$jdkFile"))""",
@@ -453,6 +459,11 @@ class DependencyDenylistTest {
         ): File {
             val root = File(dir, "build").also { it.mkdirs() }
             writeRepo(dir)
+            // Fake SDK: platforms/ is the only trusted folder, extras/ stands for Play services and the Google Repository.
+            listOf("platforms/android-1/android.jar", "extras/google/m2repository/play.jar").forEach {
+                File(dir, "sdk/$it").also { f -> f.parentFile.mkdirs() }.let(::jar)
+            }
+            val sdkDir = path(File(dir, "sdk"))
             File(dir, "flat").mkdirs()
             File(root, "flat").mkdirs()
             File(root, "flat/flatlib-1.0.jar").also { jar(it) }
@@ -490,13 +501,13 @@ class DependencyDenylistTest {
                 File(root, p.name).mkdirs()
                 File(root, "${p.name}/build.gradle.kts").writeText(
                     """
-                    ${p.head.replace("REPO", path(repo))}
+                    ${p.head.replace("REPO", path(repo)).replace("SDKDIR", sdkDir)}
                     plugins { `java-library` }
                     extra["dependencyDenylistFile"] = file("${path(list)}")
                     apply(from = file("${path(File(script))}"))
-                    ${p.extra}
+                    ${p.extra.replace("SDKDIR", sdkDir)}
                     dependencies {
-                        ${p.deps}
+                        ${p.deps.replace("SDKDIR", sdkDir)}
                     }
                     """.trimIndent(),
                 )
@@ -517,12 +528,13 @@ class DependencyDenylistTest {
             val tmp = File(System.getProperty("denylist.tmpDir").orEmpty().ifBlank { scratch.path }).also { it.mkdirs() }
             val pb = ProcessBuilder(
                 launcher.path, "--no-daemon", "--offline", "--console=plain", "--continue",
-                "--gradle-user-home", File(tmp, "gradle-user-home").path,
+                "-Ddenylist.trustJavaHome=true", "--gradle-user-home", File(tmp, "gradle-user-home").path,
                 "-p", root.path, "checkDependencyDenylist",
             ).redirectErrorStream(true)
             // Minimal environment: nothing from the developer's or CI's shell leaks into the nested build.
             pb.environment().clear()
             pb.environment()["JAVA_HOME"] = System.getProperty("java.home")
+            pb.environment()["ANDROID_HOME"] = File(scratch, "sdk").path
             System.getenv("PATH")?.let { pb.environment()["PATH"] = it }
             System.getenv("SystemRoot")?.let { pb.environment()["SystemRoot"] = it }
             val log = File(scratch, "nested.log")
