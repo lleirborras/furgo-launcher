@@ -183,8 +183,7 @@ androidComponents {
         extra["apkSizeApkDir"] = variant.artifacts.get(SingleArtifact.APK)
         extra["apkSizeTaskName"] = "check${cap}ApkSize"
         apply(from = apkSizeScript)
-        tasks.matching { it.name == "assemble$cap" }.configureEach { finalizedBy("check${cap}ApkSize") }
-        // package<Variant> alone builds the APK without assemble<Variant>.
+        // package<Variant> builds the APK and assemble<Variant> depends on it, so this covers both.
         tasks.matching { it.name == "package$cap" }.configureEach { finalizedBy("check${cap}ApkSize") }
         tasks.matching { it.name == "check" }.configureEach { dependsOn("check${cap}ApkSize") }
     }
@@ -208,12 +207,35 @@ val apkSizeWiring = provider {
         }
         return false
     }
-    tasks.matching { Regex("check.+ApkSize").matches(it.name) }.sortedBy { it.name }.joinToString(";") { t ->
+    val root = rootProject.projectDir.toPath()
+    // Relative to the repository root, so the value (a test input) does not depend on the checkout location.
+    fun rel(f: File) = root.relativize(f.toPath()).toString().replace('\\', '/')
+    // Entries are separated by "@@", fields by "##". The test reads them; see ApkSizeCheckTest.
+    tasks.matching { Regex("check.+ApkSize").matches(it.name) }.sortedBy { it.name }.joinToString("@@") { t ->
         val cap = t.name.removePrefix("check").removeSuffix("ApkSize")
-        // onlyIf has no public getter: TaskInternal is Gradle-internal, recheck on every Gradle upgrade. A cast failure reports "unknown", which the test rejects.
-        val runs = (t as? org.gradle.api.internal.TaskInternal)?.onlyIf?.isSatisfiedBy(t)?.toString() ?: "unknown"
-        "${t.name},assemble=${reaches("assemble$cap", t)},package=${reaches("package$cap", t)},check=${reaches("check", t)}," +
-            "enabled=${t.enabled},runs=$runs,actions=${t.actions.size},inputs=" + t.inputs.files.files.joinToString("|") { it.absolutePath }
+        // onlyIf has no public getter: TaskInternal is Gradle-internal, so it is read by reflection. Any failure reports
+        // "unknown", which the test rejects, so a Gradle upgrade fails a test and not the build.
+        val runs = runCatching {
+            val spec = t.javaClass.methods.first { it.name == "getOnlyIf" && it.parameterCount == 0 }.invoke(t)
+            @Suppress("UNCHECKED_CAST")
+            (spec as org.gradle.api.specs.Spec<Task>).isSatisfiedBy(t).toString()
+        }.getOrDefault("unknown")
+        listOf(
+            "name=${t.name}",
+            "assemble=${reaches("assemble$cap", t)}",
+            "package=${reaches("package$cap", t)}",
+            "check=${reaches("check", t)}",
+            "enabled=${t.enabled}",
+            "runs=$runs",
+            // Action.displayName is Gradle-internal (ContextAwareTaskAction), read by reflection; a failure reports the class name, which the test rejects.
+            "actions=" + t.actions.joinToString("|") { a ->
+                runCatching { a.javaClass.methods.first { it.name == "getDisplayName" && it.parameterCount == 0 }.apply { isAccessible = true }.invoke(a).toString() }
+                    .getOrElse { "unknown:" + a.javaClass.name }
+            },
+            "class=${t.javaClass.name}",
+            "excluded=${gradle.startParameter.excludedTaskNames.joinToString("|")}",
+            "inputs=" + t.inputs.files.files.joinToString("|") { rel(it) },
+        ).joinToString("##")
     }
 }
 // Only the unit-test tasks: other Test tasks (a later harness-free check, for one) must not be invalidated by these inputs.

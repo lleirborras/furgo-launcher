@@ -96,17 +96,35 @@ class ApkSizeCheckTest {
     @Test fun budgetFileMatchesNfrPerf008() {
         // property to the index of the Target column in its table row
         listOf("apksize.nfr" to 2, "apksize.arch" to 1).forEach { (prop, column) ->
-            val rows = File(System.getProperty(prop)).readLines().filter { it.startsWith("|") }
-                .map { line -> line.trim().trim('|').split("|").map { it.trim() } }
-                .filter { it[0].startsWith("NFR-PERF-008") }
-            assertEquals("$prop must have exactly one NFR-PERF-008 table row", 1, rows.size)
-            val matches = Regex("""at most (\d+) MB""").findAll(rows[0][column]).toList()
-            assertEquals("$prop: exactly one 'at most N MB' in the target cell: ${rows[0][column]}", 1, matches.size)
             assertEquals(
                 "apk-size-budget.properties and NFR-PERF-008 ($prop) must change together",
-                matches[0].groupValues[1].toLong() * 1_000_000, realBudget,
+                budgetMb(File(prop(prop)).readText(), column) * 1_000_000, realBudget,
             )
         }
+    }
+
+    private val goodRow = "| NFR-PERF-008 | Base APK size | Proposed: launcher APK at most 15 MB (separate plugin APKs) | Build check |"
+
+    private fun assertRejected(why: String, text: String, column: Int = 2) {
+        val e = runCatching { budgetMb(text, column) }.exceptionOrNull()
+        assertTrue("$why must be rejected", e is IllegalStateException)
+    }
+
+    @Test fun nfrParserAcceptsPlainRowsAndEscapedPipes() {
+        assertEquals(15L, budgetMb("# t\n$goodRow\n", 2))
+        assertEquals(15L, budgetMb(goodRow.removePrefix("| ").removeSuffix(" |"), 2))
+        assertEquals(15L, budgetMb("| NFR-PERF-008 | a \\| b | at most 15 MB | m |", 2))
+    }
+
+    @Test fun nfrParserRejectsRowsThatCouldHideAnotherBudget() {
+        val fake = goodRow.replace("15 MB", "50 MB")
+        assertRejected("fake row in an HTML comment", "$goodRow\n<!--\n$fake\n-->\n")
+        assertRejected("fake row in a code fence", "$goodRow\n```\n$fake\n```\n")
+        assertRejected("second row without a leading pipe", "$goodRow\n${fake.removePrefix("| ")}\n")
+        assertRejected("two budgets in the target cell via an escaped pipe", "| NFR-PERF-008 | n | at most 15 MB \\| at most 50 MB | m |")
+        assertRejected("draft text in the target cell", goodRow.replace("15 MB", "15 MB (draft said at most 50 MB)"))
+        assertRejected("real row only inside a comment", "<!--\n$goodRow\n-->\n")
+        assertRejected("no row", "nothing here")
     }
 
     @Test fun eachScriptApplicationMeasuresItsOwnApk() {
@@ -125,35 +143,35 @@ class ApkSizeCheckTest {
     }
 
     @Test fun budgetFileHasOneEntry() {
-        val entries = File(System.getProperty("apksize.budget")).readLines().filter { it.isNotBlank() && !it.startsWith("#") }
+        val entries = File(prop("apksize.budget")).readLines().filter { it.isNotBlank() && !it.startsWith("#") }
         assertEquals(listOf("apk.maxBytes=$realBudget"), entries)
     }
 
     @Test fun everyRealCheckTaskIsWiredAndReadsItsOwnVariantApkAndTheRealBudget() {
-        val wiring = System.getProperty("apksize.wiring").orEmpty()
-        val tasks = wiring.split(";").filter { it.isNotBlank() }.map { entry ->
-            val f = entry.split(",", limit = 8)
-            assertTrue(entry, f.size == 8)
-            object {
-                val name = f[0]
-                val flags = f.subList(1, 7).toSet()
-                val inputs = f[7].removePrefix("inputs=").split("|")
-            }
+        val wiring = prop("apksize.wiring")
+        val tasks = wiring.split("@@").filter { it.isNotBlank() }.map { entry ->
+            entry.split("##").associate { it.substringBefore('=') to it.substringAfter('=') }
         }
-        assertTrue(wiring, tasks.any { it.name == "checkReleaseApkSize" })
-        val budget = File(System.getProperty("apksize.budget")).canonicalFile
+        assertTrue("no check*ApkSize task in: $wiring", tasks.isNotEmpty())
+        assertTrue("a non-debug variant must have a check: $wiring", tasks.any { it.getValue("name") != "checkDebugApkSize" })
         tasks.forEach { t ->
-            val variant = t.name.removePrefix("check").removeSuffix("ApkSize")
-            // Not skippable from the build script: enabled, no false onlyIf, only its own @TaskAction (no doFirst/doLast added).
-            assertEquals(
-                t.name,
-                setOf("assemble=true", "package=true", "check=true", "enabled=true", "runs=true", "actions=1"),
-                t.flags,
-            )
-            val dirs = t.inputs.map { it.replace('\\', '/') }.filter { "/outputs/apk/" in it }
-            assertEquals("${t.name} must have exactly one APK dir: ${t.inputs}", 1, dirs.size)
-            val others = t.inputs.filter { it.replace('\\', '/') !in dirs }
-            assertEquals("${t.name} must read exactly the real budget file and nothing else: $others", listOf(budget), others.map { File(it).canonicalFile })
+            val name = t.getValue("name")
+            val variant = name.removePrefix("check").removeSuffix("ApkSize")
+            // Reachable from every way to build the APK.
+            listOf("assemble", "package", "check").forEach { assertEquals("$name $it: $t", "true", t.getValue(it)) }
+            // Not skippable from the build script: enabled, no false onlyIf, and the only action is the script's own @TaskAction.
+            assertEquals("$name enabled", "true", t.getValue("enabled"))
+            assertEquals("$name onlyIf", "true", t.getValue("runs"))
+            assertEquals("$name must run exactly the script's @TaskAction (method check())", "Execute check", t.getValue("actions"))
+            // Gradle names the script class after the file and decorates it; a task of any other class is not the script's.
+            assertTrue("$name class: ${t.getValue("class")}", Regex("""Apk_size_check_gradle[$]ApkSizeCheck(_Decorated)?""").matches(t.getValue("class")))
+            // -x on the command line is not visible here, but an exclusion set from a settings or init script is.
+            val excluded = t.getValue("excluded").split("|").filter { it.isNotEmpty() }
+            assertTrue("$name excluded: $excluded", excluded.none { it.substringAfterLast(':').let { n -> Regex("check.*ApkSize").matches(n) } })
+            val inputs = t.getValue("inputs").split("|")
+            val dirs = inputs.filter { "/outputs/apk/" in it }
+            assertEquals("$name must have exactly one APK dir: $inputs", 1, dirs.size)
+            assertEquals("$name must read exactly the real budget file and nothing else", listOf("build-logic/apk-size-budget.properties"), inputs - dirs.toSet())
             // outputs/apk/<flavor...>/<buildType> concatenated is the variant name: the task reads its own variant's directory.
             val segments = dirs[0].substringAfter("/outputs/apk/").split("/").filter { it.isNotEmpty() }
             assertEquals(dirs[0], variant.lowercase(), segments.joinToString("").lowercase())
@@ -161,7 +179,30 @@ class ApkSizeCheckTest {
     }
 
     companion object {
-        private val realBudget: Long = File(System.getProperty("apksize.budget"))
+        private fun prop(name: String): String =
+            checkNotNull(System.getProperty(name)) { "system property $name is missing: Gradle passes it to the unit-test task" }
+
+        /**
+         * The MB figure in the Target cell of the one NFR-PERF-008 table row. Fails closed (IllegalStateException) unless
+         * the raw text has exactly one such row and, after HTML comments and fenced code blocks are removed, still exactly
+         * one, and the cell has exactly one "at most N MB". Cells split on unescaped pipes only; a leading pipe is optional.
+         */
+        private fun budgetMb(text: String, column: Int): Long {
+            val unescapedPipe = Regex("""(?<!\\)\|""")
+            fun rows(t: String) = t.lines().map { it.trim().removePrefix("|") }
+                .filter { it.contains(unescapedPipe) }
+                .map { line -> line.trim().let { if (it.endsWith("|") && !it.endsWith("\\|")) it.dropLast(1) else it }.split(unescapedPipe).map { c -> c.trim().replace("\\|", "|") } }
+                .filter { it.first().startsWith("NFR-PERF-008") }
+            val raw = rows(text)
+            val stripped = rows(text.replace(Regex("(?s)<!--.*?-->"), "").replace(Regex("(?s)(```|~~~).*?\\1"), ""))
+            check(raw.size == 1 && stripped.size == 1) { "expected exactly one NFR-PERF-008 row, found ${raw.size} raw and ${stripped.size} visible" }
+            val cell = stripped[0].getOrNull(column) ?: error("row has no column $column: ${stripped[0]}")
+            val matches = Regex("""at most (\d+) MB""").findAll(cell).toList()
+            check(matches.size == 1) { "expected exactly one 'at most N MB' in: $cell" }
+            return matches[0].groupValues[1].toLong()
+        }
+
+        private val realBudget: Long = File(prop("apksize.budget"))
             .readLines().single { it.startsWith("apk.maxBytes=") }.substringAfter('=').toLong()
 
         /** Small budget for the byte-exact cases: fast, and independent of the real number. */
@@ -175,7 +216,7 @@ class ApkSizeCheckTest {
         private fun path(f: File) = f.path.replace('\\', '/')
 
         private fun zip(file: File, assetBytes: Int = 0, deflate: Boolean = false, manifest: Boolean = true) {
-            file.parentFile.mkdirs()
+            requireNotNull(file.parentFile).mkdirs()
             ZipOutputStream(file.outputStream().buffered()).use { z ->
                 fun put(name: String, data: ByteArray, compress: Boolean) {
                     val e = ZipEntry(name).apply { time = FIXED_TIME }
@@ -216,11 +257,11 @@ class ApkSizeCheckTest {
             P("big_asset", REAL) { zip(File(it, "a.apk"), (realBudget + 500_000).toInt(), deflate = true) },
             P("no_dir", apk = null),
             P("empty_dir") { it.mkdirs() },
-            P("metadata_only") { File(it, "output-metadata.json").apply { parentFile.mkdirs() }.writeText("{}") },
+            P("metadata_only") { File(it, "output-metadata.json").apply { requireNotNull(parentFile).mkdirs() }.writeText("{}") },
             P("two_apks") { zip(File(it, "a.apk")); zip(File(it, "b.apk")) },
             P("nested_two") { zip(File(it, "a.apk")); zip(File(it, "old/b.apk")) },
-            P("garbage") { File(it, "a.apk").apply { parentFile.mkdirs() }.writeText("not a zip at all") },
-            P("empty_file") { File(it, "a.apk").apply { parentFile.mkdirs() }.writeBytes(ByteArray(0)) },
+            P("garbage") { File(it, "a.apk").apply { requireNotNull(parentFile).mkdirs() }.writeText("not a zip at all") },
+            P("empty_file") { File(it, "a.apk").apply { requireNotNull(parentFile).mkdirs() }.writeBytes(ByteArray(0)) },
             P("no_manifest") { zip(File(it, "a.apk"), 100, manifest = false) },
             P("budget_missing", MISSING),
             P("budget_empty", ""),
@@ -239,8 +280,8 @@ class ApkSizeCheckTest {
             P("real_budget_small", REAL),
         ).let { it + P("real_budget_big", REAL) { dir -> zip(File(dir, "a.apk"), (realBudget + 1_000_000).toInt()) } }
 
-        private val script: String get() = System.getProperty("apksize.script")
-        private val realBudgetFile: String get() = System.getProperty("apksize.budget")
+        private val script: String get() = prop("apksize.script")
+        private val realBudgetFile: String get() = prop("apksize.budget")
 
         private fun writeBuild(dir: File): File {
             val root = File(dir, "build").also { it.mkdirs() }
@@ -290,8 +331,8 @@ class ApkSizeCheckTest {
         }
 
         private fun gradleHome(): File {
-            val home = System.getProperty("apksize.gradleHome")
-            check(!home.isNullOrBlank()) { "Gradle distribution directory is unknown (gradle.gradleHomeDir is null); the nested build cannot start" }
+            val home = System.getProperty("apksize.gradleHome").orEmpty()
+            check(home.isNotBlank()) { "Gradle distribution directory is unknown (gradle.gradleHomeDir is null); the nested build cannot start" }
             return File(home)
         }
 
@@ -316,10 +357,10 @@ class ApkSizeCheckTest {
         }
 
         private fun gradle(scratch: File, root: File, label: String, vararg tasks: String): String {
-            val windows = System.getProperty("os.name").lowercase().startsWith("windows")
+            val windows = prop("os.name").lowercase().startsWith("windows")
             val launcher = File(gradleHome(), if (windows) "bin/gradle.bat" else "bin/gradle")
             check(launcher.isFile) { "Gradle launcher not found: $launcher" }
-            val tmp = File(System.getProperty("apksize.tmpDir").orEmpty().ifBlank { scratch.path }).also { it.mkdirs() }
+            val tmp = File(prop("apksize.tmpDir").ifBlank { scratch.path }).also { it.mkdirs() }
             val pb = ProcessBuilder(
                 launcher.path, "--no-daemon", "--offline", "--console=plain", "--continue", "--no-build-cache",
                 "--gradle-user-home", File(tmp, "gradle-user-home").path,
@@ -327,7 +368,7 @@ class ApkSizeCheckTest {
             ).redirectErrorStream(true)
             // Minimal environment: nothing from the developer's or CI's shell leaks into the nested build.
             pb.environment().clear()
-            pb.environment()["JAVA_HOME"] = System.getProperty("java.home")
+            pb.environment()["JAVA_HOME"] = prop("java.home")
             System.getenv("PATH")?.let { pb.environment()["PATH"] = it }
             System.getenv("SystemRoot")?.let { pb.environment()["SystemRoot"] = it }
             val log = File(scratch, "nested-$label.log")
