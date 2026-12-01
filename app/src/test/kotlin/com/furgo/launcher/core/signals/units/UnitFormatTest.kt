@@ -98,6 +98,24 @@ class UnitFormatTest {
         assertEquals("62 mph", UnitFormat.format(100.0, SampleQuality.SIMULATED, DisplayUnit.MPH).text)
     }
 
+    @Test fun simulatedFlagIsSetOnlyForSimulatedSamples() {
+        val sim = UnitFormat.format(100.0, SampleQuality.SIMULATED, DisplayUnit.MPH)
+        assertEquals("62", sim.number)
+        assertEquals(true, sim.simulated)
+        assertEquals(SampleQuality.SIMULATED, sim.quality)
+        val live = UnitFormat.format(100.0, SampleQuality.LIVE, DisplayUnit.MPH)
+        assertEquals("62", live.number)
+        assertEquals(false, live.simulated)
+        for (q in listOf(SampleQuality.STALE, SampleQuality.UNSUPPORTED, SampleQuality.SOURCE_OFFLINE)) {
+            assertEquals(false, UnitFormat.format(100.0, q, DisplayUnit.MPH).simulated)
+        }
+    }
+
+    @Test fun fuelRailPressureIsPlausible() {
+        assertEquals("700000.0 kPa", live(700_000.0, DisplayUnit.KPA))
+        assertEquals("-- kPa", live(700_001.0, DisplayUnit.KPA))
+    }
+
     @Test fun negativeConsumptionIsPlaceholderInEveryUnit() {
         for (u in listOf(DisplayUnit.L_PER_100KM, DisplayUnit.KM_PER_L, DisplayUnit.MPG_US, DisplayUnit.MPG_UK)) {
             assertEquals("-- ${u.symbol}", live(-5.0, u))

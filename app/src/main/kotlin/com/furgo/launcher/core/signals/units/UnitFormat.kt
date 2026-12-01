@@ -53,7 +53,10 @@ enum class DisplayUnit(
 }
 
 /** Number and unit are separate so the UI can size them apart (screens.md: numeral 72 sp, unit 24 sp). */
-data class FormattedValue(val number: String, val unit: String) {
+data class FormattedValue(val number: String, val unit: String, val quality: SampleQuality) {
+    /** True for a simulated sample: the widget shows the demo marker (REQ-ENG-015). */
+    val simulated: Boolean get() = quality == SampleQuality.SIMULATED
+
     val text: String get() = "$number $unit"
 }
 
@@ -67,7 +70,7 @@ object UnitFormat {
      * Returns "--" with the unit when the sample is not live, missing, NaN, infinite or not convertible (REQ-UX-222).
      */
     fun format(canonical: Double?, quality: SampleQuality, unit: DisplayUnit): FormattedValue {
-        val missing = FormattedValue(PLACEHOLDER, unit.symbol)
+        val missing = FormattedValue(PLACEHOLDER, unit.symbol, quality)
         // SIMULATED formats like LIVE; the demo marker is the widget's job.
         if (quality != SampleQuality.LIVE && quality != SampleQuality.SIMULATED) return missing
         if (canonical == null || !canonical.isFinite()) return missing
@@ -75,7 +78,7 @@ object UnitFormat {
         val shown = unit.fromCanonical(canonical)
         if (!shown.isFinite()) return missing
         if (unit.isInverseConsumption && shown > PlausibleRanges.MAX_INVERSE_CONSUMPTION_SHOWN) return missing
-        return FormattedValue(round(shown, decimals(unit)), unit.symbol)
+        return FormattedValue(round(shown, decimals(unit)), unit.symbol, quality)
     }
 
     // Pressure precision is not fixed by REQ-UX-222: one decimal, except whole Pa.

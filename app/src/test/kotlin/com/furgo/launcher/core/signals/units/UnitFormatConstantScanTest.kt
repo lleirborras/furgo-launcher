@@ -9,13 +9,13 @@ import org.junit.Test
 /** REQ-UX-221: unit conversion constants live only under core/signals/units. */
 class UnitFormatConstantScanTest {
     // Prefix forms take any trailing digits or underscores; the others must end the literal. A Kotlin f, F, d or D suffix is allowed.
-    private val prefixForms = listOf("""1\.6093[\d_]*""", """1\.609_344""", """0\.6213[\d_]*""", """0\.62137[\d_]*""", """0\.2777[\d_]*""", """2\.2369[\d_]*""")
+    private val prefixForms = listOf("""1\.6093[\d_]*""", """1\.609_344""", """1\.61[\d_]*""", """0\.278[\d_]*""", """0\.6213[\d_]*""","""0\.62137[\d_]*""", """0\.2777[\d_]*""", """2\.2369[\d_]*""")
     private val exactForms = listOf(
         """0\.44704""", """3\.6""", """273\.15""", """1\.8""", """9\s*/\s*5""", """5\s*/\s*9""",
         """6\.8947[\d_]*""", """14\.50[\d_]*""", """0\.14503[\d_]*""", """0\.0689[\d_]*""",
         """235\.21[\d_]*""", """282\.48[\d_]*""", """4\.54609[\d_]*""", """3\.78541[\d_]*""",
     )
-    private val constants = Regex("""(?<![\w.])(""" + (prefixForms + exactForms).joinToString("|") + """)[fFdD]?(?![\w.])""")
+    private val constants = Regex("""(?<![\w.])(""" + (prefixForms + exactForms).joinToString("|") + """)(?:[fFdD]|\.to\w+\()?(?![\w.])""")
     private val ownDir = "com/furgo/launcher/core/signals/units/"
 
     private fun scan(root: File): List<String> = root.walkTopDown()
@@ -47,9 +47,11 @@ class UnitFormatConstantScanTest {
             "val a = km * 1.609344f", "val a = km * 1.60934f",
             "val a = k * 0.621371", "val a = k * 0.6213", "val a = v * 0.44704", "val a = v * 2.23694", "val a = v * 0.27778",
             "val a = p * 6.894757", "val a = p * 14.5038", "val a = p * 0.145038", "val a = p * 14.50f", "val a = p * 0.0689476",
+            "val a = kmh * 3.6.toFloat()", "val a = c * 1.8.toDouble()", "val a = km * 1.609344.toFloat()",
+            "val a = v * 0.278", "val a = km * 1.61", "val a = v * 0.278.toFloat()",
             "val a = 235.215 / x", "val a = 282.481 / x", "val a = l / 4.54609", "val a = l / 3.785411",
         )
-        val clean = listOf("val y = 36", "val z = 1.5", "val w = 3.65", "val v = 13.6", "val u = 21.8", "val t = 2.2", "val s = 19 / 55")
+        val clean = listOf("val y = 36", "val z = 1.5", "val w = 3.65", "val v = 13.6", "val u = 21.8", "val t = 2.2", "val s = 19 / 55", "val r = 1.6.toFloat()", "val q = 0.27.toFloat()", "val p = 11.61", "val o = 1.62")
         val tmp = Files.createTempDirectory("unitscan").toFile()
         try {
             File(tmp, "com/furgo/launcher/ui").mkdirs()

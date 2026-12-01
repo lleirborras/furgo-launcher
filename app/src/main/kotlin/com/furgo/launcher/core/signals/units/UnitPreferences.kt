@@ -40,14 +40,15 @@ object RegionalUnitDefaults {
 
 /**
  * Plausible range per quantity, in canonical units, inclusive. A value outside it shows "--" (REQ-UX-222).
- * Data, like the regional table. Pressure allows a negative gauge reading (vacuum).
+ * Data, like the regional table. Pressure allows a negative gauge reading (vacuum) and a fuel rail up to 700000 kPa.
+ * Keep it aligned with the range validation of the plugin host (architecture.md section 5.1).
  */
 object PlausibleRanges {
     val canonical: Map<Quantity, ClosedFloatingPointRange<Double>> = mapOf(
         Quantity.SPEED to 0.0..500.0,
         Quantity.DISTANCE to 0.0..10_000_000.0,
         Quantity.TEMPERATURE to -100.0..2000.0,
-        Quantity.PRESSURE to -200.0..100_000.0,
+        Quantity.PRESSURE to -200.0..700_000.0,
         Quantity.CONSUMPTION to 0.0..1000.0,
     )
 
