@@ -35,25 +35,46 @@ class CorePackageRuleTest {
     @Test fun realCoreSourcesHaveNoAndroidReference() {
         val module = CorePackageRule.moduleDir()
         assertTrue("module dir has no src/main: $module", File(module, "src/main").isDirectory)
-        val report = CorePackageRule.scanSources(module)
+        // Every Kotlin and Java source directory that any variant compiles, not only src/*: a custom srcDir must be scanned too.
+        val declared = CorePackageRule.variantSourceDirs().values.flatten().filter { it.isDirectory }.distinct()
+        assertTrue("no variant source directory handed over", declared.isNotEmpty())
+        val report = CorePackageRule.scanSources(module, declared)
         assertTrue(report.violations.joinToString("\n"), report.violations.isEmpty())
         assertTrue(report.scanned.toString(), "src/main/kotlin/com/furgo/launcher/core/common/Clock.kt" in report.scanned)
+        val read = report.files.map { File(it).let { f -> if (f.isAbsolute) f.canonicalPath else File(module, it).canonicalPath } }.toSet()
+        val unscanned = declared.flatMap { d -> d.walkTopDown().filter { it.isFile && (it.extension == "kt" || it.extension == "java") }.toList() }
+            .filter { it.canonicalPath !in read }
+        assertTrue("declared source files that the scan did not read: $unscanned", unscanned.isEmpty())
     }
 
     @Test fun realCompiledCoreClassesHaveNoAndroidReference() {
         val cp = CorePackageRule.classpath()
-        assertTrue("test classes missing from classpath", cp.any { File(it, "com/furgo/launcher/arch/CorePackageRule.class").isFile })
-        val report = CorePackageRule.scanClasspath(cp)
+        // Core test classes (the fakes and the tests themselves, Kotlin and Java) may use JUnit and Hamcrest; nothing else is relaxed.
+        val testDirs = CorePackageRule.testClassDirs()
+        assertTrue("test classes missing from classpath", testDirs.any { File(it, "com/furgo/launcher/arch/CorePackageRule.class").isFile })
+        assertTrue("test class dirs are not on the classpath", cp.containsAll(testDirs))
+        val report = CorePackageRule.scanClasspath(cp, testDirs)
         assertTrue(report.violations.joinToString("\n"), report.violations.isEmpty())
         assertTrue(report.scanned.toString(), report.scanned.any { it.endsWith("!com/furgo/launcher/core/common/Clock.class") })
     }
 
-    @Test fun realReleaseClassesAreScannedToo() {
+    @Test fun realClassesOfEveryVariantAreScanned() {
         val dirs = CorePackageRule.variantClassDirs()
-        assertTrue("no release variant handed over: ${dirs.keys}", "release" in dirs.keys)
-        val report = CorePackageRule.scanClasspath(dirs.getValue("release"))
-        assertTrue(report.violations.joinToString("\n"), report.violations.isEmpty())
-        assertTrue(report.scanned.toString(), report.scanned.any { it.endsWith("!com/furgo/launcher/core/common/Clock.class") })
+        val jars = CorePackageRule.variantJars()
+        // The hygiene test is handed the same variant list by Gradle, from its own source: a variant missing here is a wiring bug.
+        val variants = System.getProperties().stringPropertyNames()
+            .filter { it.startsWith("hygiene.variant.") && it.endsWith(".manifest") }.map { it.removePrefix("hygiene.variant.").removeSuffix(".manifest") }.toSet()
+        assertTrue("no variant handed over", variants.isNotEmpty())
+        assertEquals("variants with class directories", variants, dirs.keys)
+        assertEquals("variants with jars", variants, jars.keys)
+        for ((variant, variantDirs) in dirs) {
+            assertTrue("variant $variant has no class directory", variantDirs.isNotEmpty())
+            assertTrue("variant $variant has no runtime jar (kotlin-stdlib at least)", jars.getValue(variant).isNotEmpty())
+            val ownClasses = CorePackageRule.scanClasspath(variantDirs)
+            assertTrue("variant $variant: scan is vacuous: ${ownClasses.scanned}", ownClasses.scanned.any { it.endsWith("!com/furgo/launcher/core/common/Clock.class") })
+            val report = CorePackageRule.scanClasspath(variantDirs + jars.getValue(variant))
+            assertTrue("variant $variant:\n" + report.violations.joinToString("\n"), report.violations.isEmpty())
+        }
     }
 
     // Acceptance: no core sources, planted import, source locations.
@@ -213,8 +234,6 @@ class CorePackageRuleTest {
 
     @Test fun nonAndroidNamesWithAndroidSegmentAreIgnored() {
         coreKt(
-            "import com.example.android.Thing",
-            "import com.example.`android`.Other",
             "fun f(x: Foo) = x.android.y + x?.android.y + x\n    .android.z + x . android . w",
             "val androidVersion = 1",
             "val notandroid = notandroid.size",
@@ -226,14 +245,42 @@ class CorePackageRuleTest {
 
     private var compiles = 0
 
-    private fun compile(vararg sources: Pair<String, String>): File {
+    private fun compileWith(classpath: List<File>, vararg sources: Pair<String, String>): File {
         val src = File(tmp, "jsrc").also { it.mkdirs() }
         val out = File(tmp, "classes${compiles++}").also { it.mkdirs() }
         val files = sources.map { (path, text) -> File(src, path).also { it.parentFile!!.mkdirs(); it.writeText(text) } }
         val javac = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "no system Java compiler" }
-        val rc = javac.run(null, null, null, "-proc:none", "-d", out.path, *files.map { it.path }.toTypedArray())
+        val cp = classpath.joinToString(File.pathSeparator) { it.path }
+        val rc = javac.run(null, null, null, "-proc:none", "-cp", cp, "-d", out.path, *files.map { it.path }.toTypedArray())
         assertEquals("javac failed", 0, rc)
         return out
+    }
+
+    private fun compile(vararg sources: Pair<String, String>): File = compileWith(listOf(libJar), *sources)
+
+    private fun zip(dir: File, jar: File, exclude: String? = null): File {
+        java.util.zip.ZipOutputStream(jar.outputStream()).use { z ->
+            dir.walkTopDown().filter { it.isFile }.forEach {
+                val name = it.relativeTo(dir).invariantSeparatorsPath
+                if (exclude != null && name.startsWith(exclude)) return@forEach
+                z.putNextEntry(java.util.zip.ZipEntry(name)); z.write(it.readBytes()); z.closeEntry()
+            }
+        }
+        return jar
+    }
+
+    /** A jar of [sources] compiled with the android stub, without the stub itself. */
+    private fun jarOf(name: String, vararg sources: Pair<String, String>): File =
+        zip(compileWith(listOf(libJar), bundleStub, *sources), File(tmp, name), exclude = "android/")
+
+    // Stands for kotlin-stdlib (the name is trusted), the annotations jar and JUnit.
+    private val libJar: File by lazy {
+        val out = File(tmp, "libclasses").also { it.mkdirs() }
+        val src = File(tmp, "libsrc").also { it.mkdirs() }
+        val files = listOf(metadataStub, notNullStub, junitStub).map { (path, text) -> File(src, path).also { it.parentFile!!.mkdirs(); it.writeText(text) } }
+        val rc = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", out.path, *files.map { it.path }.toTypedArray())
+        assertEquals("javac failed", 0, rc)
+        zip(out, File(tmp, "kotlin-stdlib-stub.jar"))
     }
 
     private val bundleStub = "android/os/Bundle.java" to "package android.os; public class Bundle { public static int n() { return 1; } }"
@@ -260,6 +307,9 @@ class CorePackageRuleTest {
                 "Strings",
                 "public class Strings { String a = \"https://example.com/android/os/Bundle\"; String b = \"androidx/core\"; " +
                     "String c = \"android.permission.CAMERA\"; String d = \"android.intent.action.MAIN\"; " +
+                    "String e = \"URL/path;\"; String f = \"Hello L/etc;\"; String g = \"LOG/level<\"; " +
+                    "String h = \"Light/dark;\"; String i = \"Time;Lat/lon;Speed\"; String j = \"Name,Lat/lon;Speed,km/h\"; " +
+                    "String k = \"https://example.com/a/b;\"; String l = \"/usr/local/bin;\"; String m = \"Level/info;Lib/x;\"; " +
                     "Object f() throws Exception { return Class.forName(\"java.lang.String\"); } }",
             ),
         )
@@ -447,5 +497,420 @@ class CorePackageRuleTest {
     @Test fun reflectiveLoadOfAndroidPrefixIsReported() {
         coreKt("fun f() = Class.forName(\"android.\" + \"os.Build\")")
         assertTrue(sourceHits().any { it.detail.startsWith("Reflective load") })
+    }
+
+    // Dependency direction in source: only java, javax, kotlin, kotlinx and core.
+
+    @Test fun importOutsideTheAllowedRootsIsReported() {
+        coreKt("import com.example.android.Thing")
+        assertFlaggedAtLine(3)
+        coreKt("import okhttp3.Call")
+        assertFlaggedAtLine(3)
+        coreKt("import org.jetbrains.annotations.NotNull")
+        assertFlaggedAtLine(3)
+        coreKt("import com.furgo.launcher.corelike.X")
+        assertFlaggedAtLine(3)
+        coreKt("import zz.Base as B")
+        assertFlaggedAtLine(3)
+        coreKt("import zz.*")
+        assertFlaggedAtLine(3)
+        coreKt(
+            "import java.util.*", "import javax.inject.Inject", "import kotlin.math.max", "import kotlinx.coroutines.flow.Flow",
+            "import com.furgo.launcher.core.state.Store", "import com.furgo.launcher.core.*",
+        )
+        assertTrue(sourceHits().joinToString("\n"), sourceHits().isEmpty())
+    }
+
+    @Test fun javaImportOutsideTheAllowedRootsIsReported() {
+        put("src/main/java/com/furgo/launcher/core/x/J.java", "package com.furgo.launcher.core.x;", "import static zz.Util.helper;", "class J { }")
+        assertEquals(listOf(2), sourceHits().map { it.line })
+        put("src/main/java/com/furgo/launcher/core/x/K.java", "package com.furgo.launcher.core.x;", "import static java.lang.Math.max;", "class K { }")
+        assertEquals(listOf(2), sourceHits().map { it.line })
+    }
+
+    @Test fun firstPartyPackageOfAnyNameIsNonCore() {
+        put("src/main/kotlin/zz/Bridge.kt", "package zz", "class Bridge")
+        put("src/main/kotlin/zz/Base.kt", "package zz", "open class Base : android.app.Service()")
+        coreKt("val b = zz.Bridge()")
+        assertFlaggedAtLine(3)
+        coreKt("val b = zz . Bridge()")
+        assertFlaggedAtLine(3)
+        coreKt("import zz.Base", "class C : Base()")
+        assertFlaggedAtLine(3)
+        coreKt("val ok = x.zz.Bridge + y?.zz.z")
+        assertTrue(sourceHits().joinToString("\n"), sourceHits().isEmpty())
+    }
+
+    @Test fun platformPackagesBeyondAndroidAreReportedInSource() {
+        for (use in listOf(
+            "dalvik.system.DexClassLoader", "org.json.JSONObject", "org.xmlpull.v1.XmlPullParser", "org.apache.http.HttpHost",
+            "com.android.internal.Foo", "com . android . internal.Foo", "org . json . JSONObject",
+        )) {
+            coreKt("val x: $use? = null")
+            assertFlaggedAtLine(3)
+        }
+        coreKt("import dalvik.system.DexClassLoader")
+        assertFlaggedAtLine(3)
+        coreKt("val x = a.org.json.y + b.com.android.z + comandroid.q + org.jsonish.w")
+        assertTrue(sourceHits().joinToString("\n"), sourceHits().isEmpty())
+    }
+
+    @Test fun platformClassNameStringsBeyondAndroidAreReported() {
+        for (name in listOf("dalvik.system.DexClassLoader", "org.json.JSONObject", "org/xmlpull/v1/XmlPullParser", "org.apache.http.HttpHost", "com.android.internal.R")) {
+            coreKt("val a = \"$name\"")
+            assertFlaggedAtLine(3)
+        }
+        coreKt("fun f() = Class.forName(\"org.json.\" + \"JSONObject\")", "val ok = \"com.android.vending\"")
+        assertFlaggedAtLine(3)
+    }
+
+    @Test fun arrayFormClassNameStringsAreReported() {
+        for (name in listOf("[Landroid.os.Build;", "[[Landroid.os.Build;", "[Landroidx.core.app.NotificationCompat\$Builder;", "[Lorg.json.JSONObject;", "Landroid/os/Bundle;")) {
+            coreKt("val a = \"$name\"")
+            assertFlaggedAtLine(3)
+        }
+        coreKt("fun f() = Class.forName(\"[Landroid.os.Build;\")")
+        assertFlaggedAtLine(3)
+        coreKt("fun f() = Class.forName(\"[Landroid.\" + \"os.Build;\")")
+        assertTrue(sourceHits().any { it.detail.startsWith("Reflective load") })
+        coreKt("val ok = \"[Ljava.lang.String;\"", "val alsoOk = \"[I\"")
+        assertTrue(sourceHits().joinToString("\n"), sourceHits().isEmpty())
+    }
+
+    // Source: hidden overrides in every file, package detection.
+
+    @Test fun hiddenOverrideIsReportedInNonCoreSourcesToo() {
+        put("src/main/kotlin/com/furgo/launcher/platform/P.kt", "@file:JvmPackageName(\"com.furgo.launcher.core.x\")", "package com.furgo.launcher.platform")
+        put("src/main/kotlin/zz/Q.kt", "@file:Suppress(\"INVISIBLE_MEMBER\")", "package zz")
+        put("src/debug/kotlin/zz/R.kt", "package zz", "@Suppress(\"INVISIBLE_REFERENCE\") val x = 1")
+        assertEquals(
+            listOf("src/debug/kotlin/zz/R.kt:2", "src/main/kotlin/com/furgo/launcher/platform/P.kt:1", "src/main/kotlin/zz/Q.kt:1"),
+            sourceHits().map { "${it.where}:${it.line}" }.sorted(),
+        )
+        assertTrue(sourceHits().all { it.detail.startsWith("Package or visibility override") })
+    }
+
+    @Test fun packageLineAfterFileAnnotationsOnOneLineStillMakesTheFileCore() {
+        put(
+            "src/main/kotlin/elsewhere/Hide.kt",
+            "@file:Suppress(\"UNUSED\") @file:JvmName(\"H\") package com.furgo.launcher.core.x", "import android.os.Build",
+        )
+        assertEquals(listOf(2), sourceHits().map { it.line })
+    }
+
+    @Test fun commentedDecoyPackageLinesDoNotChangeWhatIsCore() {
+        put(
+            "src/main/kotlin/elsewhere/Hide.kt",
+            "// package com.furgo.launcher.ui", "/* package zz.decoy /* nested */ package yy */", "package com.furgo.launcher.core.x", "import android.os.Build",
+        )
+        put(
+            "src/main/kotlin/elsewhere/Fine.kt",
+            "// package com.furgo.launcher.core.y", "/* package com.furgo.launcher.core.z */", "package com.furgo.launcher.ui", "import android.os.Build",
+        )
+        put("src/main/java/elsewhere/J.java", "/* package com.furgo.launcher.core.j; */", "package com.furgo.launcher.ui;", "import android.os.Bundle;")
+        assertEquals(listOf("src/main/kotlin/elsewhere/Hide.kt"), sourceHits().map { it.where })
+    }
+
+    // Compiled classes: dependency direction, platform packages, relocation, variants.
+
+    private val metadataStub = "kotlin/Metadata.java" to
+        "package kotlin; @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) public @interface Metadata { String pn() default \"\"; int k() default 1; }"
+    private val firstPartyStubs = arrayOf(
+        "zz/Bridge.java" to "package zz; public class Bridge { public static int n() { return 1; } }",
+        "zz/Base.java" to "package zz; public class Base extends android.os.Bundle { }",
+        "okhttp3/Call.java" to "package okhttp3; public interface Call { }",
+        "dalvik/system/DexClassLoader.java" to "package dalvik.system; public class DexClassLoader { }",
+        "org/json/JSONObject.java" to "package org.json; public class JSONObject { }",
+        "org/xmlpull/v1/XmlPullParser.java" to "package org.xmlpull.v1; public interface XmlPullParser { }",
+        "org/apache/http/HttpHost.java" to "package org.apache.http; public class HttpHost { }",
+        "com/android/internal/Thing.java" to "package com.android.internal; public class Thing { }",
+    )
+    private val notNullStub = "org/jetbrains/annotations/NotNull.java" to "package org.jetbrains.annotations; public @interface NotNull { }"
+    private val junitStub = "org/junit/Test.java" to "package org.junit; public @interface Test { }"
+
+    private fun hitsOf(vararg sources: Pair<String, String>) =
+        CorePackageRule.scanClasspath(listOf(compile(*firstPartyStubs, bundleStub, *sources), libJar)).violations
+
+    @Test fun compiledReferenceToFirstPartyOrDependencyOutsideCoreIsReported() {
+        for ((name, body) in listOf(
+            "T1" to "public class T1 { Object o = new zz.Bridge(); }",
+            "T2" to "public class T2 extends zz.Base { }",
+            "T3" to "public class T3 { okhttp3.Call c; }",
+            "T4" to "public class T4 { void f(int i, zz.Bridge[] b) { } }",
+            "T5" to "public class T5 { java.util.List<zz.Bridge> l; }",
+            "T6" to "public class T6 { int f() { return zz.Bridge.n(); } }",
+        )) {
+            val hits = hitsOf(coreJava(name, body))
+            assertTrue("$name: $hits", hits.any { it.detail.contains("outside core") })
+        }
+    }
+
+    @Test fun compiledReferenceToAllowedRootsPasses() {
+        val hits = hitsOf(
+            coreJava(
+                "Ok",
+                "public class Ok { java.util.function.Function<String, String> f; javax.net.SocketFactory g; " +
+                    "@org.jetbrains.annotations.NotNull String s = \"x\"; }",
+            ),
+        )
+        assertTrue(hits.joinToString("\n"), hits.isEmpty())
+    }
+
+    @Test fun compiledReferenceToOtherPlatformPackagesIsReported() {
+        for ((name, type) in listOf(
+            "dalvik.system.DexClassLoader", "org.json.JSONObject", "org.xmlpull.v1.XmlPullParser", "org.apache.http.HttpHost", "com.android.internal.Thing",
+        ).mapIndexed { i, t -> "Q$i" to t }) {
+            val hits = hitsOf(coreJava(name, "public class $name { $type f; }"))
+            assertTrue("$name: $hits", hits.any { it.detail.contains("platform type") })
+        }
+    }
+
+    @Test fun compiledPlatformClassNameStringsBeyondAndroidAreReported() {
+        for ((i, s) in listOf("dalvik.system.DexClassLoader", "org/json/JSONObject", "[Lorg.json.JSONObject;", "[Landroid.os.Build;", "[[Landroid.os.Build;").withIndex()) {
+            val hits = hitsOf(coreJava("N$i", "public class N$i { String s = \"$s\"; }"))
+            assertTrue("$s: $hits", hits.any { it.detail.contains("class name string") })
+        }
+        val ok = hitsOf(coreJava("Fine", "public class Fine { String a = \"[Ljava.lang.String;\"; String b = \"LOADING;\"; String c = \"Lx;\"; }"))
+        assertTrue(ok.joinToString("\n"), ok.isEmpty())
+    }
+
+    private val corePn = "com.furgo.launcher.core.x"
+
+    @Test fun classWhoseMetadataPackageIsCoreIsCoreWhereverItSits() {
+        val hits = hitsOf("zz/Moved.java" to "package zz; @kotlin.Metadata(pn = \"$corePn\") public class Moved { android.os.Bundle b; }")
+        assertTrue(hits.joinToString("\n"), hits.any { it.where == "zz/Moved.class" && it.detail.contains("Android type android/os/Bundle") })
+        assertTrue(hits.joinToString("\n"), hits.any { it.where == "zz/Moved.class" && it.detail.contains("JvmPackageName") })
+        val clean = hitsOf("zz/Clean.java" to "package zz; @kotlin.Metadata(pn = \"$corePn\") public class Clean { }")
+        assertTrue(clean.joinToString("\n"), clean.any { it.detail.contains("sits outside core") })
+        val deeper = hitsOf("zz/Deep.java" to "package zz; @kotlin.Metadata(k = 3, pn = \"com.furgo.launcher.core\") public class Deep { }")
+        assertTrue(deeper.joinToString("\n"), deeper.any { it.detail.contains("sits outside core") })
+    }
+
+    @Test fun classWithOtherOrNoMetadataPackageOutsideCoreIsIgnored() {
+        val hits = hitsOf(
+            "zz/Other.java" to "package zz; @kotlin.Metadata(pn = \"com.furgo.launcher.corelike\") public class Other { android.os.Bundle b; }",
+            "zz/Plain.java" to "package zz; @kotlin.Metadata public class Plain { android.os.Bundle b; }",
+            "zz/NoMeta.java" to "package zz; public class NoMeta { android.os.Bundle b; }",
+        )
+        assertTrue(hits.joinToString("\n"), hits.isEmpty())
+    }
+
+    @Test fun coreClassWithRelocationPackageStillScannedByPath() {
+        val hits = hitsOf(coreJava("Here", "@kotlin.Metadata(pn = \"zz\") public class Here { android.os.Bundle b; }"))
+        assertTrue(hits.joinToString("\n"), hits.any { it.detail.contains("android/os/Bundle") })
+    }
+
+    @Test fun testFrameworkIsAllowedOnlyInTheTestEntriesGiven() {
+        val tests = compile(coreJava("T", "public class T { @org.junit.Test public void t() { } }"))
+        assertTrue(CorePackageRule.scanClasspath(listOf(tests, libJar)).violations.isNotEmpty())
+        assertTrue(CorePackageRule.scanClasspath(listOf(tests, libJar), listOf(tests)).violations.isEmpty())
+        val mixed = compile(*firstPartyStubs, bundleStub, coreJava("U", "public class U { @org.junit.Test zz.Bridge b; }"))
+        assertTrue(CorePackageRule.scanClasspath(listOf(mixed, libJar), listOf(mixed)).violations.any { it.detail.contains("zz/Bridge") })
+        assertTrue(CorePackageRule.scanClasspath(listOf(tests, mixed, libJar), listOf(mixed)).violations.any { it.where.endsWith("core/x/T.class") })
+    }
+
+    @Test fun everyVariantEntryHandedOverIsScannedAndMustNotBeEmpty() {
+        val dirs = CorePackageRule.variantClassDirs()
+        assertTrue(dirs.isNotEmpty())
+        for ((variant, entries) in dirs) {
+            assertTrue("$variant: nothing scanned", CorePackageRule.scanClasspath(entries).scanned.isNotEmpty())
+        }
+        val planted = compile(bundleStub, coreJava("Staging", "public class Staging { android.os.Bundle b; }"))
+        assertTrue(CorePackageRule.scanClasspath(dirs.values.first() + planted).violations.isNotEmpty())
+    }
+
+    // Allowed roots are trusted by origin, not by package name.
+
+    private fun bridgeCore(name: String, body: String) = coreJava(name, body)
+
+    @Test fun moduleClassInAnAllowedRootPackageIsFirstParty() {
+        for ((i, pkg) in listOf("kotlinx.zz", "javax.zz", "kotlin.zz", "org.jetbrains.annotations.zz", "java.zz").withIndex()) {
+            val path = pkg.replace('.', '/')
+            val dir = compile(
+                bundleStub, "$path/Bridge.java" to "package $pkg; public class Bridge { public static Object model() { return new android.os.Bundle(); } }",
+                bridgeCore("F$i", "public class F$i { Object o = ${pkg}.Bridge.model(); }"),
+            )
+            val hits = CorePackageRule.scanClasspath(listOf(dir, libJar)).violations
+            assertTrue("$pkg: $hits", hits.any { it.where.endsWith("core/x/F$i.class") && it.detail.contains("first-party class outside core ${path}/Bridge") })
+        }
+    }
+
+    @Test fun dependencyClassInAllowedRootIsScannedForPlatformReferences() {
+        val lib = jarOf(
+            "libdep.jar",
+            "kotlinx/zz/Lib.java" to "package kotlinx.zz; public class Lib { public android.os.Bundle b; }",
+            "kotlinx/zz/Clean.java" to "package kotlinx.zz; public class Clean { public static int n() { return 1; } }",
+            "kotlinx/zz/A.java" to "package kotlinx.zz; public class A { public B b; }",
+            "kotlinx/zz/B.java" to "package kotlinx.zz; public class B { public static Object m() { return android.os.Bundle.n(); } }",
+            "kotlinx/zz/Gen.java" to "package kotlinx.zz; public class Gen { public java.util.List<android.os.Bundle> l; }",
+        )
+        fun hits(name: String, body: String) = CorePackageRule.scanClasspath(listOf(compileWith(listOf(libJar, lib), coreJava(name, body)), lib, libJar)).violations
+        val direct = hits("D1", "public class D1 { kotlinx.zz.Lib l; }")
+        assertTrue(direct.joinToString("\n"), direct.any { it.where.startsWith("kotlinx/zz/Lib") && it.detail.contains("android/os/Bundle") })
+        val chained = hits("D2", "public class D2 { kotlinx.zz.A a; }")
+        assertTrue(chained.joinToString("\n"), chained.any { it.where.startsWith("kotlinx/zz/B") && it.detail.contains("android/os/Bundle") })
+        val generic = hits("D3", "public class D3 { kotlinx.zz.Gen g; }")
+        assertTrue(generic.joinToString("\n"), generic.any { it.where.startsWith("kotlinx/zz/Gen") })
+        val clean = hits("D4", "public class D4 { int n = kotlinx.zz.Clean.n(); }")
+        assertTrue(clean.joinToString("\n"), clean.isEmpty())
+    }
+
+    @Test fun coroutinesAndroidIsDeniedByName() {
+        val lib = jarOf("coroutines.jar", "kotlinx/coroutines/android/HandlerContext.java" to "package kotlinx.coroutines.android; public class HandlerContext { }")
+        val dir = compileWith(listOf(libJar, lib), coreJava("H", "public class H { kotlinx.coroutines.android.HandlerContext h; }"))
+        val hits = CorePackageRule.scanClasspath(listOf(dir, lib, libJar)).violations
+        assertTrue(hits.joinToString("\n"), hits.any { it.detail.contains("platform type kotlinx/coroutines/android/HandlerContext") })
+        coreKt("import kotlinx.coroutines.android.HandlerContext")
+        assertFlaggedAtLine(3)
+        coreKt("val d = kotlinx . coroutines . android . Dispatchers")
+        assertFlaggedAtLine(3)
+        coreKt("val a = \"kotlinx.coroutines.android.AndroidDispatcherFactory\"")
+        assertFlaggedAtLine(3)
+        coreKt("import kotlinx.coroutines.flow.Flow", "val ok = kotlinx.coroutines.Dispatchers.Default")
+        assertTrue(sourceHits().joinToString("\n"), sourceHits().isEmpty())
+    }
+
+    @Test fun allowedRootClassFoundNowhereIsUnresolved() {
+        val stub = "kotlinx/missing/X.java" to "package kotlinx.missing; public class X { }"
+        val dir = compile(stub, coreJava("M", "public class M { kotlinx.missing.X x; }"))
+        File(dir, "kotlinx/missing/X.class").delete()
+        val hits = CorePackageRule.scanClasspath(listOf(dir, libJar)).violations
+        assertTrue(hits.joinToString("\n"), hits.any { it.detail.contains("unresolved class kotlinx/missing/X") })
+    }
+
+    @Test fun classFromAPlatformJarIsNotTrustedAsJavax() {
+        val platform = zip(
+            compileWith(
+                listOf(libJar),
+                "android/os/Build.java" to "package android.os; public class Build { }",
+                "javax/zz/Foo.java" to "package javax.zz; public class Foo { }",
+            ),
+            File(tmp, "mockable-android.jar"),
+        )
+        val dir = compileWith(listOf(libJar, platform), coreJava("J", "public class J { javax.zz.Foo f; }"))
+        val hits = CorePackageRule.scanClasspath(listOf(dir, platform, libJar)).violations
+        assertTrue(hits.joinToString("\n"), hits.any { it.detail.contains("platform class javax/zz/Foo") })
+    }
+
+    @Test fun javaxMicroeditionIsDeniedEvenWithoutAnyJar() {
+        val stub = "javax/microedition/khronos/egl/EGL10.java" to "package javax.microedition.khronos.egl; public interface EGL10 { }"
+        val dir = compile(stub, coreJava("E", "public class E { javax.microedition.khronos.egl.EGL10 e; String s = \"javax.microedition.khronos.egl.EGLContext\"; }"))
+        File(dir, "javax/microedition/khronos/egl/EGL10.class").delete()
+        val hits = CorePackageRule.scanClasspath(listOf(dir, libJar)).violations
+        assertTrue(hits.joinToString("\n"), hits.any { it.detail.contains("platform type javax/microedition/khronos/egl/EGL10") })
+        assertTrue(hits.joinToString("\n"), hits.any { it.detail.contains("class name string") })
+        coreKt("import javax.microedition.khronos.egl.EGL10")
+        assertFlaggedAtLine(3)
+        coreKt("val a = \"javax.microedition.khronos.egl.EGLContext\"")
+        assertFlaggedAtLine(3)
+        coreKt("import javax.inject.Inject", "import javax.net.SocketFactory")
+        assertTrue(sourceHits().joinToString("\n"), sourceHits().isEmpty())
+    }
+
+    @Test fun javaRuntimeClassesInJavaxPassWithoutAJar() {
+        val hits = hitsOf(coreJava("Net", "public class Net { javax.net.SocketFactory f; java.util.Map<String, java.util.function.Function<String, String>> m; }"))
+        assertTrue(hits.joinToString("\n"), hits.isEmpty())
+    }
+
+    // Source: the package line is tokenised, not matched.
+
+    @Test fun backtickedPackageIdentifierInAFileAnnotationDoesNotHideTheBridge() {
+        put("src/main/kotlin/zz/Q.kt", "package zz", "object Q { object `package` { const val x = \"UNUSED_DECOY\" } }")
+        put(
+            "src/main/kotlin/kotlinx/zz/Bridge.kt", "@file:Suppress(zz.Q.", "`package`", ".x", ")", "package kotlinx.zz",
+            "object Bridge { fun model(): String = android.os.Build.MODEL }",
+        )
+        coreKt("import kotlinx.zz.Bridge", "fun b() = Bridge.model()")
+        assertFlaggedAtLine(3)
+        assertTrue(sourceHits().single().detail.startsWith("Reference outside core"))
+    }
+
+    @Test fun annotationsBeforeThePackageAreSkippedWhateverTheirShape() {
+        for ((i, head) in listOf(
+            "@file:JvmName(\"A\") @file:Suppress(\"X\", \"Y(\") package com.furgo.launcher.core.x",
+            "@file:[JvmName(\"A\") Suppress(\"X\")]\npackage com.furgo.launcher.core.x",
+            "@file:Suppress(\n  \"a\",\n  \"b)\",\n)\n\n  package\n  com.furgo.launcher\n  .core.x",
+            "@file:Foo(1, (2 + 3), listOf(4))\n/* package nope */ package com.furgo.launcher.core.x",
+        ).withIndex()) {
+            put("src/main/kotlin/elsewhere/H$i.kt", head, "import android.os.Build")
+        }
+        assertEquals(4, sourceHits().map { it.where }.distinct().size)
+    }
+
+    @Test fun javaPackageWithAnnotationIsRead() {
+        put("src/main/java/elsewhere/package-info.java", "/** doc */", "@Deprecated", "package com.furgo.launcher.core.j;")
+        put("src/main/java/elsewhere/J.java", "@Deprecated(since = \"(\") package com.furgo.launcher.core.j;", "import android.os.Bundle;")
+        assertEquals(listOf("src/main/java/elsewhere/J.java"), sourceHits().map { it.where })
+    }
+
+    @Test fun noPackageDeclarationIsNotCoreWhateverFollows() {
+        put("src/main/kotlin/elsewhere/N.kt", "import android.os.Build", "// package com.furgo.launcher.core.x", "val s = \"package com.furgo.launcher.core.x\"")
+        assertTrue(sourceHits().isEmpty())
+    }
+
+    @Test(timeout = 20_000) fun packageAndImportScansAreLinear() {
+        val spaces = " ".repeat(20_000)
+        for ((i, text) in listOf(
+            "package$spaces#", "import$spaces#", "package a$spaces#", "import a.b$spaces#", "@file:Foo(${spaces}package x", "import $spaces.$spaces.$spaces#",
+            "package " + "a . ".repeat(5000) + "#", "import " + "a . ".repeat(5000) + "#", "import ".repeat(5000), "@".repeat(20_000),
+        ).withIndex()) {
+            put("src/main/kotlin/com/furgo/launcher/core/x/Slow$i.kt", "package com.furgo.launcher.core.x", text)
+            put("src/main/kotlin/elsewhere/Slow$i.kt", text)
+            put("src/main/java/elsewhere/Slow$i.java", text)
+        }
+        sourceHits()
+    }
+
+    // Hidden overrides: every way to write the name.
+
+    @Test fun hiddenOverrideInEveryLiteralFormIsReported() {
+        for ((i, line) in listOf(
+            "@file:Suppress(\"\"\"INVISIBLE_MEMBER\"\"\")",
+            "@file:Suppress(\"UNUSED\", \"\"\"INVISIBLE_MEMBER\"\"\", \"INVISIBLE_REFERENCE\")",
+            "@file:Suppress(\"INVISIBLE_MEMBER\")",
+            "@file:Suppress(\"\\u0049NVISIBLE_MEMBER\")",
+            "@file:Suppress(\"INVISIBLE_\" + \"MEMBER\")",
+            "@file:Suppress(*arrayOf(\"INVISIBLE_REFERENCE\"))",
+            "@file:\\u004AvmPackageName(\"x\")",
+            "@file:`JvmPackageName`(\"x\")",
+        ).withIndex()) {
+            put("src/main/kotlin/zz/Hid$i.kt", line, "package zz")
+        }
+        put("src/main/java/zz/H.java", "@SuppressWarnings(\"\\u0049NVISIBLE_MEMBER\") class H { }")
+        assertEquals(9, sourceHits().map { it.where }.distinct().size)
+    }
+
+    // Custom source directories.
+
+    @Test fun sourceDirectoryOutsideSrcIsScannedWhenHandedOver() {
+        put("extra/kotlinx/zz/Bridge.kt", "package kotlinx.zz", "val m = android.os.Build.MODEL")
+        put("extra/com/furgo/launcher/core/common/Late.kt", "package com.furgo.launcher.core.common", "import kotlinx.zz.Bridge")
+        assertTrue(sourceHits().isEmpty())
+        val report = CorePackageRule.scanSources(tmp, listOf(File(tmp, "extra")))
+        assertTrue(report.violations.joinToString("\n"), report.violations.any { it.where == "extra/com/furgo/launcher/core/common/Late.kt" && it.line == 2 })
+        assertTrue(report.violations.any { it.detail.startsWith("core sources must live under src/main") })
+        assertTrue(report.files.toString(), report.files.containsAll(listOf("extra/kotlinx/zz/Bridge.kt", "extra/com/furgo/launcher/core/common/Late.kt")))
+        assertEquals(listOf(File(tmp, "extra")), report.roots.filter { it.name == "extra" })
+    }
+
+    @Test fun oversizedClassEntriesFailInsteadOfBeingRead() {
+        val dir = File(tmp, "big/com/furgo/launcher/core/x").also { it.mkdirs() }
+        File(dir, "Big.class").outputStream().use { o -> repeat(9) { o.write(ByteArray(1024 * 1024)) } }
+        try {
+            CorePackageRule.scanClasspath(listOf(File(tmp, "big")))
+            throw AssertionError("expected a failure")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message, expected.message!!.contains("larger than"))
+        }
+        val jar = File(tmp, "big.jar")
+        java.util.zip.ZipOutputStream(jar.outputStream()).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry("com/furgo/launcher/core/x/Big.class")); repeat(9) { z.write(ByteArray(1024 * 1024)) }; z.closeEntry()
+        }
+        try {
+            CorePackageRule.scanClasspath(listOf(jar))
+            throw AssertionError("expected a failure")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message, expected.message!!.contains("larger than"))
+        }
     }
 }
