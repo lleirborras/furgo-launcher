@@ -86,9 +86,13 @@ function isTestPath(path) {
 // Parses a unified diff by its structure: the current file comes from `diff --git` / `+++` headers, and inside a
 // hunk exactly the counted number of lines is consumed, so an added line like `++ b/x` or `+++ b/x` is content.
 // Returns { added: [{ file, text }], changed } where changed counts added and removed lines.
+const DIFF_HEADER = /^(--- |index |old mode|new mode|new file mode|deleted file mode|similarity index|dissimilarity index|rename (from|to)|copy (from|to)|Binary files |GIT binary patch)/
+
 function parseDiff(diffText) {
   const added = []
   let changed = 0
+  let hunks = 0
+  let unknown = 0
   let file = null
   let oldLeft = 0
   let newLeft = 0
@@ -111,6 +115,7 @@ function parseDiff(diffText) {
     }
     const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line)
     if (hunk) {
+      hunks++
       oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1])
       newLeft = hunk[2] === undefined ? 1 : Number(hunk[2])
       continue
@@ -120,15 +125,19 @@ function parseDiff(diffText) {
     else if (line.startsWith('+++ ')) {
       const t = line.slice(4).trim()
       file = t === '/dev/null' ? null : t.replace(/^b\//, '')
-    }
+    } else if (line !== '' && !DIFF_HEADER.test(line)) unknown++
   }
-  return { added, changed }
+  return { added, changed, hunks, unknown }
 }
 
-export function checkDiff({ files, diffText, meta, acceptedAdrIds = [] }) {
+// expectedChanged: the changed-line count git reported separately (numstat). A different parsed count, or a diff the
+// parser cannot read at all, fails closed: the content rules below would otherwise run on lines they never saw.
+export function checkDiff({ files, diffText, meta, acceptedAdrIds = [], expectedChanged }) {
   const violations = []
   const add = (rule, detail, action) => violations.push({ rule, detail, action })
-  const { added, changed } = parseDiff(diffText)
+  const { added, changed, hunks, unknown } = parseDiff(diffText)
+  if (hunks === 0 && unknown > 0) add('unparseable-diff', 'the diff has content but no hunk header the guards can read', 'needs-human')
+  if (expectedChanged !== undefined && expectedChanged !== changed) add('diff-count-mismatch', `parsed ${changed} changed lines, git reported ${expectedChanged}`, 'needs-human')
 
   for (const f of files) {
     // Look-alike letters (U+017F long s and the like) can fold onto real paths on case-insensitive filesystems.

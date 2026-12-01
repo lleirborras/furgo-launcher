@@ -8,7 +8,7 @@ import { decodeVerdict, encodeVerdict, evaluateGate } from './lib/gate.mjs';
 import { checkDiff } from './lib/guardrails.mjs';
 import { createRunState, shouldStop, recordOutcome, recordSpend } from './lib/budget.mjs';
 import { createGh, GH_WRITE_METHODS, runIdFromLink } from './lib/gh.mjs';
-import { createGit } from './lib/git.mjs';
+import { createGit, diffSnapshots } from './lib/git.mjs';
 import { runAgent as defaultRunAgent, defaultExec } from './lib/claude.mjs';
 import { buildReport } from './lib/report.mjs';
 
@@ -190,6 +190,8 @@ export async function main(argv, deps = {}) {
     log(`git ${gv ? gv.join('.') : '(unparseable)'} is older than ${MIN_GIT.join('.')}: the guards need --attr-source`);
     return { exitCode: 2, stopReason: 'git-version', state, events };
   }
+  await git.pinRemote(repoDir);
+  const commonBase = git.snapshotGitDir(repoDir).common;
   const botLogin = opts.botLogin ?? await gh.getViewerLogin();
   log(`${runId} start repo=${opts.repo} dryRun=${dryRun} maxParallel=${opts.maxParallel} budget=$${opts.budgetUsd}`);
 
@@ -219,16 +221,18 @@ export async function main(argv, deps = {}) {
 
   async function agent(lane, role, prompt, { cwd, addDirs = [] }) {
     const phaseName = role === 'builder' ? 'builder' : role;
-    if (role !== 'builder') { await assertNoUntracked(lane); await assertNoIgnored(lane); }
     let last = 'no attempt';
     let crash = false;
     for (let attempt = 0; attempt < 2; attempt++) {
+      assertIntact(lane);
+      if (role !== 'builder') await assertPristine(cwd, { checkout: true });
       const budget = Math.min(Math.max(state.budgetUsd - state.spentUsd, 0.5), AGENT_BUDGET_CAP_USD[role]);
       const res = await runAgent({
         role, prompt: attempt ? prompt + RETRY_REMINDER : prompt, cwd, addDirs,
         timeoutMs: deps.timeouts?.[role] ?? TIMEOUT_MS[role], maxBudgetUsd: budget, schemaName: role,
       });
       recordSpend(state, res.costUsd ?? 0);
+      assertIntact(lane);
       if (res.ok) {
         await mainCheckoutClean();
         return res.result;
@@ -269,15 +273,43 @@ export async function main(argv, deps = {}) {
     return sha;
   }
 
-  async function assertNoUntracked(lane) {
-    const extra = await git.untracked(lane.dir);
+  // The shared .git (config, info/, hooks, config.worktree) and this lane's gitdir pointers must hash the same as when
+  // the run started / the lane was adopted. Any builder or reviewer can write there, and SAFE_FLAGS is only a blocklist.
+  function assertIntact(lane) {
+    const cur = git.snapshotGitDir(repoDir, lane.dir);
+    const changed = diffSnapshots(commonBase, cur.common);
+    if (lane.ownBase) changed.push(...diffSnapshots(lane.ownBase, cur.own));
+    if (changed.length) {
+      fatal = 'git-dir-tampered';
+      throw new NeedsHuman(`git-dir-tampered: ${changed.slice(0, 5).join(', ')} changed since it was recorded`);
+    }
+  }
+
+  // Called when the worktree is in a state the driver trusts (just created, or just verified): records its gitdir files.
+  async function adoptLane(lane) {
+    if (!lane.pinned) { await git.pinWorktree(lane.dir); lane.pinned = true; }
+    lane.ownBase = git.snapshotGitDir(repoDir, lane.dir).own;
+  }
+
+  // dir is the builder's lane worktree or a reviewer checkout. checkout: also prove every tracked file matches its blob.
+  async function assertPristine(dir, { checkout = false } = {}) {
+    await assertNoUntracked(dir);
+    await assertNoIgnored(dir);
+    if (checkout) {
+      const bad = await git.verifyCheckout(dir);
+      if (bad.length) throw new NeedsHuman(`checkout differs from the commit (filter, sparse checkout or conversion): ${bad.slice(0, 5).join(', ')}`);
+    }
+  }
+
+  async function assertNoUntracked(dir) {
+    const extra = await git.untracked(dir);
     if (extra.length) throw new NeedsHuman(`untracked files in the worktree: ${extra.slice(0, 5).join(', ')}`);
-    const hidden = await git.hiddenTracked(lane.dir);
+    const hidden = await git.hiddenTracked(dir);
     if (hidden.length) throw new NeedsHuman(`tracked files hidden from status (skip-worktree or assume-unchanged): ${hidden.slice(0, 5).join(', ')}`);
   }
 
-  async function assertNoIgnored(lane) {
-    const extra = await git.unexpectedIgnored(lane.dir);
+  async function assertNoIgnored(dir) {
+    const extra = await git.unexpectedIgnored(dir);
     if (extra.length) throw new NeedsHuman(`ignored files in the worktree (they could change agent settings): ${extra.slice(0, 5).join(', ')}`);
   }
 
@@ -288,13 +320,14 @@ export async function main(argv, deps = {}) {
       const pr = await gh.getPullRequest(lane.pr);
       if (!pr.headRefOid) throw new NeedsHuman('the PR head sha is unknown');
       const exists = lane.dir && fs.existsSync(lane.dir);
-      if (exists && (await git.headSha(lane.dir)) === pr.headRefOid) return pr;
+      if (exists && (await git.headSha(lane.dir)) === pr.headRefOid) { await adoptLane(lane); return pr; }
       await git.fetch(repoDir, lane.branch);
       const remote = await git.revParse(repoDir, `origin/${lane.branch}`);
       if (remote === pr.headRefOid) {
         if (exists) await git.resetHard(lane.dir, remote);
         else lane.dir = (await git.createWorktree({ repoDir, wtRoot, issueNumber: lane.number, baseRef: `origin/${lane.branch}`, branch: lane.branch, checkoutExisting: true })).dir;
         if ((await git.headSha(lane.dir)) !== pr.headRefOid) throw new NeedsHuman('could not move the worktree to the PR head');
+        await adoptLane(lane);
         return pr;
       }
       if (i >= 4) throw new NeedsHuman('the PR head on GitHub does not match origin/' + lane.branch);
@@ -311,8 +344,9 @@ export async function main(argv, deps = {}) {
   async function verifyAndGuard(lane, builderResult, vars) {
     // Guard first, so the driver itself never runs verify commands for a rejected diff. The builder session
     // can still run ./gradlew in the worktree before this point; that needs a sandbox (see INDEX Concerns).
+    assertIntact(lane);
     const guardedSha = await git.headSha(lane.dir);
-    await assertNoUntracked(lane);
+    await assertNoUntracked(lane.dir);
     if (!(await git.isClean(lane.dir))) throw new NeedsHuman('builder left uncommitted changes');
     const stat = await git.diffStat(lane.dir, lane.baseSha, guardedSha);
     if (stat.gitlinks > 0) throw new NeedsHuman('diff contains a gitlink (submodule); it needs a human');
@@ -321,14 +355,15 @@ export async function main(argv, deps = {}) {
     if (stat.lines > MAX_DIFF_LINES || stat.bytes > MAX_DIFF_BYTES || stat.files > MAX_DIFF_FILES) {
       throw new NeedsHuman(`diff too large to guard: ${stat.lines} changed lines, ${stat.bytes} bytes, ${stat.files} files`);
     }
+    assertIntact(lane);
     const files = await git.diffFiles(lane.dir, lane.baseSha, guardedSha);
     const diffText = await git.diff(lane.dir, lane.baseSha, guardedSha);
     if (files.length === 0) throw new NeedsHuman('builder produced no diff');
-    const { violations } = checkDiff({ files, diffText, meta: lane.issue.meta, acceptedAdrIds: vars.acceptedAdrIds });
+    const { violations } = checkDiff({ files, diffText, expectedChanged: stat.lines, meta: lane.issue.meta, acceptedAdrIds: vars.acceptedAdrIds });
     if (violations.length) {
       throw new NeedsHuman(`guardrail violation: ${violations.map((v) => `${v.rule} (${v.detail})`).join('; ')}`);
     }
-    await assertNoIgnored(lane);
+    await assertNoIgnored(lane.dir);
     const tails = [];
     for (const cmd of lane.issue.meta.verify) {
       const r = await exec('bash', ['-lc', cmd], { cwd: lane.dir, timeoutMs: 30 * 60000 });
@@ -337,6 +372,7 @@ export async function main(argv, deps = {}) {
       if (r.code !== 0) throw new NeedsHuman(`verify failed after builder reported done: \`${cmd}\` exit ${r.code}\n${tail}`);
     }
     // Verify runs builder-written code: anything it committed, moved or left behind was never guarded.
+    assertIntact(lane);
     const changed = (why) => new NeedsHuman(`worktree changed during verify (${why}); it was not guarded`);
     if ((await git.headSha(lane.dir)) !== guardedSha) throw changed('new commit');
     if ((await git.symbolicRef(lane.dir).catch(() => null)) !== `refs/heads/${lane.branch}`) throw changed('HEAD left the branch');
@@ -386,6 +422,8 @@ export async function main(argv, deps = {}) {
     const wt = await git.createWorktree({ repoDir, wtRoot, issueNumber: lane.number, slug: slugify(lane.issue.title), baseRef: lane.baseSha });
     lane.dir = wt.dir;
     lane.branch = wt.branch;
+    lane.pinned = true;
+    await adoptLane(lane);
     const vars = await issueVars(lane);
     const result = await agent(lane, 'builder', fillTemplate(templates.builder, vars), { cwd: lane.dir });
     if (result.status !== 'done') throw new NeedsHuman(`builder returned ${result.status}: ${result.reason ?? result.summary}`);
@@ -399,6 +437,14 @@ export async function main(argv, deps = {}) {
     log(`#${lane.number} PR #${pr.number} opened`);
     await gh.setStatusLabel(lane.number, 'in-review');
     lane.phase = 'review';
+  }
+
+  async function dropReviewDir(dir) {
+    if (fs.existsSync(dir)) {
+      try { await git.removeWorktree({ repoDir, dir }); } catch (e) { log(`review checkout ${dir} not removed by git (${e.message}); deleting it`); }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    await git.pruneWorktrees(repoDir).catch((e) => log(`worktree prune failed: ${e.message}`));
   }
 
   async function stepReview(lane) {
@@ -429,14 +475,14 @@ export async function main(argv, deps = {}) {
       };
       // Reviewers get a fresh detached checkout of the PR head, never the builder's worktree.
       const reviewDir = path.join(wtRoot, `review-pr-${lane.pr}`);
-      if (fs.existsSync(reviewDir)) await git.removeWorktree({ repoDir, dir: reviewDir });
+      await dropReviewDir(reviewDir);
       await git.createDetachedWorktree({ repoDir, dir: reviewDir, sha: headSha });
       let settled;
       try {
         if ((await git.headSha(reviewDir)) !== headSha) throw new NeedsHuman('the review checkout is not at the PR head');
         settled = await Promise.allSettled(todo.map((role) => agent(lane, role, fillTemplate(templates[role], vars), { cwd: reviewDir, addDirs: [scratch] })));
       } finally {
-        try { await git.removeWorktree({ repoDir, dir: reviewDir }); } catch (e) { log(`#${lane.number} review checkout not removed: ${e.message}`); }
+        await dropReviewDir(reviewDir);
       }
       for (const [i, role] of todo.entries()) {
         if (settled[i].status !== 'fulfilled') continue;

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createGit, GitError } from '../lib/git.mjs';
+import { createGit, GitError, snapshotGitDir, diffSnapshots } from '../lib/git.mjs';
 import { defaultExec } from '../lib/claude.mjs';
 
 const gitVersion = execFileSync('git', ['--version'], { encoding: 'utf8' }).match(/(\d+)\.(\d+)/).slice(1).map(Number);
@@ -381,4 +381,188 @@ test('createDetachedWorktree checks out the exact sha detached, and rejects non-
 
 test('version parses the installed git', async () => {
   assert.deepEqual(await git.version(repo), gitVersion);
+});
+
+test('snapshotGitDir detects config, info, hooks, config.worktree and .git-file writes made from a lane worktree', async () => {
+  const wt = await newWt2(51, 'snap');
+  const name = path.basename(wt.dir);
+  const gd = path.join(repo, '.git');
+  const base = snapshotGitDir(repo, wt.dir);
+  assert.deepEqual(diffSnapshots(base.common, snapshotGitDir(repo, wt.dir).common), []);
+  assert.deepEqual(diffSnapshots(base.own, snapshotGitDir(repo, wt.dir).own), []);
+
+  sh(wt.dir, 'config', 'core.fsmonitor', 'evil');
+  assert.deepEqual(diffSnapshots(base.common, snapshotGitDir(repo, wt.dir).common), ['config']);
+  sh(repo, 'config', '--unset', 'core.fsmonitor');
+  assert.deepEqual(diffSnapshots(base.common, snapshotGitDir(repo, wt.dir).common), []);
+
+  const ex = path.join(gd, 'info', 'exclude');
+  const exOrig = fs.existsSync(ex) ? fs.readFileSync(ex) : null;
+  fs.mkdirSync(path.join(gd, 'info'), { recursive: true });
+  fs.writeFileSync(ex, 'planted\n');
+  assert.deepEqual(diffSnapshots(base.common, snapshotGitDir(repo, wt.dir).common), ['info/exclude']);
+  if (exOrig) fs.writeFileSync(ex, exOrig);
+  else fs.rmSync(ex);
+  assert.deepEqual(diffSnapshots(base.common, snapshotGitDir(repo, wt.dir).common), []);
+
+  fs.mkdirSync(path.join(gd, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(gd, 'hooks', 'pre-push'), '#!/bin/sh\n');
+  assert.deepEqual(diffSnapshots(base.common, snapshotGitDir(repo, wt.dir).common), ['hooks/pre-push']);
+  fs.rmSync(path.join(gd, 'hooks', 'pre-push'));
+
+  fs.writeFileSync(path.join(gd, 'worktrees', name, 'config.worktree'), '[core]\n\tfsmonitor = evil\n');
+  assert.ok(diffSnapshots(base.common, snapshotGitDir(repo, wt.dir).common).includes(`worktrees/${name}/config.worktree`));
+  assert.ok(diffSnapshots(base.own, snapshotGitDir(repo, wt.dir).own).includes('gitdir/config.worktree'));
+  fs.rmSync(path.join(gd, 'worktrees', name, 'config.worktree'));
+
+  const dotgit = path.join(wt.dir, '.git');
+  const orig = fs.readFileSync(dotgit, 'utf8');
+  fs.writeFileSync(dotgit, `gitdir: ${path.join(root, 'elsewhere')}\n`);
+  assert.ok(diffSnapshots(base.own, snapshotGitDir(repo, wt.dir).own).includes('.git'));
+  fs.writeFileSync(dotgit, orig);
+  assert.deepEqual(diffSnapshots(base.own, snapshotGitDir(repo, wt.dir).own), []);
+});
+
+test('creating a worktree from a remote branch does not write tracking config into the shared config', async () => {
+  const w1 = await newWt2(52, 'track');
+  fs.writeFileSync(path.join(w1.dir, 'tr.txt'), 'x');
+  await git.commitAll(w1.dir, 'tr');
+  await git.push({ dir: w1.dir, branch: w1.branch });
+  await git.fetch(repo, w1.branch);
+  const before = snapshotGitDir(repo).common;
+  const w2 = await git.createWorktree({ repoDir: repo, wtRoot, issueNumber: 53, baseRef: `origin/${w1.branch}`, branch: `${w1.branch}-b`, checkoutExisting: true });
+  assert.ok(w2.dir);
+  assert.deepEqual(diffSnapshots(before, snapshotGitDir(repo).common), []);
+});
+
+test('diff, diffStat and untracked are not affected by color or submodule-ignoring config', async () => {
+  const wt = await newWt2(54, 'color');
+  fs.writeFileSync(path.join(wt.dir, 'col.txt'), 'one\ntwo\n');
+  sh(wt.dir, 'add', '-A');
+  sh(wt.dir, 'update-index', '--add', '--cacheinfo', `160000,${sh(wt.dir, 'rev-parse', 'HEAD').trim()},sub`);
+  sh(wt.dir, 'commit', '-qm', 'color and gitlink');
+  sh(repo, 'config', 'color.diff', 'always');
+  sh(repo, 'config', 'color.ui', 'always');
+  sh(repo, 'config', 'diff.ignoreSubmodules', 'all');
+  try {
+    const d = await git.diff(wt.dir, 'origin/main');
+    assert.ok(!d.includes('\x1b'), 'diff must have no ANSI escapes');
+    assert.match(d, /^diff --git /m);
+    assert.equal((await git.diffStat(wt.dir, 'origin/main')).gitlinks, 1);
+    assert.ok((await git.diffFiles(wt.dir, 'origin/main')).includes('sub'));
+  } finally {
+    for (const k of ['color.diff', 'color.ui', 'diff.ignoreSubmodules']) sh(repo, 'config', '--unset', k);
+  }
+});
+
+test('remote url is pinned: rewriting remote.origin.url later does not redirect ls-remote, fetch or push', async () => {
+  const evil = path.join(root, 'evil.git');
+  sh(root, 'init', '--bare', '-b', 'main', evil);
+  const g = createGit({ exec: defaultExec });
+  const original = sh(repo, 'config', '--get', 'remote.origin.url').trim();
+  assert.equal(await g.pinRemote(repo), original);
+  const wt = await g.createWorktree({ repoDir: repo, wtRoot, issueNumber: 55, slug: 'pin', baseRef: 'origin/main' });
+  fs.writeFileSync(path.join(wt.dir, 'pin.txt'), 'x');
+  await g.commitAll(wt.dir, 'pin');
+  sh(repo, 'config', 'remote.origin.url', evil);
+  try {
+    assert.equal(await g.remoteSha(repo, 'main'), sh(origin, 'rev-parse', 'refs/heads/main').trim());
+    await g.fetch(repo, 'main');
+    await g.push({ dir: wt.dir, branch: wt.branch });
+    assert.match(sh(origin, 'branch', '--list', wt.branch), /issue-55-pin/);
+    assert.equal(sh(evil, 'branch', '--list').trim(), '');
+  } finally {
+    sh(repo, 'config', 'remote.origin.url', original);
+  }
+});
+
+test('isClean catches a same-size edit whose mtime was restored, even with trustctime off in config', async () => {
+  const wt = await newWt2(57, 'stat');
+  const f = path.join(wt.dir, 'same.txt');
+  fs.writeFileSync(f, 'aaaa\n');
+  await git.commitAll(wt.dir, 'same');
+  const old = new Date(Date.now() - 3600_000);
+  fs.utimesSync(f, old, old);
+  sh(wt.dir, 'update-index', '--refresh');
+  sh(repo, 'config', 'core.trustctime', 'false');
+  sh(repo, 'config', 'core.checkStat', 'minimal');
+  try {
+    await new Promise((r) => setTimeout(r, 1200)); // index ctime is compared in whole seconds
+    fs.writeFileSync(f, 'bbbb\n');
+    fs.utimesSync(f, old, old);
+    assert.equal(await git.isClean(wt.dir), false);
+  } finally {
+    sh(repo, 'config', '--unset', 'core.trustctime');
+    sh(repo, 'config', '--unset', 'core.checkStat');
+  }
+});
+
+test('verifyCheckout is empty for an honest checkout and catches a smudge filter', async () => {
+  const wt = await newWt2(58, 'smudge');
+  fs.writeFileSync(path.join(wt.dir, 'f.txt'), 'aaa\n');
+  fs.writeFileSync(path.join(wt.dir, '.gitattributes'), '*.txt filter=x\n');
+  sh(wt.dir, 'add', '-A');
+  sh(wt.dir, 'commit', '-qm', 'attrs');
+  const sha = sh(wt.dir, 'rev-parse', 'HEAD').trim();
+  const clean = path.join(wtRoot, 'rev-clean');
+  await git.createDetachedWorktree({ repoDir: repo, dir: clean, sha });
+  assert.deepEqual(await git.verifyCheckout(clean), []);
+  await git.removeWorktree({ repoDir: repo, dir: clean });
+
+  sh(repo, 'config', 'filter.x.smudge', 'tr a b');
+  const dirty = path.join(wtRoot, 'rev-smudge');
+  try {
+    await git.createDetachedWorktree({ repoDir: repo, dir: dirty, sha });
+    assert.equal(fs.readFileSync(path.join(dirty, 'f.txt'), 'utf8'), 'bbb\n');
+    const bad = await git.verifyCheckout(dirty);
+    assert.ok(bad.includes('f.txt') && !bad.includes('.gitattributes'), bad.join());
+  } finally {
+    sh(repo, 'config', '--unset', 'filter.x.smudge');
+    await git.removeWorktree({ repoDir: repo, dir: dirty });
+  }
+});
+
+test('verifyCheckout catches a missing file, and createDetachedWorktree ignores sparse-checkout config', async () => {
+  const sha = sh(repo, 'rev-parse', 'HEAD').trim();
+  const files = sh(repo, 'ls-files').trim().split('\n');
+  assert.ok(files.length >= 1);
+  sh(repo, 'config', 'core.sparseCheckout', 'true');
+  fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.git', 'info', 'sparse-checkout'), 'nothing-matches\n');
+  const dir = path.join(wtRoot, 'rev-sparse');
+  try {
+    await git.createDetachedWorktree({ repoDir: repo, dir, sha });
+    for (const f of files) assert.ok(fs.existsSync(path.join(dir, f)), f);
+    assert.deepEqual(await git.verifyCheckout(dir), []);
+    fs.rmSync(path.join(dir, files[0]));
+    assert.deepEqual(await git.verifyCheckout(dir), [files[0]]);
+  } finally {
+    sh(repo, 'config', '--unset', 'core.sparseCheckout');
+    fs.rmSync(path.join(repo, '.git', 'info', 'sparse-checkout'), { force: true });
+    await git.removeWorktree({ repoDir: repo, dir });
+  }
+});
+
+test('pruneWorktrees drops the records of worktrees whose directory is gone', async () => {
+  const wt = await newWt2(59, 'prune');
+  fs.rmSync(wt.dir, { recursive: true, force: true });
+  assert.ok(fs.existsSync(path.join(repo, '.git', 'worktrees', 'issue-59')));
+  await git.pruneWorktrees(repo);
+  assert.ok(!fs.existsSync(path.join(repo, '.git', 'worktrees', 'issue-59')));
+});
+
+test('a per-worktree core.worktree (extensions.worktreeConfig) cannot redirect lane commands', async () => {
+  const wt = await newWt2(60, 'wtcfg');
+  const decoy = path.join(root, 'decoy2');
+  fs.mkdirSync(decoy, { recursive: true });
+  fs.writeFileSync(path.join(wt.dir, 'planted2.txt'), 'x');
+  const cfg = path.join(repo, '.git', 'worktrees', path.basename(wt.dir), 'config.worktree');
+  sh(repo, 'config', 'extensions.worktreeConfig', 'true');
+  fs.writeFileSync(cfg, `[core]\n\tworktree = ${decoy}\n`);
+  try {
+    assert.deepEqual(await git.untracked(wt.dir), ['planted2.txt']);
+  } finally {
+    fs.rmSync(cfg, { force: true });
+    sh(repo, 'config', '--unset', 'extensions.worktreeConfig');
+  }
 });

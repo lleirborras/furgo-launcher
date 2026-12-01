@@ -74,6 +74,11 @@ function makeWorld() {
     fetchSha: async (dir, sha) => { w.fetchedShas = [...(w.fetchedShas ?? []), sha]; },
     untracked: async () => w.untracked ?? [],
     hiddenTracked: async () => w.hidden ?? [],
+    pinRemote: async () => 'url',
+    pinWorktree: async () => {},
+    pruneWorktrees: async () => {},
+    verifyCheckout: async () => w.checkoutBad ?? [],
+    snapshotGitDir: () => ({ common: new Map([['config', w.cfgHash ?? 'a']]), own: new Map([['.git', w.ownHash ?? 'o']]) }),
     version: async () => w.gitVersion ?? [2, 56],
     createDetachedWorktree: async ({ dir, sha }) => { fs.mkdirSync(dir, { recursive: true }); w.detached = [...(w.detached ?? []), { dir, sha }]; return { dir }; },
     createWorktree: async ({ wtRoot, issueNumber, slug, branch, baseRef }) => {
@@ -89,8 +94,8 @@ function makeWorld() {
     removeWorktree: async ({ dir }) => { w.gitWrites.push('removeWorktree'); fs.rmSync(dir, { recursive: true, force: true }); },
     patchId: async (dir) => `pid-${dirIssue(dir)}-${w.version.get(dirIssue(dir))}`,
     patchIdFromDiff: async () => 'pid-from-diff',
-    diff: async () => '+++ b/app/src/core/X.kt\n+val x = 1\n',
-    diffStat: async () => ({ lines: w.statLines ?? 10, binary: w.statBinary ?? 0, bytes: w.statBytes ?? 100, files: w.statFiles ?? 1, gitlinks: w.statGitlinks ?? 0, symlinks: w.statSymlinks ?? 0 }),
+    diff: async () => w.diffText ?? 'diff --git a/app/src/core/X.kt b/app/src/core/X.kt\n--- a/app/src/core/X.kt\n+++ b/app/src/core/X.kt\n@@ -0,0 +1,1 @@\n+val x = 1\n',
+    diffStat: async () => ({ lines: w.statLines ?? 1, binary: w.statBinary ?? 0, bytes: w.statBytes ?? 100, files: w.statFiles ?? 1, gitlinks: w.statGitlinks ?? 0, symlinks: w.statSymlinks ?? 0 }),
     diffFiles: async () => w.files,
     isClean: async () => w.dirty !== true,
     headSha: async () => w.head ?? 'sha1',
@@ -718,4 +723,117 @@ test('the driver refuses to run with git older than 2.40', async () => {
   assert.equal(res.exitCode, 2);
   assert.equal(res.stopReason, 'git-version');
   assert.equal(w.agents.length, 0);
+});
+
+test('a change to the shared git config made during the builder run stops everything: git-dir-tampered', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.builder = () => { w.cfgHash = 'tampered'; return null; };
+  const res = await run(world);
+  assert.equal(res.stopReason, 'git-dir-tampered');
+  assert.equal(res.exitCode, 3);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
+  assert.equal(w.pushes.filter((b) => !b.startsWith('agent/report-')).length, 0);
+  assert.ok(botBodies(w, 1).some((b) => /git-dir-tampered/.test(b)));
+});
+
+test('a change to the lane gitdir files during the builder run is git-dir-tampered', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.builder = () => { w.ownHash = 'redirected'; return null; };
+  const res = await run(world);
+  assert.equal(res.stopReason, 'git-dir-tampered');
+  assert.equal(issuePrs(w).length, 0);
+});
+
+test('a git dir change between the PR and the reviewers stops the reviewers from running', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const createPr = world.gh.createPr;
+  world.gh.createPr = async (a) => { const r = await createPr(a); w.cfgHash = 'tampered'; return r; };
+  const res = await run(world);
+  assert.equal(res.stopReason, 'git-dir-tampered');
+  assert.deepEqual(w.agents.filter((a) => a.role !== 'builder'), []);
+});
+
+test('a git dir change made by a reviewer is caught before the next reviewer attempt and before the verdict', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const runAgent = world.runAgent;
+  const res = await run(world, [], { deps: { runAgent: async (a) => { const r = await runAgent(a); if (a.role === 'reviewer') w.cfgHash = 'tampered-by-reviewer'; return r; } } });
+  assert.equal(res.stopReason, 'git-dir-tampered');
+  assert.equal(w.mergeShas.length, 0);
+});
+
+test('a reviewer checkout that differs from the commit stops the reviewers, also on a retry attempt', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.checkoutBad = ['app/Grid.kt'];
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.deepEqual(w.agents.filter((a) => a.role !== 'builder'), []);
+  assert.ok(botBodies(w, 1).some((b) => /checkout differs/.test(b)));
+
+  const world2 = makeWorld();
+  const w2 = world2.w;
+  w2.addIssue(1);
+  let calls = 0;
+  world2.git.verifyCheckout = async () => (++calls > 1 ? ['app/Grid.kt'] : []);
+  const runAgent = world2.runAgent;
+  const seen = [];
+  await run(world2, [], { deps: { runAgent: async (a) => { if (a.role === 'reviewer') seen.push(1); return a.role === 'reviewer' ? { ok: false, error: 'invalid_output: x', costUsd: 0 } : runAgent(a); } } });
+  assert.ok(labelsOf(w2, 1).includes('needs-human'));
+  assert.equal(seen.length, 1, 'the second reviewer attempt must not start on a changed checkout');
+});
+
+test('tracked files hidden from status stop the reviewers too', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const createPr = world.gh.createPr;
+  world.gh.createPr = async (a) => { const r = await createPr(a); w.hidden = ['app/Hidden.kt']; return r; };
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.deepEqual(w.agents.filter((a) => a.role !== 'builder'), []);
+});
+
+test('a review checkout that git cannot remove is deleted and pruned', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const pruned = [];
+  world.git.pruneWorktrees = async () => { pruned.push(1); };
+  const remove = world.git.removeWorktree;
+  world.git.removeWorktree = async (a) => { if (/review-pr-/.test(a.dir)) throw new Error('locked'); return remove(a); };
+  const dirs = [];
+  const runAgent = world.runAgent;
+  await run(world, [], { deps: { runAgent: async (a) => { if (a.role !== 'builder') dirs.push(a.cwd); return runAgent(a); } } });
+  assert.ok(dirs.length >= 2);
+  assert.ok(dirs.every((d) => !fs.existsSync(d)), 'review checkouts are gone');
+  assert.ok(pruned.length >= 2);
+});
+
+test('a parsed diff whose changed-line count differs from git numstat is needs-human', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.statLines = 5;
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
+  assert.ok(botBodies(w, 1).some((b) => /diff-count-mismatch/.test(b)));
+});
+
+test('the origin url is pinned once at startup', async () => {
+  const world = makeWorld();
+  const pins = [];
+  world.git.pinRemote = async (dir) => { pins.push(dir); return 'url'; };
+  await run(world);
+  assert.equal(pins.length, 1);
 });
