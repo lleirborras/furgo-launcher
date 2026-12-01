@@ -28,22 +28,84 @@ class FeatureStatusResolverTest {
     private fun inputs(
         api: Reading<Int> = Reading.Known(34),
         lowRam: Reading<Boolean> = Reading.Known(false),
-        capabilities: Map<FeatureCapability, Reading<Boolean>> = emptyMap(),
-        granted: Map<FeaturePermission, Reading<Boolean>> = emptyMap(),
+        capabilities: Map<String, Reading<Boolean>> = emptyMap(),
+        granted: Map<String, Reading<Boolean>> = emptyMap(),
         enabled: Set<String> = setOf(media.id),
-        returned: Set<FeaturePermission> = emptySet(),
+        returned: Set<String> = emptySet(),
     ) = FeatureStatusInputs(api, lowRam, capabilities, granted, enabled, returned)
 
     private fun statusOf(i: FeatureStatusInputs, feature: FeatureDeclaration = media) =
         resolver.resolve(i).single { it.feature == feature }.status
 
-    private fun notification(granted: Reading<Boolean>) = mapOf(FeaturePermissions.NOTIFICATION_ACCESS to granted)
+    private fun notification(granted: Reading<Boolean>) = mapOf(FeaturePermissions.NOTIFICATION_ACCESS.id to granted)
 
     private val needsOpen = FeatureStatus.NeedsPermission(FeaturePermissions.NOTIFICATION_ACCESS, PermissionFix.OPEN_SYSTEM_SCREEN)
 
     @Test
     fun notificationAccessGrantedIsWorking() {
         assertEquals(FeatureStatus.Working, statusOf(inputs(granted = notification(Reading.Known(true)))))
+    }
+
+    @Test
+    fun lowRamOnApi29WinsOverAGrant() {
+        val i = inputs(api = Reading.Known(29), lowRam = Reading.Known(true), granted = notification(Reading.Known(true)))
+        assertEquals(FeatureStatus.Unsupported(UnsupportedReason.LOW_RAM_NOTIFICATION_ACCESS), statusOf(i))
+    }
+
+    @Test
+    fun lowRamOnApi28IsUnsupportedToo() {
+        val i = inputs(api = Reading.Known(28), lowRam = Reading.Known(true), granted = notification(Reading.Known(false)))
+        assertEquals(FeatureStatus.Unsupported(UnsupportedReason.LOW_RAM_NOTIFICATION_ACCESS), statusOf(i))
+    }
+
+    @Test
+    fun unsupportedIsDecidedBeforeAnyMissingGrantOfTheSameFeature() {
+        val both = FeatureDeclaration(
+            id = "both",
+            permissions = listOf(FeaturePermissions.LOCATION, FeaturePermissions.NOTIFICATION_ACCESS),
+            reason = "Both.",
+        )
+        val r = FeatureStatusResolver(FeatureRegistry.of(listOf(both)))
+        val i = inputs(
+            api = Reading.Known(29),
+            lowRam = Reading.Known(true),
+            enabled = setOf("both"),
+            granted = mapOf(FeaturePermissions.LOCATION.id to Reading.Known(false)),
+        )
+        assertEquals(FeatureStatus.Unsupported(UnsupportedReason.LOW_RAM_NOTIFICATION_ACCESS), r.resolve(i).single().status)
+    }
+
+    @Test
+    fun nonCandidateSystemScreenPermissionGetsNoRestrictedGuidance() {
+        val overlay = FeatureDeclaration("overlay.feature", listOf(FeaturePermissions.OVERLAY), reason = "Draws over apps.")
+        val r = FeatureStatusResolver(FeatureRegistry.of(listOf(overlay)))
+        val i = inputs(
+            api = Reading.Known(33),
+            enabled = setOf(overlay.id),
+            granted = mapOf(FeaturePermissions.OVERLAY.id to Reading.Known(false)),
+            returned = setOf(FeaturePermissions.OVERLAY.id),
+        )
+        assertEquals(
+            FeatureStatus.NeedsPermission(FeaturePermissions.OVERLAY, PermissionFix.OPEN_SYSTEM_SCREEN),
+            r.resolve(i).single().status,
+        )
+    }
+
+    @Test
+    fun anotherPermissionInTheReturnedSetDoesNotTriggerGuidance() {
+        val i = inputs(
+            api = Reading.Known(34),
+            granted = notification(Reading.Known(false)),
+            returned = setOf(FeaturePermissions.OVERLAY.id),
+        )
+        assertEquals(needsOpen, statusOf(i))
+    }
+
+    @Test
+    fun grantReadingsAreKeyedByIdNotByAttributes() {
+        // A grant filed under another id (even a near one) never counts for this permission.
+        val i = inputs(granted = mapOf("notification.accessx" to Reading.Known(true)))
+        assertEquals(needsOpen, statusOf(i))
     }
 
     @Test
@@ -74,7 +136,7 @@ class FeatureStatusResolverTest {
         val i = inputs(
             api = Reading.Known(33),
             granted = notification(Reading.Known(false)),
-            returned = setOf(FeaturePermissions.NOTIFICATION_ACCESS),
+            returned = setOf(FeaturePermissions.NOTIFICATION_ACCESS.id),
         )
         assertEquals(
             FeatureStatus.NeedsPermission(FeaturePermissions.NOTIFICATION_ACCESS, PermissionFix.SHOW_RESTRICTED_SETTINGS_GUIDANCE),
@@ -92,7 +154,7 @@ class FeatureStatusResolverTest {
         val i = inputs(
             api = Reading.Known(32),
             granted = notification(Reading.Known(false)),
-            returned = setOf(FeaturePermissions.NOTIFICATION_ACCESS),
+            returned = setOf(FeaturePermissions.NOTIFICATION_ACCESS.id),
         )
         assertEquals(needsOpen, statusOf(i))
     }
@@ -102,7 +164,7 @@ class FeatureStatusResolverTest {
         val i = inputs(
             api = Reading.Known(34),
             granted = notification(Reading.Known(true)),
-            returned = setOf(FeaturePermissions.NOTIFICATION_ACCESS),
+            returned = setOf(FeaturePermissions.NOTIFICATION_ACCESS.id),
         )
         assertEquals(FeatureStatus.Working, statusOf(i))
     }
@@ -119,7 +181,7 @@ class FeatureStatusResolverTest {
             api = Reading.Unknown,
             lowRam = Reading.Known(true),
             granted = notification(Reading.Known(false)),
-            returned = setOf(FeaturePermissions.NOTIFICATION_ACCESS),
+            returned = setOf(FeaturePermissions.NOTIFICATION_ACCESS.id),
         )
         assertEquals(needsOpen, statusOf(i))
     }
@@ -140,7 +202,7 @@ class FeatureStatusResolverTest {
 
     @Test
     fun runtimePermissionNotGrantedAsksForRequest() {
-        val i = inputs(enabled = setOf(speed.id), granted = mapOf(FeaturePermissions.LOCATION to Reading.Known(false)))
+        val i = inputs(enabled = setOf(speed.id), granted = mapOf(FeaturePermissions.LOCATION.id to Reading.Known(false)))
         assertEquals(
             FeatureStatus.NeedsPermission(FeaturePermissions.LOCATION, PermissionFix.REQUEST_PERMISSION),
             statusOf(i, speed),
@@ -149,7 +211,7 @@ class FeatureStatusResolverTest {
 
     @Test
     fun missingCapabilityIsUnsupported() {
-        val i = inputs(enabled = setOf(widgets.id), capabilities = mapOf(FeatureCapabilities.APP_WIDGETS to Reading.Known(false)))
+        val i = inputs(enabled = setOf(widgets.id), capabilities = mapOf(FeatureCapabilities.APP_WIDGETS.id to Reading.Known(false)))
         assertEquals(
             FeatureStatus.Unsupported(UnsupportedReason.CAPABILITY_MISSING, FeatureCapabilities.APP_WIDGETS),
             statusOf(i, widgets),
@@ -158,7 +220,7 @@ class FeatureStatusResolverTest {
 
     @Test
     fun unknownCapabilityIsNotAvailable() {
-        val i = inputs(enabled = setOf(widgets.id), capabilities = mapOf(FeatureCapabilities.APP_WIDGETS to Reading.Unknown))
+        val i = inputs(enabled = setOf(widgets.id), capabilities = mapOf(FeatureCapabilities.APP_WIDGETS.id to Reading.Unknown))
         assertEquals(
             FeatureStatus.Unsupported(UnsupportedReason.CAPABILITY_UNKNOWN, FeatureCapabilities.APP_WIDGETS),
             statusOf(i, widgets),
@@ -169,13 +231,13 @@ class FeatureStatusResolverTest {
 
     @Test
     fun presentCapabilityIsWorking() {
-        val i = inputs(enabled = setOf(widgets.id), capabilities = mapOf(FeatureCapabilities.APP_WIDGETS to Reading.Known(true)))
+        val i = inputs(enabled = setOf(widgets.id), capabilities = mapOf(FeatureCapabilities.APP_WIDGETS.id to Reading.Known(true)))
         assertEquals(FeatureStatus.Working, statusOf(i, widgets))
     }
 
     @Test
     fun disabledFeaturesAreNotResolved() {
-        val i = inputs(enabled = setOf(speed.id), granted = mapOf(FeaturePermissions.LOCATION to Reading.Known(true)))
+        val i = inputs(enabled = setOf(speed.id), granted = mapOf(FeaturePermissions.LOCATION.id to Reading.Known(true)))
         assertEquals(listOf(speed), resolver.resolve(i).map { it.feature })
         assertTrue(resolver.resolve(inputs(enabled = emptySet())).isEmpty())
     }
@@ -189,7 +251,7 @@ class FeatureStatusResolverTest {
     fun notWorkingListsOnlyFailingEnabledFeatures() {
         val i = inputs(
             enabled = setOf(media.id, speed.id),
-            granted = notification(Reading.Known(true)) + (FeaturePermissions.LOCATION to Reading.Known(false)),
+            granted = notification(Reading.Known(true)) + (FeaturePermissions.LOCATION.id to Reading.Known(false)),
         )
         assertEquals(listOf(speed), resolver.notWorking(i).map { it.feature })
     }
@@ -203,7 +265,7 @@ class FeatureStatusResolverTest {
             reason = "Both.",
         )
         val r = FeatureStatusResolver(FeatureRegistry.of(listOf(both)))
-        val i = inputs(enabled = setOf("both"), capabilities = mapOf(FeatureCapabilities.MULTI_WINDOW to Reading.Known(false)))
+        val i = inputs(enabled = setOf("both"), capabilities = mapOf(FeatureCapabilities.MULTI_WINDOW.id to Reading.Known(false)))
         assertEquals(
             FeatureStatus.Unsupported(UnsupportedReason.CAPABILITY_MISSING, FeatureCapabilities.MULTI_WINDOW),
             r.resolve(i).single().status,

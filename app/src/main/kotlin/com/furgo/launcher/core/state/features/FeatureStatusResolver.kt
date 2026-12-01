@@ -12,28 +12,34 @@ class FeatureStatusResolver(private val registry: FeatureRegistry) {
     fun notWorking(inputs: FeatureStatusInputs): List<ResolvedFeature> =
         resolve(inputs).filter { it.status != FeatureStatus.Working }
 
+    /** Unsupported is decided over every capability and permission first; only then is a missing grant looked for. */
     private fun statusOf(feature: FeatureDeclaration, inputs: FeatureStatusInputs): FeatureStatus {
-        for (capability in feature.capabilities) {
-            when (val reading = inputs.capabilities[capability] ?: Reading.Unknown) {
-                Reading.Unknown ->
-                    return FeatureStatus.Unsupported(UnsupportedReason.CAPABILITY_UNKNOWN, capability)
-                is Reading.Known -> if (!reading.value) {
-                    return FeatureStatus.Unsupported(UnsupportedReason.CAPABILITY_MISSING, capability)
-                }
-            }
-        }
+        unsupported(feature, inputs)?.let { return it }
         for (permission in feature.permissions) {
-            if (isGranted(inputs.granted[permission])) continue
-            if (permission == FeaturePermissions.NOTIFICATION_ACCESS && lowRamOnOldApi(inputs)) {
-                return FeatureStatus.Unsupported(UnsupportedReason.LOW_RAM_NOTIFICATION_ACCESS)
-            }
+            if (inputs.granted[permission.id].isKnownTrue()) continue
             return FeatureStatus.NeedsPermission(permission, fixFor(permission, inputs))
         }
         return FeatureStatus.Working
     }
 
-    /** Only a known true counts; unknown and denied both read as not granted. */
-    private fun isGranted(reading: Reading<Boolean>?): Boolean = (reading as? Reading.Known)?.value == true
+    private fun unsupported(feature: FeatureDeclaration, inputs: FeatureStatusInputs): FeatureStatus.Unsupported? {
+        for (capability in feature.capabilities) {
+            when (val reading = inputs.capabilities[capability.id] ?: Reading.Unknown) {
+                Reading.Unknown -> return FeatureStatus.Unsupported(UnsupportedReason.CAPABILITY_UNKNOWN, capability)
+                is Reading.Known -> if (!reading.value) {
+                    return FeatureStatus.Unsupported(UnsupportedReason.CAPABILITY_MISSING, capability)
+                }
+            }
+        }
+        // The listener cannot be bound there even when a flag says granted (research 6.2), so a grant does not win.
+        if (feature.permissions.any { it.id == FeaturePermissions.NOTIFICATION_ACCESS.id } && lowRamOnOldApi(inputs)) {
+            return FeatureStatus.Unsupported(UnsupportedReason.LOW_RAM_NOTIFICATION_ACCESS)
+        }
+        return null
+    }
+
+    /** Only a known true counts; unknown, absent and denied all read as not granted. */
+    private fun Reading<Boolean>?.isKnownTrue(): Boolean = (this as? Reading.Known)?.value == true
 
     /** Unknown API level or low-RAM flag never selects the unsupported branch. */
     private fun lowRamOnOldApi(inputs: FeatureStatusInputs): Boolean {
@@ -53,7 +59,7 @@ class FeatureStatusResolver(private val registry: FeatureRegistry) {
         return when {
             permission.route == GrantRoute.RUNTIME_PROMPT -> PermissionFix.REQUEST_PERMISSION
             permission.restrictedSettingsCandidate && api != null && api >= RESTRICTED_SETTINGS_API &&
-                permission in inputs.returnedFromSystemScreen -> PermissionFix.SHOW_RESTRICTED_SETTINGS_GUIDANCE
+                permission.id in inputs.returnedFromSystemScreen -> PermissionFix.SHOW_RESTRICTED_SETTINGS_GUIDANCE
             else -> PermissionFix.OPEN_SYSTEM_SCREEN
         }
     }
