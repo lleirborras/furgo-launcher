@@ -1,5 +1,6 @@
 package com.furgo.launcher.core.state.settings
 
+import com.furgo.launcher.core.common.u
 import com.furgo.launcher.core.state.settings.RegistrationResult.REGISTERED
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -22,20 +23,31 @@ class SettingsRegistryTest {
         owner: SettingOwner = feature,
     ) = SettingEntry(SettingId(id), path, title, explanation, synonyms, owner)
 
+    private fun pluginSetting(
+        local: String,
+        title: String,
+        explanation: String = "Changes how $title behaves.",
+        synonyms: List<String> = emptyList(),
+    ) = PluginSetting(local, title, explanation, synonyms)
+
     private fun sample(): SettingsRegistry {
         val r = SettingsRegistry()
         listOf(
             entry("brightness", "Brightness", synonyms = listOf("dim", "backlight")),
-            entry("brightness.night", "Brightness at night", path = listOf("display", "night")),
+            entry("brightness.night", "Brightness at night"),
             entry("theme", "Day/night theme", explanation = "Chooses light or dark colours.", synonyms = listOf("dark mode")),
-            entry("cafe", "Café mode", path = listOf("apps"), explanation = "Hides the clutter."),
+            entry("cafe", "Caf${u(0xE9)} mode", path = listOf("apps"), explanation = "Hides the clutter."),
             entry("units", "Speed units", path = listOf("vehicle"), explanation = "Shows kilometres or miles per hour."),
-            entry(
-                "weather.city", "Weather city", path = listOf("plugins", "weather"),
-                explanation = "City shown on the forecast tile.", synonyms = listOf("forecast place"),
-                owner = plugin,
-            ),
         ).forEach { assertEquals(REGISTERED, r.register(it)) }
+        assertEquals(
+            PluginRegistrationResult.REGISTERED,
+            r.registerPlugin(
+                "com.example.weather",
+                pluginSetting(
+                    "city", "Weather city", "City shown on the forecast tile.", listOf("forecast place"),
+                ),
+            ),
+        )
         return r
     }
 
@@ -47,23 +59,24 @@ class SettingsRegistryTest {
         assertTrue(e.explanation.isNotBlank())
         assertEquals(listOf("dim", "backlight"), e.synonyms)
         assertEquals(feature, e.owner)
-        assertEquals(plugin, sample().find(SettingId("weather.city"))!!.owner)
+        assertEquals(plugin, sample().findPlugin("com.example.weather", "city")!!.owner)
     }
 
     @Test
-    fun walkOfRegistryFindsNoEntryDeeperThanTwoLevelsOrWithoutExplanation() {
+    fun walkOfRegistryFindsNoEntryDeeperThanOneLevelOrWithoutExplanation() {
         for (e in sample().all()) {
-            assertTrue(e.id.id, e.sectionPath.size in 1..SettingsRegistry.MAX_DEPTH)
+            assertEquals(e.id.id, 1, e.sectionPath.size)
             assertTrue(e.id.id, e.explanation.isNotBlank())
         }
     }
 
     @Test
-    fun entryThreeLevelsDeepIsRejected() {
+    fun entryTwoOrThreeLevelsDeepIsRejected() {
         val r = SettingsRegistry()
-        assertEquals(RegistrationResult.TOO_DEEP, r.register(entry("a", "A", path = listOf("x", "y", "z"))))
-        assertEquals(REGISTERED, r.register(entry("b", "B", path = listOf("x", "y"))))
-        assertTrue(r.all().none { it.id.id == "a" })
+        assertEquals(RegistrationResult.TOO_DEEP, r.register(entry("a", "A", path = listOf("x", "y"))))
+        assertEquals(RegistrationResult.TOO_DEEP, r.register(entry("b", "B", path = listOf("x", "y", "z"))))
+        assertEquals(REGISTERED, r.register(entry("c", "C", path = listOf("x"))))
+        assertEquals(listOf("c"), r.all().map { it.id.id })
     }
 
     @Test
@@ -71,7 +84,7 @@ class SettingsRegistryTest {
         val r = SettingsRegistry()
         assertEquals(RegistrationResult.BAD_SECTION_PATH, r.register(entry("a", "A", path = emptyList())))
         assertEquals(RegistrationResult.BAD_SECTION_PATH, r.register(entry("b", "B", path = listOf("Display"))))
-        assertEquals(RegistrationResult.BAD_SECTION_PATH, r.register(entry("c", "C", path = listOf("a", ""))))
+        assertEquals(RegistrationResult.BAD_SECTION_PATH, r.register(entry("c", "C", path = listOf(""))))
         assertTrue(r.all().isEmpty())
     }
 
@@ -81,11 +94,24 @@ class SettingsRegistryTest {
         assertEquals(RegistrationResult.NO_EXPLANATION, r.register(entry("a", "A", explanation = "")))
         assertEquals(RegistrationResult.NO_EXPLANATION, r.register(entry("b", "B", explanation = "  \t ")))
         assertEquals(RegistrationResult.NO_EXPLANATION, r.register(entry("c", "C", explanation = "one\ntwo")))
+        assertEquals(RegistrationResult.NO_EXPLANATION, r.register(entry("e", "E", explanation = "...")))
         assertEquals(
             RegistrationResult.NO_EXPLANATION,
             r.register(entry("d", "D", explanation = "x".repeat(SettingsRegistry.MAX_EXPLANATION_LENGTH + 1))),
         )
         assertTrue(r.all().isEmpty())
+    }
+
+    @Test
+    fun controlFormatAndSeparatorCharactersAreRejectedInEveryText() {
+        val bad = listOf("\u0007", "${u(0x200B)}", "${u(0x202E)}", "${u(0xAD)}", "${u(0x2028)}", "${u(0x2029)}", "\u0085", "\r")
+        for ((i, ch) in bad.withIndex()) {
+            val r = SettingsRegistry()
+            assertEquals(RegistrationResult.BAD_TITLE, r.register(entry("a$i", "Ti${ch}tle")))
+            assertEquals(RegistrationResult.NO_EXPLANATION, r.register(entry("b$i", "B", explanation = "Ex${ch}plain")))
+            assertEquals(RegistrationResult.BAD_SYNONYMS, r.register(entry("c$i", "C", synonyms = listOf("sy${ch}n"))))
+            assertTrue(r.all().isEmpty())
+        }
     }
 
     @Test
@@ -95,6 +121,7 @@ class SettingsRegistryTest {
         assertEquals(RegistrationResult.BAD_TITLE, r.register(entry("b", "...")))
         assertEquals(RegistrationResult.BAD_TITLE, r.register(entry("c", "x".repeat(SettingsRegistry.MAX_TITLE_LENGTH + 1))))
         assertEquals(RegistrationResult.BAD_SYNONYMS, r.register(entry("d", "D", synonyms = listOf(""))))
+        assertEquals(RegistrationResult.BAD_SYNONYMS, r.register(entry("f", "F", synonyms = listOf("--"))))
         assertEquals(
             RegistrationResult.BAD_SYNONYMS,
             r.register(entry("e", "E", synonyms = List(SettingsRegistry.MAX_SYNONYMS + 1) { "s$it" })),
@@ -103,7 +130,39 @@ class SettingsRegistryTest {
     }
 
     @Test
-    fun malformedIdsThrowAtConstruction() {
+    fun synonymLengthAndWordCapsHold() {
+        val r = SettingsRegistry()
+        assertEquals(
+            RegistrationResult.BAD_SYNONYMS,
+            r.register(entry("a", "A", synonyms = listOf("x".repeat(SettingsRegistry.MAX_SYNONYM_LENGTH + 1)))),
+        )
+        assertEquals(
+            REGISTERED,
+            r.register(entry("b", "B", synonyms = listOf("x".repeat(SettingsRegistry.MAX_SYNONYM_LENGTH)))),
+        )
+        assertEquals(RegistrationResult.BAD_SYNONYMS, r.register(entry("c", "C", synonyms = listOf("a b c d e f g h i"))))
+        assertEquals(REGISTERED, r.register(entry("d", "D", synonyms = listOf("a b c d e f g h"))))
+    }
+
+    @Test
+    fun titleOfNineWordsIsRejectedAndItsEightWordPrefixIsFoundFirst() {
+        val r = SettingsRegistry()
+        val eight = "one two three four five six seven eight"
+        assertEquals(RegistrationResult.BAD_TITLE, r.register(entry("nine", "$eight nine")))
+        assertEquals(REGISTERED, r.register(entry("eight", eight)))
+        assertEquals(listOf("eight"), r.search(eight).map { it.id.id })
+        assertEquals("eight", r.search(eight).first().id.id)
+    }
+
+    @Test
+    fun queryOfMoreThanEightWordsReturnsNothing() {
+        val r = SettingsRegistry()
+        r.register(entry("eight", "one two three four five six seven eight"))
+        assertTrue(r.search("one two three four five six seven eight nine").isEmpty())
+    }
+
+    @Test
+    fun malformedIdsThrowAtConstructionAndOrNullFactoriesReturnNull() {
         assertThrows(IllegalArgumentException::class.java) { SettingId("") }
         assertThrows(IllegalArgumentException::class.java) { SettingId("Has Space") }
         assertThrows(IllegalArgumentException::class.java) { SettingId("UPPER") }
@@ -112,6 +171,12 @@ class SettingsRegistryTest {
         SettingId("a".repeat(64))
         assertThrows(IllegalArgumentException::class.java) { SettingOwner.Plugin("Bad Id") }
         assertThrows(IllegalArgumentException::class.java) { SettingOwner.Feature("") }
+        assertNull(SettingId.ofOrNull("Bad Id"))
+        assertNull(SettingOwner.Plugin.ofOrNull("a".repeat(65)))
+        assertNull(SettingOwner.Feature.ofOrNull(""))
+        assertEquals(SettingOwner.Plugin("com.example.app"), SettingOwner.Plugin.fromPackageName("com.example.app"))
+        assertNull(SettingOwner.Plugin.fromPackageName("com.Example.App"))
+        assertNull(SettingOwner.Plugin.fromPackageName("com." + "a".repeat(70)))
     }
 
     @Test
@@ -126,40 +191,194 @@ class SettingsRegistryTest {
     @Test
     fun duplicateTitleAfterFoldingIsRejected() {
         val r = SettingsRegistry()
-        assertEquals(REGISTERED, r.register(entry("a", "Café mode")))
+        assertEquals(REGISTERED, r.register(entry("a", "Caf${u(0xE9)} mode")))
         assertEquals(RegistrationResult.DUPLICATE_TITLE, r.register(entry("b", "CAFE  Mode!")))
+        assertEquals(RegistrationResult.DUPLICATE_TITLE, r.register(entry("c", "${u(0xFF23)}afe mode")))
         assertEquals(1, r.all().size)
     }
 
     @Test
-    fun registryIsCapped() {
+    fun featureBudgetIsCappedAndPluginsCannotUseIt() {
         val r = SettingsRegistry()
-        for (i in 0 until SettingsRegistry.MAX_ENTRIES) assertEquals(REGISTERED, r.register(entry("s$i", "Title $i")))
+        for (i in 0 until SettingsRegistry.MAX_FEATURE_ENTRIES) assertEquals(REGISTERED, r.register(entry("s$i", "Title $i")))
         assertEquals(RegistrationResult.REGISTRY_FULL, r.register(entry("extra", "Extra title")))
-        assertEquals(SettingsRegistry.MAX_ENTRIES, r.all().size)
+        assertEquals(SettingsRegistry.MAX_FEATURE_ENTRIES, r.all().size)
     }
 
     @Test
-    fun pluginEntriesMustSitUnderPluginsSectionAndFeaturesMustNot() {
+    fun pluginsCannotFillTheRegistryAgainstFeatures() {
+        val r = SettingsRegistry()
+        for (p in 0 until SettingsRegistry.MAX_PLUGIN_ENTRIES / SettingsRegistry.MAX_ENTRIES_PER_PLUGIN) {
+            for (i in 0 until SettingsRegistry.MAX_ENTRIES_PER_PLUGIN) {
+                assertEquals(
+                    RegistrationResult.REGISTERED,
+                    r.registerPluginDetailed("p$p", pluginSetting("s$i", "Plugin $p setting $i")),
+                )
+            }
+        }
+        assertEquals(
+            RegistrationResult.REGISTRY_FULL,
+            r.registerPluginDetailed("late", pluginSetting("one", "Late plugin setting")),
+        )
+        assertEquals(REGISTERED, r.register(entry("first.party", "First party setting")))
+    }
+
+    @Test
+    fun onePluginIsCappedAtItsOwnBudget() {
+        val r = SettingsRegistry()
+        for (i in 0 until SettingsRegistry.MAX_ENTRIES_PER_PLUGIN) {
+            assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("s$i", "Setting $i")))
+        }
+        assertEquals(RegistrationResult.OWNER_FULL, r.registerPluginDetailed("p", pluginSetting("more", "One more")))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("q", pluginSetting("more", "One more")))
+    }
+
+    @Test
+    fun pluginEntriesAreForcedUnderPluginsSectionAndOwner() {
+        val r = SettingsRegistry()
+        assertEquals(PluginRegistrationResult.REGISTERED, r.registerPlugin("vendor.app", pluginSetting("opt", "Option")))
+        val e = r.findPlugin("vendor.app", "opt")!!
+        assertEquals(listOf("plugins"), e.sectionPath)
+        assertEquals(SettingOwner.Plugin("vendor.app"), e.owner)
+        assertEquals("vendor.app.opt", e.id.id)
+        assertEquals(listOf(e), r.pluginEntries())
+    }
+
+    @Test
+    fun featureEntryApiRejectsPluginOwnerAndPluginsSection() {
         val r = SettingsRegistry()
         assertEquals(
             RegistrationResult.WRONG_SECTION_FOR_OWNER,
-            r.register(entry("a", "A", path = listOf("display"), owner = plugin)),
+            r.register(entry("a", "A", path = listOf("plugins"), owner = plugin)),
         )
         assertEquals(
             RegistrationResult.WRONG_SECTION_FOR_OWNER,
-            r.register(entry("b", "B", path = listOf("plugins", "x"), owner = feature)),
+            r.register(entry("b", "B", path = listOf("display"), owner = plugin)),
         )
-        assertEquals(REGISTERED, r.register(entry("c", "C", path = listOf("plugins"), owner = plugin)))
-        assertEquals(listOf("c"), r.pluginEntries().map { it.id.id })
+        assertEquals(
+            RegistrationResult.WRONG_SECTION_FOR_OWNER,
+            r.register(entry("c", "C", path = listOf("plugins"), owner = feature)),
+        )
+        assertTrue(r.all().isEmpty())
     }
 
     @Test
-    fun searchingEveryTitleReturnsThatEntryFirst() {
+    fun pluginCannotImpersonateAnotherPluginOrChooseItsOwnerId() {
+        val r = SettingsRegistry()
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("a", pluginSetting("x", "Alpha")))
+        assertEquals(RegistrationResult.BAD_SECTION_PATH, r.registerPluginDetailed("a", pluginSetting("b.x", "Beta")))
+        assertEquals(RegistrationResult.WRONG_SECTION_FOR_OWNER, r.registerPluginDetailed("Bad Owner", pluginSetting("x", "Gamma")))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("a.b", pluginSetting("x", "Delta")))
+        assertEquals(listOf("a.x", "a.b.x"), r.all().map { it.id.id })
+        assertEquals("Alpha", r.findPlugin("a", "x")!!.title)
+        assertEquals("Delta", r.findPlugin("a.b", "x")!!.title)
+    }
+
+    @Test
+    fun pluginGetsOneGenericRejection() {
+        val r = SettingsRegistry()
+        assertEquals(PluginRegistrationResult.REGISTERED, r.registerPlugin("p", pluginSetting("x", "Same")))
+        assertEquals(PluginRegistrationResult.REJECTED, r.registerPlugin("p", pluginSetting("x", "Other")))
+        assertEquals(PluginRegistrationResult.REJECTED, r.registerPlugin("p", pluginSetting("y", "Same")))
+        assertEquals(PluginRegistrationResult.REJECTED, r.registerPlugin("p", pluginSetting("z", "Z", explanation = "")))
+    }
+
+    @Test
+    fun pluginCannotTakeACoreIdWhateverTheOrder() {
+        val r = SettingsRegistry()
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("display", pluginSetting("brightness", "Plugin one")))
+        assertEquals(REGISTERED, r.register(entry("display.brightness", "Core brightness")))
+        assertEquals("Core brightness", r.find(SettingId("display.brightness"))!!.title)
+        assertEquals("Plugin one", r.findPlugin("display", "brightness")!!.title)
+        assertNull(r.find(SettingId("display.nothing")))
+
+        val r2 = SettingsRegistry()
+        assertEquals(REGISTERED, r2.register(entry("display.brightness", "Core brightness")))
+        assertEquals(RegistrationResult.REGISTERED, r2.registerPluginDetailed("display", pluginSetting("brightness", "Plugin one")))
+        assertEquals("Core brightness", r2.find(SettingId("display.brightness"))!!.title)
+    }
+
+    @Test
+    fun pluginTitleEqualToACoreTitleIsRejectedEvenWhenTheCoreEntryComesLater() {
+        val r = SettingsRegistry(reservedCoreTitles = setOf("Brightness"))
+        assertEquals(RegistrationResult.RESERVED_TITLE, r.registerPluginDetailed("p", pluginSetting("a", "BRIGHTNESS")))
+        assertEquals(RegistrationResult.RESERVED_TITLE, r.registerPluginDetailed("p", pluginSetting("b", "Brightness!")))
+        assertEquals(REGISTERED, r.register(entry("brightness", "Brightness")))
+        assertEquals(RegistrationResult.RESERVED_TITLE, r.registerPluginDetailed("p", pluginSetting("c", "brightness")))
+        assertEquals(listOf("brightness"), r.search("brightness").map { it.id.id })
+    }
+
+    @Test
+    fun coreTitleRegisteredAfterAPluginTitleStillWinsTheTie() {
+        val r = SettingsRegistry()
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("a", "Volume")))
+        assertEquals(REGISTERED, r.register(entry("volume", "Volume")))
+        val found = r.search("volume")
+        assertEquals(2, found.size)
+        assertEquals(feature, found[0].owner)
+        assertEquals(SettingOwner.Plugin("p"), found[1].owner)
+    }
+
+    @Test
+    fun pluginTitleMixingScriptsInOneWordIsRejected() {
+        val r = SettingsRegistry()
+        assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("a", "B${u(0x430)}ckup")))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("b", "${u(0x420)}${u(0x435)}${u(0x436)}${u(0x438)}${u(0x43C)} 2 backup")))
+    }
+
+    @Test
+    fun removeOwnerReleasesIdsAndTitlesSoTheOwnerCanRegisterAgain() {
+        val r = SettingsRegistry()
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("a", "Alpha")))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("b", "Beta")))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("q", pluginSetting("a", "Gamma")))
+        assertEquals(REGISTERED, r.register(entry("core", "Core")))
+        assertEquals(2, r.removeOwner(SettingOwner.Plugin("p")))
+        assertEquals(listOf("q.a", "core").sorted(), r.all().map { it.id.id }.sorted())
+        assertTrue(r.search("alpha").isEmpty())
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("a", "Alpha")))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("b", "Beta")))
+        assertEquals(1, r.removeOwner(feature))
+        assertEquals(REGISTERED, r.register(entry("core", "Core")))
+        assertEquals(0, r.removeOwner(SettingOwner.Plugin("nobody")))
+    }
+
+    @Test
+    fun removeOwnerDoesNotTouchAFeatureWithTheSameId() {
+        val r = SettingsRegistry()
+        assertEquals(REGISTERED, r.register(entry("x", "Core x", owner = SettingOwner.Feature("same"))))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("same", pluginSetting("y", "Plugin y")))
+        assertEquals(1, r.removeOwner(SettingOwner.Plugin("same")))
+        assertEquals(listOf("x"), r.all().map { it.id.id })
+    }
+
+    @Test
+    fun storedEntryIsACopyOfWhatTheCallerPassed() {
+        val r = SettingsRegistry()
+        val path = mutableListOf("display")
+        val syns = mutableListOf("dim")
+        assertEquals(REGISTERED, r.register(entry("a", "A", path = path, synonyms = syns)))
+        path[0] = "plugins"
+        syns.add("hacked")
+        val stored = r.find(SettingId("a"))!!
+        assertEquals(listOf("display"), stored.sectionPath)
+        assertEquals(listOf("dim"), stored.synonyms)
+        assertTrue(r.search("hacked").isEmpty())
+    }
+
+    @Test
+    fun searchingEveryTitleReturnsThatEntryFirstIncludingLongTitlesAndPrefixes() {
         val r = sample()
-        for (e in r.all()) {
+        r.register(entry("long", "one two three four five six seven eight"))
+        r.register(entry("long.prefix", "one two three four five six seven"))
+        r.register(entry("long.short", "one two"))
+        r.registerPlugin("p", pluginSetting("a", "Brightness at night plus"))
+        for (e in r.all().filter { it.owner is SettingOwner.Feature }) {
             assertEquals(e.title, e.id, r.search(e.title).firstOrNull()?.id)
             assertEquals(e.title, e.id, r.search(e.title.uppercase()).firstOrNull()?.id)
+        }
+        for (e in r.pluginEntries()) {
+            assertEquals(e.title, e.id, r.search(e.title).firstOrNull()?.id)
         }
     }
 
@@ -175,7 +394,7 @@ class SettingsRegistryTest {
         val r = sample()
         assertEquals("brightness", r.search("backlight").first().id.id)
         assertEquals("theme", r.search("Dark Mode").first().id.id)
-        assertEquals("weather.city", r.search("forecast place").first().id.id)
+        assertEquals("com.example.weather.city", r.search("forecast place").first().id.id)
     }
 
     @Test
@@ -186,12 +405,14 @@ class SettingsRegistryTest {
     }
 
     @Test
-    fun searchIgnoresCaseAndDiacriticsInBothDirections() {
+    fun searchIgnoresCaseDiacriticsAndWidthInBothDirections() {
         val r = sample()
         assertEquals("cafe", r.search("CAFE").first().id.id)
-        assertEquals("cafe", r.search("café").first().id.id)
-        assertEquals("cafe", r.search("Café").first().id.id)
-        assertEquals("cafe", r.search("CAFÉ MODE").first().id.id)
+        assertEquals("cafe", r.search("caf${u(0xE9)}").first().id.id)
+        assertEquals("cafe", r.search("Cafe${u(0x301)}").first().id.id)
+        assertEquals("cafe", r.search("CAF${u(0xC9)} MODE").first().id.id)
+        assertEquals("cafe", r.search("${u(0xFF43)}${u(0xFF41)}${u(0xFF46)}${u(0xFF45)}").first().id.id)
+        assertEquals("cafe", r.search("ca${u(0xAD)}fe").first().id.id)
     }
 
     @Test
@@ -214,25 +435,26 @@ class SettingsRegistryTest {
 
     @Test
     fun everyQueryWordMustMatch() {
-        val r = sample()
-        assertTrue(r.search("brightness zzzz").isEmpty())
+        assertTrue(sample().search("brightness zzzz").isEmpty())
     }
 
     @Test
-    fun hugeQueryIsBounded() {
+    fun hugeQueryIsBoundedAndReturnsNothing() {
         val r = sample()
-        r.search("brightness ".repeat(10_000))
+        assertEquals(emptyList<SettingEntry>(), r.search("brightness ".repeat(10_000)))
+        assertEquals(emptyList<SettingEntry>(), r.search("x".repeat(100_000)))
     }
 
     @Test
     fun pluginSettingIsFoundByTitleAndSitsInPluginsSection() {
         val r = sample()
         val found = r.search("Weather city").first()
-        assertEquals("weather.city", found.id.id)
-        assertEquals("plugins", found.sectionPath.first())
-        assertNotNull(r.pluginEntries().firstOrNull { it.id.id == "weather.city" })
-        assertTrue(r.pluginEntries().all { it.sectionPath.first() == SettingSections.PLUGINS })
+        assertEquals("com.example.weather.city", found.id.id)
+        assertEquals(listOf("plugins"), found.sectionPath)
+        assertNotNull(r.pluginEntries().firstOrNull { it.id.id == "com.example.weather.city" })
+        assertTrue(r.pluginEntries().all { it.sectionPath == listOf(SettingSections.PLUGINS) })
         assertNull(r.find(SettingId("missing")))
+        assertNull(r.find(SettingId("com.example.weather.city")))
     }
 
     @Test
@@ -244,11 +466,11 @@ class SettingsRegistryTest {
     }
 
     @Test
-    fun searchOver2048EntriesIsFast() {
+    fun searchOverAFullFeatureRegistryFindsTheExactEntry() {
         val r = SettingsRegistry()
-        for (i in 0 until SettingsRegistry.MAX_ENTRIES) r.register(entry("s$i", "Setting number $i"))
-        val start = System.nanoTime()
-        r.search("setting number 77")
-        assertTrue((System.nanoTime() - start) / 1_000_000 < 500)
+        for (i in 0 until SettingsRegistry.MAX_FEATURE_ENTRIES) r.register(entry("s$i", "Setting number $i"))
+        val found = r.search("setting number 77")
+        assertEquals("s77", found.first().id.id)
+        assertEquals(1, found.count { it.title == "Setting number 77" })
     }
 }

@@ -7,18 +7,44 @@ import org.junit.Test
 class SearchTextTest {
     @Test
     fun foldsCaseAndDiacritics() {
-        assertEquals("e", SearchText.fold("É"))
-        assertEquals("cafe", SearchText.fold("Café"))
+        assertEquals("e", SearchText.fold("${u(0xC9)}"))
+        assertEquals("cafe", SearchText.fold("Caf${u(0xE9)}"))
     }
 
     @Test
     fun cyrillicYoFoldsToYe() {
-        assertEquals(SearchText.fold("е"), SearchText.fold("ё"))
+        assertEquals(SearchText.fold("${u(0x435)}"), SearchText.fold("${u(0x451)}"))
     }
 
     @Test
-    fun turkishCapitalDottedIFoldsToPlainI() {
-        assertEquals("i", SearchText.fold("İ"))
+    fun turkishDottedAndDotlessIFoldToPlainI() {
+        assertEquals("i", SearchText.fold("${u(0x130)}"))
+        assertEquals("i", SearchText.fold("${u(0x131)}"))
+    }
+
+    @Test
+    fun sharpSFoldsToSs() {
+        assertEquals("strasse", SearchText.fold("Stra${u(0xDF)}e"))
+        assertEquals("strasse", SearchText.fold("STRA${u(0x1E9E)}E"))
+    }
+
+    @Test
+    fun fullwidthLettersFoldToAscii() {
+        assertEquals("abc1", SearchText.fold("${u(0xFF21)}${u(0xFF22)}${u(0xFF43)}${u(0xFF11)}"))
+    }
+
+    @Test
+    fun softHyphenAndZeroWidthInsideAWordAreDropped() {
+        assertEquals(listOf("brightness"), SearchText.words("bright${u(0xAD)}ness"))
+        assertEquals(listOf("brightness"), SearchText.words("bright${u(0x200B)}ness"))
+        assertEquals(listOf("brightness"), SearchText.words("bright${u(0x200D)}${u(0x202E)}ness${u(0x2060)}"))
+    }
+
+    @Test
+    fun supplementaryCodePointsAreKeptWhole() {
+        val gothic = "${u(0x10330)}"
+        assertEquals(listOf(gothic), SearchText.words(gothic))
+        assertEquals(listOf("a", gothic), SearchText.words("a $gothic"))
     }
 
     @Test
@@ -28,8 +54,10 @@ class SearchTextTest {
     }
 
     @Test
-    fun inputIsCapped() {
+    fun inputIsCappedByCodePoints() {
         val long = "a".repeat(SearchText.MAX_INPUT_LENGTH * 4)
         assertEquals(SearchText.MAX_INPUT_LENGTH, SearchText.fold(long).length)
+        val pairs = "${u(0x10330)}".repeat(SearchText.MAX_INPUT_LENGTH * 4)
+        assertEquals(SearchText.MAX_INPUT_LENGTH * 2, SearchText.fold(pairs).length)
     }
 }

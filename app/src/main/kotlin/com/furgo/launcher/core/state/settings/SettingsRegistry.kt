@@ -2,12 +2,14 @@ package com.furgo.launcher.core.state.settings
 
 import com.furgo.launcher.core.common.SearchText
 
-/** The answer of [SettingsRegistry.register]. */
+/** The answer of [SettingsRegistry.register] for first-party callers. */
 enum class RegistrationResult {
     REGISTERED,
     DUPLICATE_ID,
     DUPLICATE_TITLE,
+    RESERVED_TITLE,
     REGISTRY_FULL,
+    OWNER_FULL,
     BAD_SECTION_PATH,
     TOO_DEEP,
     BAD_TITLE,
@@ -16,9 +18,12 @@ enum class RegistrationResult {
     WRONG_SECTION_FOR_OWNER,
 }
 
+/** The only answers a plugin gets, so a plugin learns nothing about other entries. */
+enum class PluginRegistrationResult { REGISTERED, REJECTED }
+
 /** Section ids the registry itself knows. */
 object SettingSections {
-    /** Every plugin setting lives under this root section (REQ-CORE-051). Launcher features cannot use it. */
+    /** Every plugin setting lives under this section (REQ-CORE-051). Launcher features cannot use it. */
     const val PLUGINS = "plugins"
 }
 
@@ -26,98 +31,218 @@ object SettingSections {
  * Where every domain registers its settings (REQ-CORE-050, REQ-CORE-051). Settings screens read it;
  * values are stored elsewhere.
  *
- * An entry is accepted only when: its id is new and its folded title is new (so searching a title
- * returns that entry first); its section path has one or two valid ids; title and explanation are
- * non-blank single lines within their caps; synonyms are within their caps; plugin entries sit under
- * [SettingSections.PLUGINS] and feature entries do not. Registration never throws for entry content.
+ * Two entry points:
+ * - [register] is for launcher features. Their entries live in the feature namespace.
+ * - [registerPlugin] is for plugins. The caller passes the owner id it verified; the registry builds the
+ *   id, the section (exactly `["plugins"]`) and the owner, and returns only a generic answer.
+ *
+ * Plugin entries live in their own namespace, so a plugin can never take a feature id, and
+ * [find] never returns a plugin entry. A plugin title that folds equal to a feature title (registered
+ * now or later, or one of [reservedCoreTitles]) is rejected when it is registered; a feature title
+ * registered after a plugin title wins ties in search. Budgets: [MAX_FEATURE_ENTRIES] for features and
+ * [MAX_PLUGIN_ENTRIES] for plugins together, [MAX_ENTRIES_PER_PLUGIN] for each plugin, so plugins cannot
+ * make a feature registration fail.
+ *
+ * Accepted entries: new id, folded title unique in its namespace, a single category id as section path
+ * (one level: the root lists categories, each opens one screen, REQ-UX-130), titles of at most
+ * [SettingsRegistry.MAX_QUERY_WORDS] words, text without control, format or separator characters, and a
+ * letter or digit in title, explanation and synonyms. Titles of plugin entries must not mix scripts
+ * inside one word. Lookalike letters from another script are not detected. Content never throws.
  *
  * Thread-safe.
  */
-class SettingsRegistry {
-    private val lock = Any()
-    private val entries = LinkedHashMap<SettingId, SettingEntry>()
-    private val titles = HashSet<String>()
+class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
+    private class Stored(
+        val entry: SettingEntry,
+        val titlePhrase: String,
+        val titleWords: List<String>,
+        val synonymWords: List<List<String>>,
+        val explanationWords: List<String>,
+    ) {
+        val isPlugin get() = entry.owner is SettingOwner.Plugin
+    }
 
-    fun register(entry: SettingEntry): RegistrationResult = synchronized(lock) {
-        val problem = validate(entry)
-        if (problem != null) return problem
-        if (entry.id in entries) return RegistrationResult.DUPLICATE_ID
-        val folded = foldedTitle(entry.title)
-        if (folded in titles) return RegistrationResult.DUPLICATE_TITLE
-        if (entries.size >= MAX_ENTRIES) return RegistrationResult.REGISTRY_FULL
-        entries[entry.id] = entry
-        titles.add(folded)
-        RegistrationResult.REGISTERED
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, Stored>()
+    private val featureTitles = HashSet<String>()
+    private val pluginTitles = HashSet<String>()
+    private val reserved = reservedCoreTitles.map { foldedTitle(it) }.filter { it.isNotEmpty() }.toSet()
+
+    /** Registers a launcher feature's setting. The owner must be a [SettingOwner.Feature]. */
+    fun register(entry: SettingEntry): RegistrationResult {
+        val copy = entry.copy(sectionPath = entry.sectionPath.toList(), synonyms = entry.synonyms.toList())
+        return synchronized(lock) {
+            if (copy.owner !is SettingOwner.Feature) return@synchronized RegistrationResult.WRONG_SECTION_FOR_OWNER
+            val path = copy.sectionPath
+            if (path.isEmpty() || path.any { !isValidSettingsId(it) }) return@synchronized RegistrationResult.BAD_SECTION_PATH
+            if (path.size > MAX_DEPTH) return@synchronized RegistrationResult.TOO_DEEP
+            if (path.first() == SettingSections.PLUGINS) return@synchronized RegistrationResult.WRONG_SECTION_FOR_OWNER
+            store(copy, copy.id.id, featureTitles, MAX_FEATURE_ENTRIES, perOwner = Int.MAX_VALUE)
+        }
+    }
+
+    /**
+     * Registers a plugin's setting. [ownerId] must come from the caller's verified identity.
+     * Never throws for plugin-derived content.
+     */
+    fun registerPlugin(ownerId: String, setting: PluginSetting): PluginRegistrationResult =
+        if (registerPluginDetailed(ownerId, setting) == RegistrationResult.REGISTERED) {
+            PluginRegistrationResult.REGISTERED
+        } else {
+            PluginRegistrationResult.REJECTED
+        }
+
+    internal fun registerPluginDetailed(ownerId: String, setting: PluginSetting): RegistrationResult {
+        val owner = SettingOwner.Plugin.ofOrNull(ownerId) ?: return RegistrationResult.WRONG_SECTION_FOR_OWNER
+        if (setting.localId.contains('.')) return RegistrationResult.BAD_SECTION_PATH
+        val id = SettingId.ofOrNull("$ownerId.${setting.localId}") ?: return RegistrationResult.BAD_SECTION_PATH
+        val entry = SettingEntry(
+            id, listOf(SettingSections.PLUGINS), setting.title, setting.explanation, setting.synonyms.toList(), owner,
+        )
+        return synchronized(lock) {
+            if (!hasSingleScriptWords(entry.title)) return@synchronized RegistrationResult.BAD_TITLE
+            store(entry, "plugin:" + id.id, pluginTitles, MAX_PLUGIN_ENTRIES, MAX_ENTRIES_PER_PLUGIN)
+        }
+    }
+
+    /**
+     * Removes every entry of [owner] and releases their ids and titles, so the owner can register again
+     * (an uninstall, then a reinstall). Returns how many entries went.
+     */
+    fun removeOwner(owner: SettingOwner): Int = synchronized(lock) {
+        val doomed = entries.entries.filter { it.value.entry.owner == owner }
+        for ((key, stored) in doomed) {
+            entries.remove(key)
+            (if (stored.isPlugin) pluginTitles else featureTitles).remove(stored.titlePhrase)
+        }
+        doomed.size
     }
 
     /** Every entry, in registration order. */
-    fun all(): List<SettingEntry> = synchronized(lock) { entries.values.toList() }
+    fun all(): List<SettingEntry> = synchronized(lock) { entries.values.map { it.entry } }
 
-    fun find(id: SettingId): SettingEntry? = synchronized(lock) { entries[id] }
+    /** The feature entry with [id], never a plugin entry. */
+    fun find(id: SettingId): SettingEntry? = synchronized(lock) { entries[id.id]?.entry }
+
+    /** The plugin entry of [ownerId] with the built id `ownerId.localId`. */
+    fun findPlugin(ownerId: String, localId: String): SettingEntry? =
+        synchronized(lock) { entries["plugin:$ownerId.$localId"]?.entry }
 
     /** The entries owned by plugins, all under [SettingSections.PLUGINS]. */
     fun pluginEntries(): List<SettingEntry> = all().filter { it.owner is SettingOwner.Plugin }
 
     /**
-     * Entries that match [query], best first (REQ-CORE-051). Case- and diacritic-insensitive. Every query
-     * word must start a word of the title, a synonym or the explanation. Order: title equal to the query,
-     * title starts with it, all words in the title, a synonym equal to it, all words in title and
-     * synonyms, then anywhere. Ties keep registration order. A blank query returns nothing.
+     * Entries that match [query], best first (REQ-CORE-051). Case-, diacritic- and width-insensitive. Every
+     * query word must start a word of the title, a synonym or the explanation. Order: title equal to the
+     * query, title starts with it, all words in the title, a synonym equal to it, all words in title and
+     * synonyms, then anywhere. Within one rank a feature entry comes before a plugin entry, then
+     * registration order. A blank query, or one of more than [MAX_QUERY_WORDS] words, returns nothing.
      */
     fun search(query: String): List<SettingEntry> {
-        val queryWords = SearchText.words(query).take(MAX_QUERY_WORDS)
-        if (queryWords.isEmpty()) return emptyList()
+        val queryWords = SearchText.words(query)
+        if (queryWords.isEmpty() || queryWords.size > MAX_QUERY_WORDS) return emptyList()
         val phrase = queryWords.joinToString(" ")
-        val scored = ArrayList<Pair<Int, SettingEntry>>()
-        for (entry in all()) {
-            val tier = tierOf(entry, queryWords, phrase) ?: continue
-            scored.add(tier to entry)
+        val snapshot = synchronized(lock) { entries.values.toList() }
+        val scored = ArrayList<Pair<Stored, Int>>()
+        for (stored in snapshot) {
+            val tier = tierOf(stored, queryWords, phrase) ?: continue
+            scored.add(stored to tier)
         }
-        return scored.sortedBy { it.first }.map { it.second }
+        return scored
+            .sortedWith(compareBy<Pair<Stored, Int>>({ it.second }, { if (it.first.isPlugin) 1 else 0 }))
+            .map { it.first.entry }
     }
 
-    private fun tierOf(entry: SettingEntry, queryWords: List<String>, phrase: String): Int? {
-        val title = SearchText.words(entry.title)
-        val titlePhrase = title.joinToString(" ")
-        val synonyms = entry.synonyms.map { SearchText.words(it) }
-        val synonymWords = synonyms.flatten()
-        return when {
-            titlePhrase == phrase -> 0
-            titlePhrase.startsWith(phrase) -> 1
-            covered(queryWords, title) -> 2
-            synonyms.any { it.joinToString(" ") == phrase } -> 3
-            covered(queryWords, title + synonymWords) -> 4
-            covered(queryWords, title + synonymWords + SearchText.words(entry.explanation)) -> 5
-            else -> null
-        }
+    private fun tierOf(s: Stored, queryWords: List<String>, phrase: String): Int? = when {
+        s.titlePhrase == phrase -> 0
+        s.titlePhrase.startsWith(phrase) -> 1
+        covered(queryWords, s.titleWords) -> 2
+        s.synonymWords.any { it.joinToString(" ") == phrase } -> 3
+        covered(queryWords, s.titleWords + s.synonymWords.flatten()) -> 4
+        covered(queryWords, s.titleWords + s.synonymWords.flatten() + s.explanationWords) -> 5
+        else -> null
     }
 
     private fun covered(queryWords: List<String>, words: List<String>): Boolean =
         queryWords.all { q -> words.any { it.startsWith(q) } }
 
-    private fun validate(entry: SettingEntry): RegistrationResult? {
-        val path = entry.sectionPath
-        if (path.isEmpty() || path.any { !isValidSettingsId(it) }) return RegistrationResult.BAD_SECTION_PATH
-        if (path.size > MAX_DEPTH) return RegistrationResult.TOO_DEEP
-        val inPlugins = path.first() == SettingSections.PLUGINS
-        if ((entry.owner is SettingOwner.Plugin) != inPlugins) return RegistrationResult.WRONG_SECTION_FOR_OWNER
-        if (!isLine(entry.title, MAX_TITLE_LENGTH) || foldedTitle(entry.title).isEmpty()) return RegistrationResult.BAD_TITLE
-        if (!isLine(entry.explanation, MAX_EXPLANATION_LENGTH)) return RegistrationResult.NO_EXPLANATION
-        if (entry.synonyms.size > MAX_SYNONYMS || entry.synonyms.any { !isLine(it, MAX_SYNONYM_LENGTH) }) {
-            return RegistrationResult.BAD_SYNONYMS
+    /** Caller holds [lock]. */
+    private fun store(
+        entry: SettingEntry,
+        key: String,
+        namespaceTitles: HashSet<String>,
+        namespaceCap: Int,
+        perOwner: Int,
+    ): RegistrationResult {
+        val titleWords = SearchText.words(entry.title)
+        if (!isLine(entry.title, MAX_TITLE_LENGTH) || titleWords.isEmpty() || titleWords.size > MAX_QUERY_WORDS) {
+            return RegistrationResult.BAD_TITLE
         }
-        return null
+        val explanationWords = SearchText.words(entry.explanation)
+        if (!isLine(entry.explanation, MAX_EXPLANATION_LENGTH) || explanationWords.isEmpty()) {
+            return RegistrationResult.NO_EXPLANATION
+        }
+        if (entry.synonyms.size > MAX_SYNONYMS) return RegistrationResult.BAD_SYNONYMS
+        val synonymWords = entry.synonyms.map { syn ->
+            val w = SearchText.words(syn)
+            if (!isLine(syn, MAX_SYNONYM_LENGTH) || w.isEmpty() || w.size > MAX_QUERY_WORDS) {
+                return RegistrationResult.BAD_SYNONYMS
+            }
+            w
+        }
+        if (key in entries) return RegistrationResult.DUPLICATE_ID
+        val phrase = titleWords.joinToString(" ")
+        if (entry.owner is SettingOwner.Plugin && (phrase in featureTitles || phrase in reserved)) {
+            return RegistrationResult.RESERVED_TITLE
+        }
+        if (phrase in namespaceTitles) return RegistrationResult.DUPLICATE_TITLE
+        val inNamespace = entries.values.count { it.isPlugin == (entry.owner is SettingOwner.Plugin) }
+        if (inNamespace >= namespaceCap) return RegistrationResult.REGISTRY_FULL
+        if (entries.values.count { it.entry.owner == entry.owner } >= perOwner) return RegistrationResult.OWNER_FULL
+        entries[key] = Stored(entry, phrase, titleWords, synonymWords, explanationWords)
+        namespaceTitles.add(phrase)
+        return RegistrationResult.REGISTERED
     }
 
     private fun foldedTitle(title: String): String = SearchText.words(title).joinToString(" ")
 
-    private fun isLine(text: String, max: Int): Boolean =
-        text.isNotBlank() && text.length <= max && text.none { it == '\n' || it == '\r' || it == ' ' || it == ' ' }
+    private fun isLine(text: String, max: Int): Boolean {
+        if (text.isBlank() || text.length > max) return false
+        var hasLetterOrDigit = false
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            when (Character.getType(cp).toByte()) {
+                Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
+                Character.UNASSIGNED, Character.PRIVATE_USE, Character.SURROGATE -> return false
+            }
+            if (Character.isLetterOrDigit(cp)) hasLetterOrDigit = true
+            i += Character.charCount(cp)
+        }
+        return hasLetterOrDigit
+    }
+
+    private fun hasSingleScriptWords(title: String): Boolean = SearchText.words(title).all { word ->
+        val scripts = HashSet<Character.UnicodeScript>()
+        var i = 0
+        while (i < word.length) {
+            val cp = word.codePointAt(i)
+            if (Character.isLetter(cp)) {
+                val script = Character.UnicodeScript.of(cp)
+                if (script != Character.UnicodeScript.COMMON && script != Character.UnicodeScript.INHERITED) scripts.add(script)
+            }
+            i += Character.charCount(cp)
+        }
+        scripts.size <= 1
+    }
 
     companion object {
-        /** Levels below the settings root (REQ-CORE-050). */
-        const val MAX_DEPTH = 2
-        const val MAX_ENTRIES = 2048
+        /** Levels below the settings root: the category id only (REQ-CORE-050, REQ-UX-130). */
+        const val MAX_DEPTH = 1
+        const val MAX_FEATURE_ENTRIES = 1024
+        const val MAX_PLUGIN_ENTRIES = 1024
+        const val MAX_ENTRIES_PER_PLUGIN = 64
+        const val MAX_ENTRIES = MAX_FEATURE_ENTRIES + MAX_PLUGIN_ENTRIES
         const val MAX_TITLE_LENGTH = 80
         const val MAX_EXPLANATION_LENGTH = 200
         const val MAX_SYNONYMS = 16
