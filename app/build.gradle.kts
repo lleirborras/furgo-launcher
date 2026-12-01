@@ -140,7 +140,8 @@ val denylistScriptForTests = rootProject.file("build-logic/dependency-denylist.g
 val denylistGradleHome = gradle.gradleHomeDir
 val denylistTmp = layout.buildDirectory.dir("tmp/denylist")
 // The build tasks whose dependency closure contains the check, read from the real task graph.
-val denylistWiring = provider {
+// Computed once when the task graph is ready (see the T-006 block): walking assemble<Variant> later fails once the APK artifact is realized.
+val denylistWiring = lazy {
     fun reachesCheck(start: String): Boolean {
         val todo = ArrayDeque<Task>().apply { tasks.findByName(start)?.let { add(it) } }
         val seen = mutableSetOf<Task>()
@@ -153,7 +154,7 @@ val denylistWiring = provider {
         return false
     }
     listOf("assembleDebug", "assembleRelease", "lint", "testDebugUnitTest").filter(::reachesCheck).joinToString(",")
-}
+}.let { l -> provider { l.value } }
 tasks.withType<Test>().configureEach {
     inputs.files(denylistFileForTests, denylistScriptForTests).withPropertyName("denylistBuildLogic").withPathSensitivity(PathSensitivity.NONE)
     inputs.property("denylistWiring", denylistWiring)
@@ -194,7 +195,8 @@ val apkSizeTmp = layout.buildDirectory.dir("tmp/apk-size")
 val apkSizeNfr = rootProject.file("docs/specs/non-functional.md")
 val apkSizeArch = rootProject.file("docs/specs/architecture.md")
 // One entry per check<Variant>ApkSize task: name, whether assemble<Variant> and `check` reach it, and its input paths.
-val apkSizeWiring = provider {
+// Computed once when the task graph is ready (see the T-006 block).
+val apkSizeWiring = lazy {
     fun reaches(start: String, target: Task): Boolean {
         val todo = ArrayDeque<Task>().apply { tasks.findByName(start)?.let { add(it) } }
         val seen = mutableSetOf<Task>()
@@ -237,7 +239,7 @@ val apkSizeWiring = provider {
             "inputs=" + t.inputs.files.files.joinToString("|") { rel(it) },
         ).joinToString("##")
     }
-}
+}.let { l -> provider { l.value } }
 // Only the unit-test tasks: other Test tasks (a later harness-free check, for one) must not be invalidated by these inputs.
 tasks.withType<Test>().matching { it.name.matches(Regex("test.+UnitTest")) }.configureEach {
     inputs.files(apkSizeBudgetFile, apkSizeScript, apkSizeNfr, apkSizeArch).withPropertyName("apkSizeBuildLogic").withPathSensitivity(PathSensitivity.NONE)
@@ -257,3 +259,253 @@ tasks.withType<Test>().matching { it.name.matches(Regex("test.+UnitTest")) }.con
     )
 }
 // END T-007 release APK size check
+
+// BEGIN T-006 harness-free release (REQ-ENG-014). Own block: keep edits from other slices outside it.
+// checkReleaseHarnessFree inspects what ships: the built APK of every build type except debug (dex classes, packaged manifest,
+// resource table, assets and entry names), the merged manifest, the source-set manifests, first-party resource names and the resolved
+// runtime classpath. The rules are in build-logic/harness-rules.txt (human-reviewed); the code is in the test source set
+// (harness/ReleaseHarnessScanner.kt). The task runs only ReleaseHarnessFreeTest on real artifacts and checks its own wiring.
+val harnessRulesFile = rootProject.file("build-logic/harness-rules.txt")
+val harnessVariantNames = mutableListOf<String>()
+val harnessUnitTestTaskNames = mutableListOf<String>()
+val harnessFactSources = linkedMapOf<String, Provider<String>>()
+val harnessFactsDir = layout.buildDirectory.dir("harness")
+val harnessSrcDir = layout.projectDirectory.dir("src")
+val harnessCheckName = "checkReleaseHarnessFree"
+val harnessUnitTestName = Regex("test.+UnitTest")
+
+// AGP creates the unit-test task after this script is evaluated, so it is looked up lazily, by variant (not by the name testDebugUnitTest).
+val harnessUnitTest = provider {
+    val name = harnessUnitTestTaskNames.sorted().firstOrNull() ?: throw GradleException("AGP reported no variant with a unit-test component; the harness check has no test classpath")
+    tasks.getByName(name) as Test
+}
+
+// Wiring of the check, read from the real task graph when the graph is ready (see the end of this block; same idea as T-005 denylistWiring).
+val harnessWiring = lazy {
+    val checkTask = tasks.getByName(harnessCheckName)
+    fun reaches(name: String): Boolean {
+        val todo = ArrayDeque<Task>().apply { tasks.findByName(name)?.let { add(it) } }
+        val seen = mutableSetOf<Task>()
+        while (todo.isNotEmpty()) {
+            val t = todo.removeFirst()
+            if (!seen.add(t)) continue
+            if (t === checkTask) return@reaches true
+            todo.addAll(t.taskDependencies.getDependencies(t))
+            todo.addAll(t.finalizedBy.getDependencies(t))
+        }
+        return@reaches false
+    }
+    val lines = mutableListOf<String>()
+    for (v in harnessVariantNames.sorted()) {
+        val cap = v.replaceFirstChar { it.uppercase() }
+        listOf("assemble$cap", "package$cap", "bundle$cap").forEach { lines += "reaches.$it=${reaches(it)}" }
+    }
+    lines += "reaches.check=${reaches("check")}"
+    lines += "task.enabled=${checkTask.enabled}"
+    val onlyIf = (checkTask as org.gradle.api.internal.TaskInternal).onlyIf
+    lines += "task.onlyIf=" + onlyIf.javaClass.name + ":" + ((onlyIf as? org.gradle.api.specs.CompositeSpec<*>)?.specs?.joinToString(",") { it.javaClass.name } ?: "")
+    lines += "task.actions=" + checkTask.actions.joinToString(";") { it.javaClass.name }
+    lines += "task.class=" + checkTask.javaClass.name
+    lines += "task.isTest=${checkTask is Test}"
+    lines += "task.ignoreFailures=${(checkTask as Test).ignoreFailures}"
+    lines += "task.includes=" + checkTask.filter.includePatterns.sorted().joinToString(",")
+    lines += "task.excludes=" + checkTask.filter.excludePatterns.sorted().joinToString(",")
+    // Read when the graph is ready, before compilation: only the configured directories are known; verifyHarnessResults proves the tests ran.
+    lines += "task.testClassesDirsNonEmpty=${checkTask.testClassesDirs.files.isNotEmpty()}"
+    lines += "task.maxHeap=${checkTask.maxHeapSize}"
+    // The finalizer that reads the result files is pinned too: finalizer of the check, enabled, built-in onlyIf only, one plain action.
+    val verify = tasks.getByName("verifyHarnessResults")
+    lines += "verify.finalizerOfCheck=${checkTask.finalizedBy.getDependencies(checkTask).contains(verify)}"
+    lines += "verify.enabled=${verify.enabled}"
+    lines += "verify.onlyIf=" + (verify as org.gradle.api.internal.TaskInternal).onlyIf.javaClass.name + ":" + ((verify.onlyIf as? org.gradle.api.specs.CompositeSpec<*>)?.specs?.joinToString(",") { it.javaClass.name } ?: "")
+    lines += "verify.class=" + verify.javaClass.name
+    lines += "verify.actions=" + verify.actions.joinToString(";") { it.javaClass.name }
+    lines += "unitTestTask.found=${harnessUnitTestTaskNames.isNotEmpty()}"
+    lines.joinToString("\n")
+}.let { l -> provider { l.value } }
+
+// Facts about a resolved runtime classpath, one line each; the format is documented in ClasspathFacts.
+// The runtime configuration is resolved when Gradle snapshots the task inputs, so a changed dependency reruns the check.
+fun harnessClasspathFacts(configuration: Configuration): List<String> {
+    fun idOf(id: org.gradle.api.artifacts.component.ComponentIdentifier): String = when (id) {
+        is org.gradle.api.artifacts.component.ProjectComponentIdentifier -> "project ${id.projectPath}"
+        is org.gradle.api.artifacts.component.ModuleComponentIdentifier -> "${id.group}:${id.module}:${id.version}"
+        else -> id.displayName
+    }
+    val facts = mutableListOf<String>()
+    val result = configuration.incoming.resolutionResult
+    facts += "root:" + idOf(result.root.id)
+    for (component in result.allComponents) {
+        val id = idOf(component.id)
+        facts += "component:$id"
+        for (variant in component.variants) {
+            facts += "variant:$id|${variant.displayName}"
+            variant.capabilities.forEach { facts += "capability:$id|${it.group}:${it.name}:${it.version}" }
+        }
+    }
+    configuration.incoming.artifactView { lenient(false) }.artifacts.artifacts.forEach { facts += "artifact:${idOf(it.id.componentIdentifier)}|${it.file.name}" }
+    for (dependency in configuration.allDependencies) {
+        val id = when (dependency) {
+            is ProjectDependency -> "project ${dependency.path}"
+            else -> "${dependency.group.orEmpty()}:${dependency.name}"
+        }
+        val capabilities = (dependency as? ModuleDependency)?.requestedCapabilities.orEmpty()
+        if (capabilities.isEmpty()) facts += "declared:$id|" else capabilities.forEach { facts += "declared:$id|${it.group}:${it.name}" }
+        (dependency as? ModuleDependency)?.artifacts?.forEach { a -> a.classifier?.let { facts += "declared:$id|$it" } }
+    }
+    return facts
+}
+
+// Writes the resolved classpath and the wiring as files, so that no JVM argument carries them (one argument is limited to about 128 KB on Linux).
+val writeHarnessFacts = tasks.register("writeHarnessFacts") {
+    description = "Writes the release runtime classpath facts and the check wiring for $harnessCheckName."
+    notCompatibleWithConfigurationCache("resolves configurations and reads the task graph at execution time")
+    val dir = harnessFactsDir
+    outputs.dir(dir)
+    inputs.property("harnessWiring", harnessWiring)
+    // Always runs (every release build task and every unit-test task depends on it), so the checks below see every invocation.
+    outputs.upToDateWhen { false }
+    val results = layout.buildDirectory.dir("test-results/$harnessCheckName")
+    doLast {
+        // A release build task without the check in the graph (-x checkReleaseHarnessFree, also abbreviated) fails here, live, not from a cached string.
+        val releaseTasks = harnessVariantNames.flatMap { v -> val cap = v.replaceFirstChar { it.uppercase() }; listOf("assemble$cap", "package$cap", "bundle$cap") }.toSet()
+        val graph = gradle.taskGraph
+        if (graph.allTasks.any { it.name in releaseTasks } && !graph.hasTask(tasks.getByName(harnessCheckName))) {
+            throw GradleException("A release build task is scheduled but $harnessCheckName is not (excluded with -x?). Refusing to build a release without the harness check.")
+        }
+        // Stale result files from an earlier run must not be readable by verifyHarnessResults.
+        results.get().asFile.deleteRecursively()
+        val out = dir.get().asFile.also { it.deleteRecursively(); it.mkdirs() }
+        harnessFactSources.forEach { (name, text) -> File(out, "classpath-$name.txt").writeText(text.get()) }
+        File(out, "wiring.txt").writeText(harnessWiring.get())
+    }
+}
+
+// Runs after the check, pass or fail, and reads its result files: a check that ignored failures, ran no test or was filtered still fails here.
+val verifyHarnessResults = tasks.register("verifyHarnessResults") {
+    description = "Verifies the result files of $harnessCheckName (tests ran, none failed or skipped)."
+    val results = layout.buildDirectory.dir("test-results/$harnessCheckName")
+    inputs.dir(results).optional()
+    outputs.upToDateWhen { false }
+    doLast {
+        // The check must have run, or be legitimately up to date or restored from the cache; a skipped (disabled, onlyIf) or unscheduled check fails.
+        val state = tasks.getByName(harnessCheckName).state
+        val ran = if (state.skipped) state.skipMessage in setOf("UP-TO-DATE", "FROM-CACHE") else state.executed
+        if (!ran) throw GradleException("$harnessCheckName did not run (executed=${state.executed}, skipped=${state.skipped}, skipMessage=${state.skipMessage}); refusing to pass")
+        val dir = results.get().asFile
+        val expected = mapOf("com.furgo.launcher.harness.ReleaseHarnessFreeTest" to 2, "com.furgo.launcher.harness.HarnessWiringTest" to 1)
+        for ((cls, min) in expected) {
+            val f = File(dir, "TEST-$cls.xml")
+            if (!f.isFile) throw GradleException("$harnessCheckName produced no result file for $cls ($f)")
+            val root = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                .newDocumentBuilder().parse(f).documentElement
+            fun n(a: String) = root.getAttribute(a).toIntOrNull() ?: throw GradleException("$f has no numeric '$a'")
+            if (n("tests") < min || n("failures") != 0 || n("errors") != 0 || n("skipped") != 0) {
+                throw GradleException("$cls: tests=${n("tests")} (need >= $min), failures=${n("failures")}, errors=${n("errors")}, skipped=${n("skipped")}")
+            }
+        }
+    }
+}
+
+tasks.register<Test>(harnessCheckName) {
+    finalizedBy(verifyHarnessResults)
+    group = "verification"
+    description = "Fails when test harness, fixtures, the fault plugin or debug-only components reach a release build (REQ-ENG-014)."
+    dependsOn(writeHarnessFacts)
+    testClassesDirs = files(harnessUnitTest.map { it.testClassesDirs })
+    classpath = files(harnessUnitTest.map { it.classpath })
+    javaLauncher.set(harnessUnitTest.flatMap { it.javaLauncher })
+    filter {
+        includeTestsMatching("com.furgo.launcher.harness.ReleaseHarnessFreeTest")
+        includeTestsMatching("com.furgo.launcher.harness.HarnessWiringTest")
+        isFailOnNoMatchingTests = true
+    }
+    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+    maxHeapSize = "1g"
+    inputs.files(fileTree(harnessSrcDir) { include("*/AndroidManifest.xml") }).withPropertyName("harnessSourceManifests").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(fileTree(harnessSrcDir) { include("*/res/**", "*/assets/**", "*/kotlin/**/*.kt", "*/java/**/*.java") }).withPropertyName("harnessSourceResources").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(harnessFactsDir).withPropertyName("harnessFacts").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("harnessVariants", provider { harnessVariantNames.sorted() })
+    val moduleDir = projectDir.absolutePath
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Dharness.moduleDir=$moduleDir",
+                "-Dharness.variants=${harnessVariantNames.sorted().joinToString(",")}",
+                "-Dharness.wiring=${harnessFactsDir.get().asFile.resolve("wiring.txt").absolutePath}",
+            )
+        },
+    )
+}
+// Every Test task reads the rules (the planted-violation tests use them too). Declared, so an edit to the file reruns them.
+tasks.withType<Test>().configureEach {
+    inputs.file(harnessRulesFile).withPropertyName("harnessRules").withPathSensitivity(PathSensitivity.NONE)
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dharness.rules=${harnessRulesFile.absolutePath}") })
+}
+// The unit-test run covers the planted violations and the wiring of the check; building release belongs to the check task.
+// Reading the wiring here means a disabled, excluded or conditional check is noticed by a task that still runs.
+tasks.withType<Test>().matching { it.name.matches(harnessUnitTestName) }.configureEach {
+    filter { excludeTestsMatching("com.furgo.launcher.harness.ReleaseHarnessFreeTest") }
+    dependsOn(writeHarnessFacts)
+    inputs.files(harnessFactsDir.map { it.file("wiring.txt") }).withPropertyName("harnessWiringFile").withPathSensitivity(PathSensitivity.NONE)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf("-Dharness.variants=${harnessVariantNames.sorted().joinToString(",")}", "-Dharness.wiring=${harnessFactsDir.get().asFile.resolve("wiring.txt").absolutePath}")
+        },
+    )
+}
+tasks.matching { it.name == "check" }.configureEach { dependsOn(harnessCheckName) }
+
+androidComponents {
+    onVariants { variant ->
+        (variant as? com.android.build.api.variant.HasUnitTest)?.unitTest?.let { harnessUnitTestTaskNames += "test" + it.name.replaceFirstChar { c -> c.uppercase() } }
+        // Every build type except debug is a release build, whatever its isDebuggable flag says.
+        if (variant.buildType == "debug") return@onVariants
+        val name = variant.name
+        val cap = name.replaceFirstChar { it.uppercase() }
+        harnessVariantNames += name
+        val apkDir = variant.artifacts.get(SingleArtifact.APK)
+        val mergedManifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
+        val mapping = variant.artifacts.get(SingleArtifact.OBFUSCATION_MAPPING_FILE)
+        val namespace = variant.namespace
+        val applicationId = variant.applicationId
+        val minified = provider { (variant as com.android.build.api.variant.ApplicationVariant).isMinifyEnabled }
+        val runtime = variant.runtimeConfiguration
+        val facts = provider { harnessClasspathFacts(runtime).joinToString("\n") }
+        harnessFactSources[name] = facts
+        writeHarnessFacts.configure { inputs.property("harnessClasspath$cap", facts) }
+        tasks.named<Test>(harnessCheckName).configure {
+            dependsOn("assemble$cap")
+            inputs.dir(apkDir).withPropertyName("harnessApk$cap").withPathSensitivity(PathSensitivity.RELATIVE)
+            inputs.file(mergedManifest).withPropertyName("harnessMergedManifest$cap").withPathSensitivity(PathSensitivity.NONE)
+            inputs.property("harnessNamespace$cap", namespace)
+            inputs.property("harnessApplicationId$cap", applicationId)
+            inputs.property("harnessMinified$cap", minified)
+            inputs.files(mapping).withPropertyName("harnessMapping$cap").withPathSensitivity(PathSensitivity.NONE).optional()
+            jvmArgumentProviders.add(
+                CommandLineArgumentProvider {
+                    listOf(
+                        "-Dharness.namespace=${namespace.get()}",
+                        "-Dharness.variant.$name.apkDir=${apkDir.get().asFile.absolutePath}",
+                        "-Dharness.variant.$name.manifest=${mergedManifest.get().asFile.absolutePath}",
+                        "-Dharness.variant.$name.applicationId=${applicationId.get()}",
+                        "-Dharness.variant.$name.classpath=${harnessFactsDir.get().asFile.resolve("classpath-$name.txt").absolutePath}",
+                        "-Dharness.variant.$name.minified=${minified.get()}",
+                        "-Dharness.variant.$name.mapping=${mapping.orNull?.asFile?.absolutePath.orEmpty()}",
+                    )
+                },
+            )
+        }
+        // Building a release APK or bundle runs the check afterwards, so none of them can succeed with harness inside. They depend on writeHarnessFacts
+        // so that its live task-graph check also runs when the check itself was excluded.
+        tasks.matching { it.name == "assemble$cap" || it.name == "package$cap" || it.name == "bundle$cap" }.configureEach { finalizedBy(harnessCheckName); dependsOn(writeHarnessFacts) }
+    }
+}
+// The three wiring strings (T-005, T-007, T-006) walk assemble<Variant>'s dependencies. That walk throws "Cannot convert .../outputs/apk/release to a task"
+// once the APK artifact has been read in the same build (order-dependent), so it is done here, before any task runs, and cached.
+gradle.taskGraph.whenReady {
+    denylistWiring.get()
+    apkSizeWiring.get()
+    harnessWiring.get()
+}
+// END T-006 harness-free release

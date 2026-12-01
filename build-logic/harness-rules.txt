@@ -1,0 +1,135 @@
+# Harness-free release rules (REQ-ENG-014). The only place to edit the word lists, test-library lists and the allowlist.
+# Read by the harness tests (app/src/test/kotlin/com/furgo/launcher/harness/RuleSet.kt) through -Dharness.rules, and by :app:checkReleaseHarnessFree.
+# Format: `kind value`, one entry per line, one space between them, ASCII only, no inline comments. Full-line comments start with #.
+# A missing file, a missing required kind, a malformed or duplicate line fails the build (fail closed).
+#
+# These are heuristics. A name is split into words at camel-case, digit and separator boundaries (Fake2Elm -> fake 2 elm).
+# They will flag real domain names that contain a harness word (TestConnectionAction, SelfTestScreen, WiringHarnessInfo).
+# That is intended: review the name, rename it, or add the exact name to an `allow` line below in a human-reviewed change.
+#
+# word <token>              lower-case word; a name containing this word fails
+# phrase <tok>+<tok>[+...]  consecutive words, in order; `fault+plugin` matches FaultPlugin and fault_plugin, not DefaultPlugin
+# prefix <letters>          a lower-case package segment starting with this fails (testutil, fakes), except allowed names
+# project-word <token>      extra words for Gradle project path segments only (:benchmark)
+# library-group <g[:a*]>    group (and subgroups) or group:artifact[*] of a test, mock or debug library on the runtime classpath
+# library-package <pkg>     dotted package prefix of the same libraries in dex; fails in any class
+# library-path <text>       lower-case text; an APK entry path or resource name containing it fails
+# runtime-package <pkg>     dotted package prefix of the platform and runtime libraries; exempt from the word rule only
+# allow <name>              reviewed exception: an exact class, component or source path, or a prefix ending in *
+
+word fake
+word fakes
+word faked
+word mock
+word mocks
+word mocked
+word mocking
+word test
+word tests
+word tested
+word testing
+word fixture
+word fixtures
+word testfixtures
+word harness
+word stub
+word stubs
+word stubbed
+word dummy
+word dummies
+word faultplugin
+word keyrecorder
+
+phrase fault+plugin
+phrase fault+injector
+phrase fault+injection
+phrase key+recorder
+phrase event+timeline
+
+prefix test
+prefix fake
+prefix mock
+prefix fixture
+prefix stub
+prefix dummy
+prefix emulator
+
+project-word benchmark
+
+library-group junit
+library-group org.junit
+library-group org.hamcrest
+library-group org.mockito
+library-group io.mockk
+library-group org.robolectric
+library-group androidx.test
+library-group androidx.benchmark
+library-group com.squareup.leakcanary
+library-group com.facebook.stetho
+library-group com.facebook.flipper
+library-group com.github.chuckerteam
+library-group com.readystatesoftware
+library-group com.google.truth
+library-group org.assertj
+library-group app.cash.turbine
+library-group androidx.compose.ui:ui-test*
+library-group androidx.compose.ui:ui-tooling*
+library-group org.jetbrains.kotlinx:kotlinx-coroutines-test*
+library-group org.jetbrains.kotlin:kotlin-test*
+library-group com.squareup.okhttp3:mockwebserver*
+library-group androidx.arch.core:core-testing*
+library-group androidx.fragment:fragment-testing*
+library-group androidx.room:room-testing*
+library-group androidx.work:work-testing*
+
+library-package junit
+library-package org.junit
+library-package org.hamcrest
+library-package org.mockito
+library-package io.mockk
+library-package org.robolectric
+library-package android.test
+library-package androidx.test
+library-package androidx.benchmark
+library-package leakcanary
+library-package shark
+library-package com.squareup.leakcanary
+library-package com.facebook.stetho
+library-package com.facebook.flipper
+library-package com.chuckerteam
+library-package com.google.common.truth
+library-package org.assertj
+library-package app.cash.turbine
+library-package okhttp3.mockwebserver
+library-package mockwebserver3
+library-package kotlinx.coroutines.test
+library-package kotlin.test
+library-package androidx.compose.ui.test
+library-package androidx.compose.ui.tooling
+library-package androidx.arch.core.executor.testing
+library-package androidx.fragment.app.testing
+library-package androidx.room.testing
+library-package androidx.work.testing
+
+library-path leakcanary
+library-path junit
+library-path mockito
+library-path mockk
+library-path robolectric
+library-path espresso
+library-path androidx/test/
+library-path stetho
+library-path chucker
+library-path flipper
+library-path mockwebserver
+
+runtime-package kotlin
+runtime-package kotlinx
+runtime-package androidx
+runtime-package android
+runtime-package java
+runtime-package javax
+runtime-package dalvik
+runtime-package org.jetbrains
+runtime-package org.intellij
+runtime-package j$
