@@ -18,8 +18,7 @@ object Names {
 
     private val aidlStub = Regex("\\\$Stub(\\\$Proxy)?(?=\\\$|\$)")
 
-    /** AIDL generates `IFoo$Stub` and `IFoo$Stub$Proxy` (ADR-0001, ADR-0010); those two nested names are not the word `stub`. */
-    fun withoutAidlStubs(name: String): String = aidlStub.replace(name, "")
+    val aidlStubRegex get() = aidlStub
 
     private val debugOrTest = setOf("debug", "test", "tests", "testing", "androidtest", "testfixtures")
 
@@ -28,7 +27,7 @@ object Names {
 }
 
 /** The harness rules, parsed from build-logic/harness-rules.txt. Strict: anything unexpected throws ScanRejected. */
-class RuleSet private constructor(private val entries: Map<String, List<String>>) {
+class RuleSet private constructor(private val entries: Map<String, List<String>>, private val aidlOuters: Set<String> = emptySet()) {
     val words = entries.getValue("word").toSet()
     val phrases = entries.getValue("phrase").map { it.split('+') }
     val prefixes = entries.getValue("prefix")
@@ -39,12 +38,21 @@ class RuleSet private constructor(private val entries: Map<String, List<String>>
     val runtimePackages = entries.getValue("runtime-package")
     private val allow = entries["allow"].orEmpty()
 
+    /**
+     * AIDL generates `IFoo$Stub` and `IFoo$Stub$Proxy` (ADR-0001, ADR-0010). A nested `Stub` is not the word `stub` only when its outer class
+     * has a `.aidl` file in the sources (dotted outer names, from `src/<set>/aidl`).
+     */
+    fun withAidlOuters(outers: Set<String>) = RuleSet(entries, outers)
+
+    private fun stubless(name: String): String =
+        if (aidlOuters.isEmpty()) name else Names.aidlStubRegex.replace(name) { m -> if (name.substring(0, m.range.first) in aidlOuters) "" else m.value }
+
     fun isAllowed(name: String): Boolean = allow.any { if (it.endsWith("*")) name.startsWith(it.removeSuffix("*")) else name == it }
 
     /** The harness word or phrase in a name (class, path, resource or component), or null. */
     fun harnessWord(name: String): String? {
         if (isAllowed(name)) return null
-        val tokens = Names.tokens(Names.withoutAidlStubs(name))
+        val tokens = Names.tokens(stubless(name))
         tokens.firstOrNull { it in words }?.let { return it }
         for (p in phrases) {
             if (tokens.contains(p.joinToString(""))) return p.joinToString("+")
@@ -56,14 +64,15 @@ class RuleSet private constructor(private val entries: Map<String, List<String>>
     /** A lower-case package segment (not the class name) that starts with a harness word. */
     fun harnessPrefix(dotted: String): String? {
         if (isAllowed(dotted)) return null
-        val n = Names.withoutAidlStubs(dotted)
+        val n = stubless(dotted)
         for (s in n.split('.').dropLast(1)) {
             if (!Regex("[a-z0-9_]+").matches(s)) continue
             prefixes.firstOrNull { s.startsWith(it) }?.let { return "$it* (package segment '$s')" }
         }
-        // The first word of a class name: Fakeelm, Faker, Mocker, Stubby are one token for the word rule.
-        val simple = n.substringAfterLast('.').substringBefore('$').lowercase()
-        prefixes.firstOrNull { simple.startsWith(it) }?.let { return "$it* (class name '$simple')" }
+        // The first word of a class name and of every nested name (Elm$Fakereply): Fakeelm, Faker, Mocker, Stubby are one token for the word rule.
+        for (part in n.substringAfterLast('.').split('$').map { it.lowercase() }) {
+            prefixes.firstOrNull { part.startsWith(it) }?.let { return "$it* (class name part '$part')" }
+        }
         return null
     }
 

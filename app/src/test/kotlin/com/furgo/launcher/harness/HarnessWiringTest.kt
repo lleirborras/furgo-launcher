@@ -26,14 +26,17 @@ class HarnessWiringTest {
         assertEquals("task actions", EXPECTED_ACTIONS, wiring["task.actions"])
         assertEquals("task class is the real Test task type", "true", wiring["task.isTest"])
         assertEquals("task class", "org.gradle.api.tasks.testing.Test_Decorated", wiring["task.class"])
-        if (wiring["graph.releaseBuildScheduled"] == "true") {
-            assertEquals("a release build task is scheduled but checkReleaseHarnessFree is not (excluded, also abbreviated?)", "true", wiring["graph.checkScheduled"])
-        }
         assertEquals("ignoreFailures", "false", wiring["task.ignoreFailures"])
         assertEquals("test filter includes", "com.furgo.launcher.harness.HarnessWiringTest,com.furgo.launcher.harness.ReleaseHarnessFreeTest", wiring["task.includes"])
         assertEquals("test filter excludes", "", wiring["task.excludes"])
         assertEquals("test classes directories", "true", wiring["task.testClassesDirsNonEmpty"])
         assertEquals("heap", "1g", wiring["task.maxHeap"])
+        // The finalizer that proves the check ran and reads its result files.
+        assertEquals("verifyHarnessResults is a finalizer of the check", "true", wiring["verify.finalizerOfCheck"])
+        assertEquals("verifyHarnessResults is enabled", "true", wiring["verify.enabled"])
+        assertEquals("verifyHarnessResults has no onlyIf besides the built-in one", EXPECTED_ONLY_IF, wiring["verify.onlyIf"])
+        assertEquals("verifyHarnessResults class", "org.gradle.api.DefaultTask_Decorated", wiring["verify.class"])
+        assertEquals("verifyHarnessResults actions", "org.gradle.api.internal.AbstractTask\$TaskActionWrapper", wiring["verify.actions"])
         assertEquals("unit-test task for the classpath", "true", wiring["unitTestTask.found"])
     }
 

@@ -308,11 +308,49 @@ object MappingFile {
     }
 }
 
-/** Declared packages of the first-party sources (`src/<set>/kotlin|java`). A package outside com.furgo. would escape the runtime-package exemption. */
+/** `.aidl` files in the sources: the dotted names of the outer classes AIDL generates (`IFoo` for `IFoo.aidl`). */
+object AidlSources {
+    fun outers(srcDir: File): Set<String> {
+        val out = HashSet<String>()
+        for (set in srcDir.listFiles { f -> f.isDirectory }.orEmpty()) {
+            if (Names.isDebugOrTestSet(set.name)) continue
+            val root = File(set, "aidl")
+            if (!root.isDirectory) continue
+            root.walkTopDown().filter { it.isFile && it.name.endsWith(".aidl") }.forEach { out += it.relativeTo(root).invariantSeparatorsPath.removeSuffix(".aidl").replace('/', '.') }
+        }
+        return out
+    }
+}
+
+/**
+ * Declared packages of the first-party sources (`src/<set>/kotlin|java`). A package outside com.furgo. would escape the runtime-package exemption.
+ * Comments are stripped first (Kotlin comments nest, Java comments do not), so a commented decoy `package` cannot hide the real one.
+ */
 object SourcePackages {
     class Result(val findings: List<Finding>, val filesScanned: Int)
 
-    private val pkg = Regex("(?m)^\\s*package\\s+`?([A-Za-z0-9_.]+)`?")
+    private val pkg = Regex("(?<![A-Za-z0-9_.])package\\s+`?([A-Za-z0-9_.]+)`?")
+    private val forbidden = Regex("JvmPackageName|INVISIBLE_REFERENCE|INVISIBLE_MEMBER")
+
+    fun stripComments(src: String, nested: Boolean): String {
+        val sb = StringBuilder()
+        var i = 0
+        while (i < src.length) {
+            if (src.startsWith("//", i)) {
+                while (i < src.length && src[i] != '\n') i++
+            } else if (src.startsWith("/*", i)) {
+                var depth = 1
+                i += 2
+                while (i < src.length && depth > 0) {
+                    if (nested && src.startsWith("/*", i)) { depth++; i += 2 } else if (src.startsWith("*/", i)) { depth--; i += 2 } else i++
+                }
+                sb.append(' ')
+            } else {
+                sb.append(src[i]); i++
+            }
+        }
+        return sb.toString()
+    }
 
     fun scan(srcDir: File): Result {
         val findings = ArrayList<Finding>()
@@ -325,10 +363,31 @@ object SourcePackages {
                 root.walkTopDown().filter { it.isFile && (it.name.endsWith(".kt") || it.name.endsWith(".java")) }.forEach { f ->
                     n++
                     val rel = "src/${set.name}/$lang/" + f.relativeTo(root).invariantSeparatorsPath
-                    val declared = pkg.find(f.readText(Charsets.UTF_8))?.groupValues?.get(1)
+                    val text = f.readText(Charsets.UTF_8)
+                    forbidden.find(text)?.let { findings += Finding(rel, "source uses '${it.value}', which can move a class out of its declared package or hide a member") }
+                    val declared = pkg.find(stripComments(text, nested = f.name.endsWith(".kt")))?.groupValues?.get(1)
                     if (declared == null) findings += Finding(rel, "source has no package declaration")
                     else if (!(declared + ".").startsWith(FIRST_PARTY_PREFIX)) findings += Finding(rel, "source package '$declared' is outside $FIRST_PARTY_PREFIX")
                 }
+            }
+        }
+        return Result(findings, n)
+    }
+}
+
+/** Compiled first-party classes (the module's own compile output): every class must sit under com/furgo/. */
+object CompiledClasses {
+    class Result(val findings: List<Finding>, val classes: Int)
+
+    fun scan(dirs: List<File>): Result {
+        val findings = ArrayList<Finding>()
+        var n = 0
+        for (d in dirs) {
+            if (!d.isDirectory) throw ScanRejected("compiled-class directory is missing: $d")
+            d.walkTopDown().filter { it.isFile && it.name.endsWith(".class") }.forEach { f ->
+                n++
+                val rel = f.relativeTo(d).invariantSeparatorsPath
+                if (!rel.startsWith("com/furgo/")) findings += Finding(d.name + "/" + rel, "compiled first-party class is outside com/furgo/")
             }
         }
         return Result(findings, n)
@@ -406,6 +465,9 @@ object ClasspathFacts {
 object ReleaseApkScanner {
     private const val MAX_ENTRY = 64L * 1024 * 1024
     private const val MAX_TOTAL = 256L * 1024 * 1024
+
+    /** Replaceable so that a test can simulate running out of memory. */
+    internal var entryReader: (java.io.InputStream, Long) -> ByteArray = { s, max -> s.readNBytes((max + 1).toInt()) }
     private val dexName = Regex("classes\\d*\\.dex")
 
     private fun isDex(b: ByteArray) = b.size >= 4 && b[0] == 'd'.code.toByte() && b[1] == 'e'.code.toByte() && b[2] == 'x'.code.toByte() && b[3] == '\n'.code.toByte()
@@ -414,12 +476,12 @@ object ReleaseApkScanner {
 
     /** Reads at most MAX_ENTRY bytes whatever the entry header declares. */
     private fun readBounded(zip: ZipFile, e: java.util.zip.ZipEntry, where: String, max: Long): ByteArray {
-        val bytes = try { zip.getInputStream(e).use { it.readNBytes((max + 1).toInt()) } } catch (oom: OutOfMemoryError) { throw ScanRejected("$where: entry '${e.name}' does not fit in memory") }
+        val bytes = try { zip.getInputStream(e).use { entryReader(it, max) } } catch (oom: OutOfMemoryError) { throw ScanRejected("$where: entry '${e.name}' does not fit in memory") }
         if (bytes.size.toLong() > max) throw ScanRejected("$where: entry '${e.name}' is larger than $max bytes")
         return bytes
     }
 
-    fun scan(apk: File, debugOnly: Set<String>, rules: RuleSet, maxEntry: Long = MAX_ENTRY): ApkScan {
+    fun scan(apk: File, debugOnly: Set<String>, rules: RuleSet, maxEntry: Long = MAX_ENTRY, maxTotal: Long = MAX_TOTAL): ApkScan {
         val where = apk.name
         val findings = ArrayList<Finding>()
         var entries = 0
@@ -440,7 +502,7 @@ object ReleaseApkScanner {
                     entries++
                     val bytes = readBounded(zip, e, where, maxEntry)
                     total += bytes.size
-                    if (total > MAX_TOTAL) throw ScanRejected("$where: unpacked size is larger than $MAX_TOTAL bytes")
+                    if (total > maxTotal) throw ScanRejected("$where: unpacked size is larger than $maxTotal bytes")
                     val at = "$where!$name"
                     when {
                         name == "AndroidManifest.xml" -> {

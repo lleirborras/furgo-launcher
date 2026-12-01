@@ -251,9 +251,25 @@ class HarnessRulesTest {
 
     // Round 3.
 
-    @Test fun aidlStubsAreNotTheWordStub() {
-        for (n in listOf("com.furgo.launcher.plugin.ISample\$Stub", "com.furgo.launcher.plugin.ISample\$Stub\$Proxy", "com.furgo.launcher.plugin.ISample\$Default")) assertNull(n, cls(n))
-        for (n in listOf("com.furgo.launcher.plugin.FakeStub", "com.furgo.launcher.plugin.ISample\$FakeStub", "com.furgo.launcher.plugin.Stub", "com.furgo.launcher.plugin.ISample\$StubX\$Proxy")) assertNotNull(n, cls(n))
+    @Test fun aidlStubsAreNotTheWordStubOnlyForAidlOuters() {
+        val aidl = rules.withAidlOuters(setOf("com.furgo.launcher.plugin.ISample"))
+        for (n in listOf("com.furgo.launcher.plugin.ISample\$Stub", "com.furgo.launcher.plugin.ISample\$Stub\$Proxy", "com.furgo.launcher.plugin.ISample\$Default")) assertNull(n, aidl.classProblem(n))
+        for (n in listOf("com.furgo.launcher.plugin.FakeStub", "com.furgo.launcher.plugin.ISample\$FakeStub", "com.furgo.launcher.plugin.Stub", "com.furgo.launcher.plugin.ISample\$StubX\$Proxy", "com.furgo.launcher.plugin.Other\$Stub", "com.furgo.launcher.plugin.Other\$Stub\$Proxy")) assertNotNull(n, aidl.classProblem(n))
+        // Without an .aidl file for the outer class the nested Stub is the word.
+        assertNotNull(rules.classProblem("com.furgo.launcher.plugin.ISample\$Stub"))
+    }
+
+    @Test fun aidlOutersComeFromAidlSources() {
+        File(dir, "src/main/aidl/com/furgo/launcher/plugin").mkdirs()
+        File(dir, "src/main/aidl/com/furgo/launcher/plugin/ISample.aidl").writeText("interface ISample {}")
+        File(dir, "src/debug/aidl/x").mkdirs()
+        File(dir, "src/debug/aidl/x/IDebug.aidl").writeText("interface IDebug {}")
+        assertEquals(setOf("com.furgo.launcher.plugin.ISample"), AidlSources.outers(File(dir, "src")))
+    }
+
+    @Test fun everyNestedNameIsPrefixChecked() {
+        for (n in listOf("com.furgo.launcher.obd.Elm\$Fakereply", "com.furgo.launcher.obd.Obd\$Mocker", "com.furgo.launcher.obd.Obd\$Inner\$Stubby")) assertNotNull(n, cls(n))
+        assertNull(cls("com.furgo.launcher.obd.Obd\$Reply"))
     }
 
     @Test fun firstWordOfAClassNameIsAPrefix() {
@@ -311,5 +327,56 @@ class HarnessRulesTest {
         for (g in listOf("junit", "org.mockito", "io.mockk", "androidx.test", "com.squareup.leakcanary", "org.robolectric")) assertTrue(g, g in rules.libraryGroups)
         for (p in listOf("android.test", "androidx.test", "org.junit", "leakcanary", "kotlin.test", "kotlinx.coroutines.test")) assertTrue(p, p in rules.libraryPackages)
         assertTrue(rules.runtimePackages.none { "com.furgo.".startsWith("$it.") })
+    }
+
+    // Round 4: source comments, package-moving annotations, compiled classes, caps.
+
+    private fun src(path: String, text: String) { File(dir, path).also { it.parentFile.mkdirs() }.writeText(text) }
+
+    @Test fun commentedDecoyPackageCannotHideTheRealOne() {
+        src("src/main/kotlin/a/P1.kt", "/* package com.furgo.launcher */\npackage androidx.furgo\nclass P1\n")
+        src("src/main/kotlin/a/P1n.kt", "/* outer /* nested */ package com.furgo.launcher */\npackage androidx.furgo\nclass P1n\n")
+        src("src/main/kotlin/a/P1l.kt", "// package com.furgo.launcher\npackage androidx.furgo\nclass P1l\n")
+        src("src/main/java/a/P1j.java", "/* package com.furgo.launcher; */ package androidx.furgo; class P1j {}\n")
+        // Java comments do not nest: the second '/*' is inside the comment and the first '*/' ends it.
+        src("src/main/java/a/P1jn.java", "/* /* */ package androidx.furgo; /* */ class P1jn {}\n")
+        src("src/main/kotlin/a/Good.kt", "/* package androidx.x */\npackage com.furgo.launcher.good\nclass Good\n")
+        val r = SourcePackages.scan(File(dir, "src"))
+        assertEquals(6, r.filesScanned)
+        assertEquals(setOf("P1.kt", "P1n.kt", "P1l.kt", "P1j.java", "P1jn.java"), r.findings.map { it.where.substringAfterLast('/') }.toSet())
+    }
+
+    @Test fun packageMovingAnnotationsAndInvisibleSuppressionsFail() {
+        src("src/main/kotlin/a/P2.kt", "@file:JvmPackageName(\"androidx.furgo\")\npackage com.furgo.launcher\nclass P2\n")
+        src("src/main/kotlin/a/P4b.kt", "@file:Suppress(\"INVISIBLE_REFERENCE\", \"INVISIBLE_MEMBER\")\npackage com.furgo.launcher\nclass P4b\n")
+        src("src/main/kotlin/a/Ok.kt", "package com.furgo.launcher\nclass Ok\n")
+        val r = SourcePackages.scan(File(dir, "src"))
+        assertEquals(setOf("P2.kt", "P4b.kt"), r.findings.map { it.where.substringAfterLast('/') }.toSet())
+    }
+
+    @Test fun compiledClassesOutsideComFurgoFail() {
+        File(dir, "out/com/furgo/launcher").mkdirs(); File(dir, "out/com/furgo/launcher/A.class").writeBytes(byteArrayOf(1))
+        File(dir, "out/androidx/furgo").mkdirs(); File(dir, "out/androidx/furgo/FakeElm327Obd.class").writeBytes(byteArrayOf(1))
+        File(dir, "out/META-INF").mkdirs(); File(dir, "out/META-INF/main.kotlin_module").writeBytes(byteArrayOf(1))
+        val r = CompiledClasses.scan(listOf(File(dir, "out")))
+        assertEquals(2, r.classes)
+        assertEquals(listOf("out/androidx/furgo/FakeElm327Obd.class"), r.findings.map { it.where })
+        rejected("is missing") { CompiledClasses.scan(listOf(File(dir, "nope"))) }
+    }
+
+    @Test fun totalSizeCapAndOutOfMemoryAreRejectedScans() {
+        val f = ArtifactBuilders.apk(File(dir, "c.apk"), ArtifactBuilders.cleanEntries())
+        assertEquals(3, ReleaseApkScanner.scan(f, emptySet(), rules).entries)
+        rejected("unpacked size is larger than") { ReleaseApkScanner.scan(f, emptySet(), rules, maxTotal = 200) }
+        val saved = ReleaseApkScanner.entryReader
+        ReleaseApkScanner.entryReader = { _, _ -> throw OutOfMemoryError("planted") }
+        try { rejected("does not fit in memory") { ReleaseApkScanner.scan(f, emptySet(), rules) } } finally { ReleaseApkScanner.entryReader = saved }
+    }
+
+    @Test fun heuristicFlagsAreDocumentedAndAllowable() {
+        val flagged = listOf("Testimonial", "Mockingbird", "SpeedTestWidget", "TestDriveMode", "MockupPreview", "StubbornRetry", "EmulatorDetector")
+        for (n in flagged) assertNotNull(n, cls("com.furgo.launcher.ui.$n"))
+        val allowed = RuleSet.parse(File(System.getProperty("harness.rules")).readText() + flagged.joinToString("") { "allow com.furgo.launcher.ui.$it\n" }, "inline")
+        for (n in flagged) assertNull(n, allowed.classProblem("com.furgo.launcher.ui.$n"))
     }
 }

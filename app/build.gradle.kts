@@ -280,7 +280,7 @@ val harnessUnitTest = provider {
     tasks.getByName(name) as Test
 }
 
-// Wiring of the check, read from the real task graph at execution time (same idea as T-005 denylistWiring).
+// Wiring of the check, read from the real task graph when the graph is ready (see the end of this block; same idea as T-005 denylistWiring).
 val harnessWiring = lazy {
     val checkTask = tasks.getByName(harnessCheckName)
     fun reaches(name: String): Boolean {
@@ -307,17 +307,19 @@ val harnessWiring = lazy {
     lines += "task.actions=" + checkTask.actions.joinToString(";") { it.javaClass.name }
     lines += "task.class=" + checkTask.javaClass.name
     lines += "task.isTest=${checkTask is Test}"
-    // `-x checkReleaseHarnessFree`, also abbreviated (`-x cRHF`), removes the task from the graph: it is scheduled whenever a release build task is.
-    val releaseTasks = harnessVariantNames.flatMap { v -> val cap = v.replaceFirstChar { it.uppercase() }; listOf("assemble$cap", "package$cap", "bundle$cap") }.toSet()
-    lines += "graph.releaseBuildScheduled=${gradle.taskGraph.allTasks.any { it.name in releaseTasks }}"
-    lines += "graph.checkScheduled=${gradle.taskGraph.hasTask(checkTask)}"
-    lines += "graph.checkTaskScheduled=${gradle.taskGraph.allTasks.any { it.name == "check" }}"
     lines += "task.ignoreFailures=${(checkTask as Test).ignoreFailures}"
     lines += "task.includes=" + checkTask.filter.includePatterns.sorted().joinToString(",")
     lines += "task.excludes=" + checkTask.filter.excludePatterns.sorted().joinToString(",")
     // Read when the graph is ready, before compilation: only the configured directories are known; verifyHarnessResults proves the tests ran.
     lines += "task.testClassesDirsNonEmpty=${checkTask.testClassesDirs.files.isNotEmpty()}"
     lines += "task.maxHeap=${checkTask.maxHeapSize}"
+    // The finalizer that reads the result files is pinned too: finalizer of the check, enabled, built-in onlyIf only, one plain action.
+    val verify = tasks.getByName("verifyHarnessResults")
+    lines += "verify.finalizerOfCheck=${checkTask.finalizedBy.getDependencies(checkTask).contains(verify)}"
+    lines += "verify.enabled=${verify.enabled}"
+    lines += "verify.onlyIf=" + (verify as org.gradle.api.internal.TaskInternal).onlyIf.javaClass.name + ":" + ((verify.onlyIf as? org.gradle.api.specs.CompositeSpec<*>)?.specs?.joinToString(",") { it.javaClass.name } ?: "")
+    lines += "verify.class=" + verify.javaClass.name
+    lines += "verify.actions=" + verify.actions.joinToString(";") { it.javaClass.name }
     lines += "unitTestTask.found=${harnessUnitTestTaskNames.isNotEmpty()}"
     lines.joinToString("\n")
 }.let { l -> provider { l.value } }
@@ -361,7 +363,18 @@ val writeHarnessFacts = tasks.register("writeHarnessFacts") {
     val dir = harnessFactsDir
     outputs.dir(dir)
     inputs.property("harnessWiring", harnessWiring)
+    // Always runs (every release build task and every unit-test task depends on it), so the checks below see every invocation.
+    outputs.upToDateWhen { false }
+    val results = layout.buildDirectory.dir("test-results/$harnessCheckName")
     doLast {
+        // A release build task without the check in the graph (-x checkReleaseHarnessFree, also abbreviated) fails here, live, not from a cached string.
+        val releaseTasks = harnessVariantNames.flatMap { v -> val cap = v.replaceFirstChar { it.uppercase() }; listOf("assemble$cap", "package$cap", "bundle$cap") }.toSet()
+        val graph = gradle.taskGraph
+        if (graph.allTasks.any { it.name in releaseTasks } && !graph.hasTask(tasks.getByName(harnessCheckName))) {
+            throw GradleException("A release build task is scheduled but $harnessCheckName is not (excluded with -x?). Refusing to build a release without the harness check.")
+        }
+        // Stale result files from an earlier run must not be readable by verifyHarnessResults.
+        results.get().asFile.deleteRecursively()
         val out = dir.get().asFile.also { it.deleteRecursively(); it.mkdirs() }
         harnessFactSources.forEach { (name, text) -> File(out, "classpath-$name.txt").writeText(text.get()) }
         File(out, "wiring.txt").writeText(harnessWiring.get())
@@ -375,6 +388,10 @@ val verifyHarnessResults = tasks.register("verifyHarnessResults") {
     inputs.dir(results).optional()
     outputs.upToDateWhen { false }
     doLast {
+        // The check must have run, or be legitimately up to date or restored from the cache; a skipped (disabled, onlyIf) or unscheduled check fails.
+        val state = tasks.getByName(harnessCheckName).state
+        val ran = if (state.skipped) state.skipMessage in setOf("UP-TO-DATE", "FROM-CACHE") else state.executed
+        if (!ran) throw GradleException("$harnessCheckName did not run (executed=${state.executed}, skipped=${state.skipped}, skipMessage=${state.skipMessage}); refusing to pass")
         val dir = results.get().asFile
         val expected = mapOf("com.furgo.launcher.harness.ReleaseHarnessFreeTest" to 2, "com.furgo.launcher.harness.HarnessWiringTest" to 1)
         for ((cls, min) in expected) {
@@ -479,8 +496,9 @@ androidComponents {
                 },
             )
         }
-        // Building a release APK or bundle runs the check afterwards, so none of them can succeed with harness inside.
-        tasks.matching { it.name == "assemble$cap" || it.name == "package$cap" || it.name == "bundle$cap" }.configureEach { finalizedBy(harnessCheckName) }
+        // Building a release APK or bundle runs the check afterwards, so none of them can succeed with harness inside. They depend on writeHarnessFacts
+        // so that its live task-graph check also runs when the check itself was excluded.
+        tasks.matching { it.name == "assemble$cap" || it.name == "package$cap" || it.name == "bundle$cap" }.configureEach { finalizedBy(harnessCheckName); dependsOn(writeHarnessFacts) }
     }
 }
 // The three wiring strings (T-005, T-007, T-006) walk assemble<Variant>'s dependencies. That walk throws "Cannot convert .../outputs/apk/release to a task"

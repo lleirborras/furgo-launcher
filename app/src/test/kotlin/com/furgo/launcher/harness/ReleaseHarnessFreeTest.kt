@@ -15,7 +15,7 @@ class ReleaseHarnessFreeTest {
     private fun prop(name: String): String = System.getProperty(name) ?: throw AssertionError("system property $name is not set; run :app:checkReleaseHarnessFree")
 
     private val variants: List<String> by lazy { prop("harness.variants").split(',').filter { it.isNotEmpty() } }
-    private val rules by lazy { RuleSet.fromProperty() }
+    private val rules by lazy { RuleSet.fromProperty().withAidlOuters(AidlSources.outers(File(prop("harness.moduleDir"), "src"))) }
     private val sideOutputs = setOf("output-metadata.json", "baselineProfiles")
 
     @Test fun atLeastOneReleaseLikeVariantIsChecked() {
@@ -79,6 +79,12 @@ class ReleaseHarnessFreeTest {
                 assertTrue("mapping file of $v lists no first-party class", originals.any { it.startsWith(FIRST_PARTY_PREFIX) })
                 originals.forEach { c -> rules.classProblem(c)?.let { failures += Finding("$v mapping", "original class $c $it") } }
             }
+
+            // The module's own compile output: a first-party class outside com/furgo/ would escape the runtime-package exemption.
+            val compiled = prop("coreguard.variant.$v.classes").split(File.pathSeparator).filter { it.isNotEmpty() }.map { File(it) }
+            val own = CompiledClasses.scan(compiled)
+            assertTrue("no compiled first-party class was found for $v in $compiled", own.classes >= 1)
+            failures += own.findings
 
             val facts = ClasspathFacts.decode(File(prop("harness.variant.$v.classpath")).readText())
             val vacuous = ClasspathFacts.nonVacuity(facts)
