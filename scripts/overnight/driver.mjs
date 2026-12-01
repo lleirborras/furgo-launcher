@@ -15,6 +15,7 @@ import { buildReport } from './lib/report.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BASE_REF = 'origin/main';
 const MAX_LOOPS = 2;
+const MAX_REVIEW_CYCLES = 5;
 const ROLES = ['reviewer', 'security-reviewer'];
 const GATE_LABEL = { reviewer: 'gate:review-pass', 'security-reviewer': 'gate:security-pass' };
 const AGENT_BUDGET_CAP_USD = { builder: 10, reviewer: 3, 'security-reviewer': 3 };
@@ -213,6 +214,7 @@ export async function main(argv, deps = {}) {
 
   async function agent(lane, role, prompt, { cwd, addDirs = [] }) {
     const phaseName = role === 'builder' ? 'builder' : role;
+    if (role !== 'builder') await assertNoIgnored(lane);
     let last = 'no attempt';
     let crash = false;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -255,36 +257,64 @@ export async function main(argv, deps = {}) {
     };
   }
 
-  async function ensureWorktree(lane) {
-    if (lane.dir && fs.existsSync(lane.dir)) return;
-    await git.fetch(repoDir, lane.branch);
-    const wt = await git.createWorktree({ repoDir, wtRoot, issueNumber: lane.number, baseRef: `origin/${lane.branch}`, branch: lane.branch, checkoutExisting: true });
-    lane.dir = wt.dir;
+  // The base the guards and the gate diff against: the remote's main, not a ref a builder can rewrite.
+  async function resolveBase() {
+    await git.fetch(repoDir, 'main');
+    return git.remoteSha(repoDir, 'main');
   }
 
-  async function currentPatchId(lane) {
-    if (lane.dir && fs.existsSync(lane.dir)) return git.patchId(lane.dir, BASE_REF);
+  async function assertNoIgnored(lane) {
+    const extra = await git.unexpectedIgnored(lane.dir);
+    if (extra.length) throw new NeedsHuman(`ignored files in the worktree (they could change agent settings): ${extra.slice(0, 5).join(', ')}`);
+  }
+
+  // Makes the lane worktree match the PR head on GitHub and returns the PR. After update-branch or a push the
+  // local checkout can lag, so review and merge would otherwise bind to different heads.
+  async function syncLane(lane) {
+    for (let i = 0; ; i++) {
+      const pr = await gh.getPullRequest(lane.pr);
+      if (!pr.headRefOid) throw new NeedsHuman('the PR head sha is unknown');
+      const exists = lane.dir && fs.existsSync(lane.dir);
+      if (exists && (await git.headSha(lane.dir)) === pr.headRefOid) return pr;
+      await git.fetch(repoDir, lane.branch);
+      const remote = await git.revParse(repoDir, `origin/${lane.branch}`);
+      if (remote === pr.headRefOid) {
+        if (exists) await git.resetHard(lane.dir, remote);
+        else lane.dir = (await git.createWorktree({ repoDir, wtRoot, issueNumber: lane.number, baseRef: `origin/${lane.branch}`, branch: lane.branch, checkoutExisting: true })).dir;
+        if ((await git.headSha(lane.dir)) !== pr.headRefOid) throw new NeedsHuman('could not move the worktree to the PR head');
+        return pr;
+      }
+      if (i >= 4) throw new NeedsHuman('the PR head on GitHub does not match origin/' + lane.branch);
+      await sleep(2000);
+    }
+  }
+
+  async function currentPatchId(lane, prHeadSha) {
+    const local = lane.dir && fs.existsSync(lane.dir);
+    if (local && (prHeadSha === undefined || (await git.headSha(lane.dir)) === prHeadSha)) return git.patchId(lane.dir, await resolveBase());
     return git.patchIdFromDiff(repoDir, await gh.getPrDiff(lane.pr));
   }
 
   async function verifyAndGuard(lane, builderResult, vars) {
     // Guard first, so the driver itself never runs verify commands for a rejected diff. The builder session
     // can still run ./gradlew in the worktree before this point; that needs a sandbox (see INDEX Concerns).
+    const guardedSha = await git.headSha(lane.dir);
     if (!(await git.isClean(lane.dir))) throw new NeedsHuman('builder left uncommitted changes');
-    const stat = await git.diffStat(lane.dir, BASE_REF);
+    const stat = await git.diffStat(lane.dir, lane.baseSha, guardedSha);
     if (stat.gitlinks > 0) throw new NeedsHuman('diff contains a gitlink (submodule); it needs a human');
+    if (stat.symlinks > 0) throw new NeedsHuman('diff contains a symlink; it needs a human');
     if (stat.binary > 0) throw new NeedsHuman(`diff contains ${stat.binary} binary file(s); binary changes need a human`);
     if (stat.lines > MAX_DIFF_LINES || stat.bytes > MAX_DIFF_BYTES || stat.files > MAX_DIFF_FILES) {
       throw new NeedsHuman(`diff too large to guard: ${stat.lines} changed lines, ${stat.bytes} bytes, ${stat.files} files`);
     }
-    const files = await git.diffFiles(lane.dir, BASE_REF);
-    const diffText = await git.diff(lane.dir, BASE_REF);
+    const files = await git.diffFiles(lane.dir, lane.baseSha, guardedSha);
+    const diffText = await git.diff(lane.dir, lane.baseSha, guardedSha);
     if (files.length === 0) throw new NeedsHuman('builder produced no diff');
     const { violations } = checkDiff({ files, diffText, meta: lane.issue.meta, acceptedAdrIds: vars.acceptedAdrIds });
     if (violations.length) {
       throw new NeedsHuman(`guardrail violation: ${violations.map((v) => `${v.rule} (${v.detail})`).join('; ')}`);
     }
-    const guardedSha = await git.headSha(lane.dir);
+    await assertNoIgnored(lane);
     const tails = [];
     for (const cmd of lane.issue.meta.verify) {
       const r = await exec('bash', ['-lc', cmd], { cwd: lane.dir, timeoutMs: 30 * 60000 });
@@ -292,12 +322,14 @@ export async function main(argv, deps = {}) {
       tails.push({ cmd, exit: r.code, tail });
       if (r.code !== 0) throw new NeedsHuman(`verify failed after builder reported done: \`${cmd}\` exit ${r.code}\n${tail}`);
     }
-    // Verify runs builder-written code: anything it committed or left behind was never guarded.
-    if ((await git.headSha(lane.dir)) !== guardedSha || !(await git.isClean(lane.dir))) {
-      throw new NeedsHuman('worktree changed during verify (new commit or uncommitted files); it was not guarded');
-    }
+    // Verify runs builder-written code: anything it committed, moved or left behind was never guarded.
+    const changed = (why) => new NeedsHuman(`worktree changed during verify (${why}); it was not guarded`);
+    if ((await git.headSha(lane.dir)) !== guardedSha) throw changed('new commit');
+    if ((await git.symbolicRef(lane.dir).catch(() => null)) !== `refs/heads/${lane.branch}`) throw changed('HEAD left the branch');
+    if ((await git.revParse(lane.dir, `refs/heads/${lane.branch}`)) !== guardedSha) throw changed('branch ref moved');
+    if (!(await git.isClean(lane.dir))) throw changed('uncommitted files');
     lane.verification = tails;
-    return builderResult;
+    return guardedSha;
   }
 
   function prBody(lane, result) {
@@ -336,15 +368,15 @@ export async function main(argv, deps = {}) {
     await gh.setStatusLabel(lane.number, 'in-progress');
     log(`#${lane.number} ready -> in-progress`);
     ev('started', lane.number, lane.issue.title);
-    await git.fetch(repoDir, 'main');
-    const wt = await git.createWorktree({ repoDir, wtRoot, issueNumber: lane.number, slug: slugify(lane.issue.title), baseRef: BASE_REF });
+    lane.baseSha = await resolveBase();
+    const wt = await git.createWorktree({ repoDir, wtRoot, issueNumber: lane.number, slug: slugify(lane.issue.title), baseRef: lane.baseSha });
     lane.dir = wt.dir;
     lane.branch = wt.branch;
     const vars = await issueVars(lane);
     const result = await agent(lane, 'builder', fillTemplate(templates.builder, vars), { cwd: lane.dir });
     if (result.status !== 'done') throw new NeedsHuman(`builder returned ${result.status}: ${result.reason ?? result.summary}`);
-    await verifyAndGuard(lane, result, vars);
-    await git.push({ dir: lane.dir, branch: lane.branch });
+    const guardedSha = await verifyAndGuard(lane, result, vars);
+    await git.push({ dir: lane.dir, branch: lane.branch, sha: guardedSha });
     const pr = await gh.createPr({ branch: lane.branch, title: lane.issue.title, body: prBody(lane, result) });
     lane.pr = pr.number;
     recordOutcome(state, { kind: 'pr_opened' });
@@ -356,8 +388,10 @@ export async function main(argv, deps = {}) {
   }
 
   async function stepReview(lane) {
-    await ensureWorktree(lane);
-    const patchId = await currentPatchId(lane);
+    lane.reviewCycles = (lane.reviewCycles ?? 0) + 1;
+    if (lane.reviewCycles > MAX_REVIEW_CYCLES) throw new NeedsHuman(`review/merge cycled ${MAX_REVIEW_CYCLES} times without settling`);
+    const headSha = (await syncLane(lane)).headRefOid;
+    const patchId = await currentPatchId(lane, headSha);
     lane.patchId = patchId;
     const comments = await gh.listComments(lane.pr);
     const latest = {};
@@ -366,7 +400,7 @@ export async function main(argv, deps = {}) {
       const v = decodeVerdict(c.body);
       if (v) latest[v.role] = v;
     }
-    const todo = ROLES.filter((r) => latest[r]?.patch_id !== patchId);
+    const todo = ROLES.filter((r) => latest[r]?.patch_id !== patchId || latest[r]?.head_sha !== headSha);
     const results = {};
     if (todo.length) {
       const scratch = path.join(wtRoot, 'scratch', `pr-${lane.pr}`);
@@ -380,13 +414,12 @@ export async function main(argv, deps = {}) {
         files_list: files.map((f) => `- ${f}`).join('\n'),
       };
       const settled = await Promise.allSettled(todo.map((role) => agent(lane, role, fillTemplate(templates[role], vars), { cwd: lane.dir, addDirs: [scratch] })));
-      const headSha = await git.headSha(lane.dir);
       for (const [i, role] of todo.entries()) {
         if (settled[i].status !== 'fulfilled') continue;
         const r = settled[i].value;
         results[role] = r;
         const body = encodeVerdict({ role, verdict: r.verdict, patchId, headSha, summary: `${r.findings.length} finding(s). Next owner: ${r.next_owner}`, findings: r.findings });
-        await gh.comment(lane.pr, body, { marker: `verdict-${role}-${patchId}` });
+        await gh.comment(lane.pr, body, { marker: `verdict-${role}-${patchId}-${headSha}` });
         if (r.verdict === 'PASS') await gh.addLabels(lane.pr, [GATE_LABEL[role]]);
         else await gh.removeLabels(lane.pr, [GATE_LABEL[role]]);
         log(`#${lane.pr} ${role} ${r.verdict}${r.verdict === 'FAIL' ? ` (${r.findings.filter((f) => ['blocker', 'major', 'critical', 'high'].includes(f.severity)).length} blocking)` : ''}`);
@@ -395,7 +428,7 @@ export async function main(argv, deps = {}) {
       if (rejected) throw rejected.reason;
     }
 
-    const gate = evaluateGate({ comments: await gh.listComments(lane.pr), botLogin, patchId });
+    const gate = evaluateGate({ comments: await gh.listComments(lane.pr), botLogin, patchId, headSha });
     if (gate.state === 'success') {
       recordOutcome(state, { kind: 'ok' });
       lane.phase = 'ci';
@@ -436,15 +469,16 @@ export async function main(argv, deps = {}) {
     ev('iteration', lane.number, `loop ${lane.loops}`, lane.pr);
     log(`#${lane.number} feedback iteration ${lane.loops}/${MAX_LOOPS}`);
     await gh.comment(lane.pr, `<!-- agent-iteration: ${lane.loops} -->\nDriver ${runId}: starting feedback iteration ${lane.loops} of ${MAX_LOOPS}.`, { marker: `iteration-${lane.loops}` });
-    await ensureWorktree(lane);
+    await syncLane(lane);
+    lane.baseSha = await resolveBase();
     const vars = { ...(await issueVars(lane)), loop: lane.loops, max_loops: MAX_LOOPS, feedback };
     const before = lane.patchId;
     const result = await agent(lane, 'builder', fillTemplate(templates['builder-iteration'], vars), { cwd: lane.dir });
     if (result.status !== 'done') throw new NeedsHuman(`builder iteration returned ${result.status}: ${result.reason ?? result.summary}`);
-    await verifyAndGuard(lane, result, vars);
-    const after = await git.patchId(lane.dir, BASE_REF);
+    const guardedSha = await verifyAndGuard(lane, result, vars);
+    const after = await git.patchId(lane.dir, lane.baseSha, guardedSha);
     if (after === before) throw new NeedsHuman('feedback iteration changed nothing');
-    await git.push({ dir: lane.dir, branch: lane.branch });
+    await git.push({ dir: lane.dir, branch: lane.branch, sha: guardedSha });
     lane.patchId = after;
     lane.feedback = null;
     lane.ciRerun = false;
@@ -483,10 +517,11 @@ export async function main(argv, deps = {}) {
   }
 
   async function stepMerge(lane) {
-    const patchId = await currentPatchId(lane);
-    const gate = evaluateGate({ comments: await gh.listComments(lane.pr), botLogin, patchId });
-    if (gate.state !== 'success') { lane.phase = 'review'; return; }
     const pr = await gh.getPullRequest(lane.pr);
+    if (!pr.headRefOid) throw new NeedsHuman('cannot merge: the PR head sha is unknown');
+    const patchId = await currentPatchId(lane, pr.headRefOid);
+    const gate = evaluateGate({ comments: await gh.listComments(lane.pr), botLogin, patchId, headSha: pr.headRefOid });
+    if (gate.state !== 'success') { lane.phase = 'review'; return; }
     if (pr.mergeStateStatus === 'BEHIND') {
       try { await gh.updateBranch(lane.pr); } catch (e) { throw new NeedsHuman(`update-branch failed: ${e.message}`); }
       log(`#${lane.pr} updated from main`);
@@ -495,7 +530,7 @@ export async function main(argv, deps = {}) {
     }
     const checks = await gh.checks(lane.pr);
     if (!(checks.length && checks.every((c) => c.bucket === 'pass' || c.bucket === 'skipping'))) { lane.phase = 'ci'; return; }
-    await gh.mergePr(lane.pr);
+    await gh.mergePr(lane.pr, pr.headRefOid);
     for (let i = 0; i < 20; i++) {
       if ((await gh.getPullRequest(lane.pr)).state === 'MERGED') break;
       if (i === 19) throw new NeedsHuman('merge was not confirmed');
@@ -682,7 +717,7 @@ export async function main(argv, deps = {}) {
       await fs.promises.mkdir(path.join(wt.dir, 'docs/runs'), { recursive: true });
       await fs.promises.writeFile(path.join(wt.dir, `docs/runs/${runId}.md`), report);
       await git.commitAll(wt.dir, `docs: run report ${runId}`);
-      await git.push({ dir: wt.dir, branch: wt.branch });
+      await git.push({ dir: wt.dir, branch: wt.branch, sha: await git.headSha(wt.dir) });
       const pr = await gh.createPr({ branch: wt.branch, title: `docs: run report ${runId}`, body: `Morning report for ${runId}.` });
       await gh.createIssue({ title: `Nightly run ${runId}`, body: `${report}\n\nReport PR: #${pr.number}`, labels: ['type:chore'] });
       await git.removeWorktree({ repoDir, dir: wt.dir });

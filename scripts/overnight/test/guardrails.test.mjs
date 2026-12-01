@@ -148,3 +148,11 @@ test('protected paths match case-insensitively', () => {
     assert.ok(rules(check({ files: [f] })).includes('protected-path'), f)
   }
 })
+
+test('agent instruction and config files are protected, case-insensitively', () => {
+  for (const f of ['CLAUDE.md', 'claude.md', 'Claude.MD', 'AGENTS.md', 'agents.MD', '.mcp.json', 'app/CLAUDE.md', 'a/b/claude.md', './CLAUDE.md', 'docs/agents.md', 'app/.mcp.json', 'CLAUDE.local.md', 'x/Claude.Local.md']) {
+    const { violations } = checkDiff({ files: [f], diffText: '', meta: { size: 'S' } });
+    assert.ok(violations.some((v) => v.rule === 'protected-path' && v.action === 'needs-human'), f);
+  }
+  assert.equal(checkDiff({ files: ['app/MYCLAUDE.md', 'docs/my-agents.md', 'app/mcp.json'], diffText: '', meta: { size: 'S' } }).violations.filter((v) => v.rule === 'protected-path').length, 0);
+});

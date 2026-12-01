@@ -136,3 +136,12 @@ test('gate: unicode summary does not break decoding', () => {
   const body = enc('reviewer', 'PASS', P, { summary: 'Bien ✓ 日本語 {llaves}' })
   assert.equal(decodeVerdict(body).verdict, 'PASS')
 })
+
+test('optional headSha also requires every verdict head_sha to match; omitted it mirrors pr-gate.yml', () => {
+  const comments = [c(enc('reviewer', 'PASS')), c(enc('security-reviewer', 'PASS'))]
+  assert.equal(evaluateGate({ comments, botLogin: BOT, patchId: P }).state, 'success')
+  assert.equal(evaluateGate({ comments, botLogin: BOT, patchId: P, headSha: 'deadbeef' }).state, 'success')
+  const stale = evaluateGate({ comments, botLogin: BOT, patchId: P, headSha: 'other' })
+  assert.equal(stale.state, 'pending')
+  assert.match(stale.description, /older diff/)
+})

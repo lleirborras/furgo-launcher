@@ -125,11 +125,12 @@ export function createGh({ exec = defaultExec, repo, sleep, random = Math.random
     },
     convertToDraft: (number) => run(['pr', 'ready', String(number), ...R, '--undo']),
     updateBranch: (number) => run(['pr', 'update-branch', String(number), ...R]),
-    async mergePr(number) {
+    async mergePr(number, sha) {
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha ?? '')) throw new Error('mergePr needs the head sha the gate evaluated');
       return withRetry(async () => {
         const pr = JSON.parse(await once(['pr', 'view', String(number), ...R, '--json', 'state']));
         if (String(pr.state).toUpperCase() === 'MERGED') return { merged: true, already: true };
-        await once(['pr', 'merge', String(number), ...R, '--squash', '--delete-branch']);
+        await once(['pr', 'merge', String(number), ...R, '--squash', '--delete-branch', '--match-head-commit', sha]);
         return { merged: true, already: false };
       });
     },
