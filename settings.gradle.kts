@@ -28,3 +28,6 @@ dependencyResolutionManagement {
 rootProject.name = "furgo-launcher"
 
 include(":app")
+
+// Read by build-logic/dependency-denylist.gradle.kts (T-005) to check the settings classpath and repositories.
+gradle.extra["dependencyDenylistSettings"] = settings

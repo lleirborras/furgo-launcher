@@ -115,6 +115,14 @@ class DependencyDenylistTest {
         assertDenied("files_runtime_only", "file dependency")
     }
 
+    @Test fun fileDependenciesFailOnEveryConfigurationExceptTheExemptSet() {
+        assertDenied("desugaring_files", "coreLibraryDesugaring: declares a file dependency")
+        assertDenied("lint_checks_files", "lintChecks: declares a file dependency")
+        assertDenied("custom_config_files", "customTool: declares a file dependency", "customTool: resolves artifact local.jar")
+        assertClean("exempt_jdk_image")
+        assertClean("exempt_android_apis")
+    }
+
     @Test fun flatDirectoryModulesFail() = assertDenied("flat_dir", "without a group")
 
     @Test fun artifactsThatAreNeitherModuleNorProjectFail() =
@@ -159,6 +167,24 @@ class DependencyDenylistTest {
         assertTrue(r.message("root_buildscript_user"), r.message("root_buildscript_user").contains("buildscript root: classpath"))
     }
 
+    @Test fun settingsClasspathAndFlatDirRepositoriesAreChecked() {
+        val classpath = settingsBuildscriptRun
+        assertTrue(classpath.output, classpath.failed("settings_user"))
+        assertTrue(classpath.message("settings_user"), classpath.message("settings_user").contains("buildscript settings: classpath"))
+        assertTrue(classpath.message("settings_user"), classpath.message("settings_user").contains("com.google.firebase:firebase-analytics"))
+        listOf("pluginManagement", "dependencyResolutionManagement").forEach { section ->
+            val r = settingsFlatDirRuns.getValue(section)
+            assertTrue(r.output, r.failed("flat_user"))
+            assertTrue(r.message("flat_user"), r.message("flat_user").contains("settings $section: declares flatDir repository"))
+        }
+    }
+
+    @Test fun missingSettingsRegistrationFailsClosed() {
+        val r = noSettingsRun
+        assertTrue(r.output, r.failed("no_settings_user"))
+        assertTrue(r.message("no_settings_user"), r.message("no_settings_user").contains("dependencyDenylistSettings"))
+    }
+
     @Test fun checkIsWiredIntoEveryBuildPath() {
         val wired = System.getProperty("denylist.wiring").orEmpty().split(",").toSet()
         assertEquals(setOf("assembleDebug", "assembleRelease", "lint", "testDebugUnitTest"), wired)
@@ -174,6 +200,17 @@ class DependencyDenylistTest {
             "com.microsoft.clarity", "io.sentry", "com.bytedance.sdk", "net.hockeyapp.android",
         ).forEach { assertTrue(it, it in entries) }
         assertEquals(entries.size, entries.toSet().size)
+    }
+
+    @Test fun checkTaskIsEnabledHasActionsAndReadsTheCanonicalList() {
+        val state = System.getProperty("denylist.taskState").orEmpty().split(",", limit = 5).associate { it.substringBefore('=') to it.substringAfter('=') }
+        assertEquals("task state: $state", "true", state["enabled"])
+        assertEquals("task has an onlyIf: $state", "false", state["onlyIf"])
+        assertTrue("task has no actions: $state", (state["actions"]?.toIntOrNull() ?: 0) > 0)
+        assertEquals("task is not in the task graph (excluded with -x?): $state", "true", state["inGraph"])
+        val canonical = File("..", "build-logic/dependency-denylist.txt").canonicalPath
+        assertEquals(canonical, state["list"])
+        assertEquals(canonical, File(denylistFile).canonicalPath)
     }
 
     companion object {
@@ -264,6 +301,14 @@ class DependencyDenylistTest {
             P("files_dependency", """implementation(files("libs/local.jar"))"""),
             P("file_tree_dependency", """implementation(fileTree("libs"))"""),
             P("files_runtime_only", """runtimeOnly(files("libs/local.jar"))"""),
+            P("desugaring_files", """"coreLibraryDesugaring"(files())""", """configurations.create("coreLibraryDesugaring")"""),
+            P("lint_checks_files", """"lintChecks"(files())""", """configurations.create("lintChecks")"""),
+            P(
+                "custom_config_files", """"customTool"(files("libs/local.jar"))""",
+                """configurations.create("customTool") { isCanBeResolved = true; isCanBeConsumed = false }""",
+            ),
+            P("exempt_android_apis", """"androidApis"(files("libs/android.jar"))""", """configurations.create("androidApis")"""),
+            P("exempt_jdk_image", """"androidJdkImage"(files("libs/image.jar"))""", """configurations.create("androidJdkImage")"""),
             P(
                 "flat_dir", """implementation(":flatlib:1.0")""",
                 """repositories { flatDir { dirs("../flat") } }""",
@@ -358,7 +403,15 @@ class DependencyDenylistTest {
 
         private fun path(f: File) = f.path.replace('\\', '/')
 
-        private fun writeBuild(dir: File, chosen: List<P>, rootScript: String = "", withLibDenied: Boolean = true): File {
+        private fun writeBuild(
+            dir: File,
+            chosen: List<P>,
+            rootScript: String = "",
+            withLibDenied: Boolean = true,
+            settingsHead: String = "",
+            settingsExtra: String = "",
+            registerSettings: Boolean = true,
+        ): File {
             val root = File(dir, "build").also { it.mkdirs() }
             writeRepo(dir)
             File(dir, "flat").mkdirs()
@@ -367,7 +420,10 @@ class DependencyDenylistTest {
             val lists = File(dir, "lists").also { it.mkdirs() }
             File(root, "settings.gradle.kts").writeText(
                 """
+                ${settingsHead.replace("REPO", path(repo))}
+                ${if (registerSettings) "gradle.extra[\"dependencyDenylistSettings\"] = settings" else ""}
                 rootProject.name = "fx"
+                ${settingsExtra.replace("REPO", path(repo))}
                 dependencyResolutionManagement {
                     repositories { maven { url = uri("${repo.toURI()}"); metadataSources { mavenPom(); gradleMetadata() } } }
                     versionCatalogs { create("libs") { library("fb", "com.google.firebase", "firebase-analytics").version("1.0") } }
@@ -448,6 +504,39 @@ class DependencyDenylistTest {
                 dir.deleteRecursively()
             }
         }
+
+        private fun settingsRun(prefix: String, user: String, head: String = "", extra: String = "", register: Boolean = true) =
+            nested(prefix) {
+                writeBuild(
+                    it, listOf(P(user, """implementation("org.example:clean-lib:1.0")""")),
+                    withLibDenied = false, settingsHead = head, settingsExtra = extra, registerSettings = register,
+                )
+            }
+
+        val settingsBuildscriptRun: Run by lazy {
+            settingsRun(
+                "denylist-settings", "settings_user",
+                head = """buildscript {
+                    repositories { maven { url = uri("REPO") } }
+                    dependencies { classpath("com.google.firebase:firebase-analytics:1.0") }
+                }""",
+            )
+        }
+
+        val settingsFlatDirRuns: Map<String, Run> by lazy {
+            mapOf(
+                "pluginManagement" to settingsRun(
+                    "denylist-flat-pm", "flat_user",
+                    head = """pluginManagement { repositories { flatDir { dirs("flat") } } }""",
+                ),
+                "dependencyResolutionManagement" to settingsRun(
+                    "denylist-flat-drm", "flat_user",
+                    extra = """dependencyResolutionManagement { repositories { flatDir { dirs("flat") } } }""",
+                ),
+            )
+        }
+
+        val noSettingsRun: Run by lazy { settingsRun("denylist-nosettings", "no_settings_user", register = false) }
 
         val sharedRun: Run by lazy { nested("denylist-main") { writeBuild(it, projects) } }
 
