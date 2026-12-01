@@ -1,0 +1,47 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:best-practices", ":dependencyDashboard"],
+  "labels": ["type:chore", "area:infra"],
+  "schedule": ["before 6am on monday"],
+  "timezone": "UTC",
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "minimumReleaseAge": "3 days",
+  "automerge": false,
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "labels": ["type:chore", "area:infra", "needs-human"],
+    "schedule": ["at any time"],
+    "minimumReleaseAge": null
+  },
+  "enabledManagers": ["github-actions", "gradle", "gradle-wrapper"],
+  "packageRules": [
+    {
+      "description": "Actions: SHA-pinned with a version comment by config:best-practices; one PR for all",
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions"
+    },
+    {
+      "matchManagers": ["gradle"],
+      "matchPackageNames": ["/^androidx\\./"],
+      "groupName": "androidx"
+    },
+    {
+      "matchManagers": ["gradle"],
+      "matchPackageNames": ["/^org\\.jetbrains\\.kotlin/", "/^org\\.jetbrains\\.kotlin\\./", "/^com\\.google\\.devtools\\.ksp/"],
+      "groupName": "kotlin and ksp"
+    },
+    {
+      "description": "ADR-0012: any change to gradle/verification-metadata.xml needs a human, and Renovate cannot regenerate it",
+      "matchManagers": ["gradle", "gradle-wrapper"],
+      "addLabels": ["needs-human"],
+      "prBodyNotes": [
+        "ADR-0012: regenerate `gradle/verification-metadata.xml` with `./gradlew --write-verification-metadata sha256 help`, push it to this branch, and review the diff by hand. CI fails until it is regenerated."
+      ]
+    },
+    {
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}
