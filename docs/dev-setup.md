@@ -106,9 +106,13 @@ Follow ADR-0012 point 1: check the exact version against OSV or the GitHub advis
 
 ## Core package import guard (T-003)
 
-`CorePackageRuleTest` scans `core.*` sources (`src/main/kotlin`, `src/main/java`, `src/debug`, `src/release`) and compiled classes on the test classpath for `android.*` and `androidx.*`. Gradle passes the paths as `coreguard.moduleDir` and `coreguard.classpath`, and declares the source folders as test inputs.
+`CorePackageRuleTest` fails on any `android.*`, `androidx.*` or non-`core` `com.furgo.launcher.*` reference in `core.*`. It scans sources (`src/main/kotlin`, `src/main/java` and every source set except `test*` and `androidTest*`; core sources outside `src/main` are a violation) and the compiled core classes of the debug test classpath and of each variant. Gradle passes `coreguard.moduleDir`, `coreguard.classpath` and `coreguard.variant.<name>.classes`, and declares the source folders and compiled outputs as test inputs.
+
+- AGP has no release unit-test task, so no `testReleaseUnitTest` runs the guard. Release classes are scanned from the `compileReleaseKotlin` and `compileReleaseJavaWithJavac` outputs by the debug test task; those task names are AGP-internal, recheck them on every AGP upgrade.
+- The class scan also covers core-package classes from `src/test` (the fakes); the source scan skips test source sets.
+- Known gaps: a class name assembled at run time and passed to reflection; `JvmPackageName` is banned in source but not detected in bytecode.
 
 ```
-$ ./gradlew :app:testDebugUnitTest --tests '*CorePackageRule*'
-BUILD SUCCESSFUL (30 tests, 0 failures)
+$ ./gradlew --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests '*CorePackageRule*'
+BUILD SUCCESSFUL
 ```

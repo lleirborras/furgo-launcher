@@ -22,7 +22,7 @@ class CorePackageRuleTest {
     private fun coreKt(vararg body: String) =
         put("src/main/kotlin/com/furgo/launcher/core/x/Bad.kt", "package com.furgo.launcher.core.x", "", *body)
 
-    private fun sourceHits() = CorePackageRule.scanSources(tmp)
+    private fun sourceHits() = CorePackageRule.scanSources(tmp).violations
 
     private fun assertFlaggedAtLine(line: Int) {
         val hits = sourceHits()
@@ -35,22 +35,43 @@ class CorePackageRuleTest {
     @Test fun realCoreSourcesHaveNoAndroidReference() {
         val module = CorePackageRule.moduleDir()
         assertTrue("module dir has no src/main: $module", File(module, "src/main").isDirectory)
-        val hits = CorePackageRule.scanSources(module)
-        assertTrue(hits.joinToString("\n"), hits.isEmpty())
+        val report = CorePackageRule.scanSources(module)
+        assertTrue(report.violations.joinToString("\n"), report.violations.isEmpty())
+        assertTrue(report.scanned.toString(), "src/main/kotlin/com/furgo/launcher/core/common/Clock.kt" in report.scanned)
     }
 
     @Test fun realCompiledCoreClassesHaveNoAndroidReference() {
         val cp = CorePackageRule.classpath()
         assertTrue("test classes missing from classpath", cp.any { File(it, "com/furgo/launcher/arch/CorePackageRule.class").isFile })
-        val hits = CorePackageRule.scanClasspath(cp)
-        assertTrue(hits.joinToString("\n"), hits.isEmpty())
+        val report = CorePackageRule.scanClasspath(cp)
+        assertTrue(report.violations.joinToString("\n"), report.violations.isEmpty())
+        assertTrue(report.scanned.toString(), report.scanned.any { it.endsWith("!com/furgo/launcher/core/common/Clock.class") })
+    }
+
+    @Test fun realReleaseClassesAreScannedToo() {
+        val dirs = CorePackageRule.variantClassDirs()
+        assertTrue("no release variant handed over: ${dirs.keys}", "release" in dirs.keys)
+        val report = CorePackageRule.scanClasspath(dirs.getValue("release"))
+        assertTrue(report.violations.joinToString("\n"), report.violations.isEmpty())
+        assertTrue(report.scanned.toString(), report.scanned.any { it.endsWith("!com/furgo/launcher/core/common/Clock.class") })
     }
 
     // Acceptance: no core sources, planted import, source locations.
 
     @Test fun noSourcesAtAllPasses() {
         assertTrue(sourceHits().isEmpty())
-        assertTrue(CorePackageRule.scanClasspath(listOf(File(tmp, "missing"), tmp)).isEmpty())
+        val report = CorePackageRule.scanClasspath(listOf(tmp))
+        assertTrue(report.violations.isEmpty() && report.scanned.isEmpty())
+        assertTrue(CorePackageRule.scanSources(File(tmp, "nowhere")).scanned.isEmpty())
+    }
+
+    @Test fun missingClasspathEntryFails() {
+        try {
+            CorePackageRule.scanClasspath(listOf(File(tmp, "missing")))
+            throw AssertionError("expected a failure")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message, expected.message!!.contains("missing"))
+        }
     }
 
     @Test fun androidImportOutsideCorePasses() {
@@ -88,7 +109,7 @@ class CorePackageRuleTest {
         }
         put("src/main/kotlin/com/furgo/launcher/core/Top.kt", "package com.furgo.launcher.core", "import android.os.Build")
         planted += "src/main/kotlin/com/furgo/launcher/core/Top.kt"
-        assertEquals(planted.sorted(), sourceHits().map { it.where }.sorted())
+        assertEquals(planted.sorted(), sourceHits().map { it.where }.distinct().sorted())
     }
 
     @Test fun javaSourcesAreScanned() {
@@ -100,7 +121,7 @@ class CorePackageRuleTest {
             "src/debug/java/com/furgo/launcher/core/x/K.java", "package com.furgo.launcher.core.x;", "",
             "class K { android.os.Bundle b; }",
         )
-        assertEquals(listOf(3, 3), sourceHits().map { it.line })
+        assertEquals(listOf(1, 3, 3), sourceHits().map { it.line }.sorted())
     }
 
     @Test fun javaUnicodeEscapeIsDecoded() {
@@ -155,7 +176,7 @@ class CorePackageRuleTest {
         coreKt("fun f() = Class.forName(\"android.os.Build\")")
         assertFlaggedAtLine(3)
         coreKt("fun f() = Class.forName(\n    \"androidx.core.Foo\",\n)")
-        assertFlaggedAtLine(3)
+        assertFlaggedAtLine(4)
         coreKt("fun f(l: ClassLoader) = l.loadClass(\"android.os.Build\")")
         assertFlaggedAtLine(3)
         coreKt("fun f() = Class.forName(name = \"androidx.core.Foo\")")
@@ -203,9 +224,11 @@ class CorePackageRuleTest {
 
     // Compiled classes.
 
+    private var compiles = 0
+
     private fun compile(vararg sources: Pair<String, String>): File {
         val src = File(tmp, "jsrc").also { it.mkdirs() }
-        val out = File(tmp, "classes").also { it.mkdirs() }
+        val out = File(tmp, "classes${compiles++}").also { it.mkdirs() }
         val files = sources.map { (path, text) -> File(src, path).also { it.parentFile!!.mkdirs(); it.writeText(text) } }
         val javac = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "no system Java compiler" }
         val rc = javac.run(null, null, null, "-proc:none", "-d", out.path, *files.map { it.path }.toTypedArray())
@@ -214,13 +237,17 @@ class CorePackageRuleTest {
     }
 
     private val bundleStub = "android/os/Bundle.java" to "package android.os; public class Bundle { public static int n() { return 1; } }"
+    private val platformStub = "com/furgo/launcher/platform/Helper.java" to
+        "package com.furgo.launcher.platform; public class Helper { public static void take(int i, android.os.Bundle b) { } " +
+        "public static void put(long[] l, android.os.Bundle[] b) { } public static void wide(double d, long j, android.os.Bundle b) { } " +
+        "public static void plain(String s) { } }"
     private val annotationStub = "android/Marker.java" to "package android; public @interface Marker { }"
 
     private fun coreJava(name: String, body: String) =
         "com/furgo/launcher/core/x/$name.java" to "package com.furgo.launcher.core.x;\n$body"
 
     private fun classHits(vararg sources: Pair<String, String>) =
-        CorePackageRule.scanClasspath(listOf(compile(bundleStub, annotationStub, *sources)))
+        CorePackageRule.scanClasspath(listOf(compile(bundleStub, annotationStub, platformStub, *sources))).violations
 
     @Test fun compiledCleanClassPasses() {
         val hits = classHits(coreJava("Clean", "public class Clean { java.util.List<String> l; int f(String s) { return s.length(); } }"))
@@ -232,7 +259,8 @@ class CorePackageRuleTest {
             coreJava(
                 "Strings",
                 "public class Strings { String a = \"https://example.com/android/os/Bundle\"; String b = \"androidx/core\"; " +
-                    "String c = \"android/os/Bundle\"; String d = \"android.os.Bundle\"; }",
+                    "String c = \"android.permission.CAMERA\"; String d = \"android.intent.action.MAIN\"; " +
+                    "Object f() throws Exception { return Class.forName(\"java.lang.String\"); } }",
             ),
         )
         assertTrue(hits.joinToString("\n"), hits.isEmpty())
@@ -259,16 +287,16 @@ class CorePackageRuleTest {
         val folded = classHits(
             coreJava("R", "public class R { Object f() throws Exception { return Class.forName(\"android.\" + \"os.Bundle\"); } }"),
         )
-        assertTrue(folded.joinToString("\n"), folded.any { it.detail.contains("reflective") })
+        assertTrue(folded.joinToString("\n"), folded.any { it.detail.contains("class name string") })
         val loader = classHits(
             coreJava("L", "public class L { Object f(ClassLoader l) throws Exception { return l.loadClass(\"androidx.Foo\"); } }"),
         )
-        assertTrue(loader.any { it.detail.contains("reflective") })
+        assertTrue(loader.any { it.detail.contains("class name string") })
     }
 
     @Test fun compiledAndroidClassOutsideCoreIsIgnored() {
         val out = compile(bundleStub, "com/furgo/launcher/platform/Ok.java" to "package com.furgo.launcher.platform; public class Ok { android.os.Bundle b; }")
-        assertTrue(CorePackageRule.scanClasspath(listOf(out)).isEmpty())
+        assertTrue(CorePackageRule.scanClasspath(listOf(out)).violations.isEmpty())
     }
 
     @Test fun jarOutputsAreScanned() {
@@ -280,6 +308,144 @@ class CorePackageRuleTest {
                 z.write(it.readBytes()); z.closeEntry()
             }
         }
-        assertEquals(listOf("com/furgo/launcher/core/x/J.class"), CorePackageRule.scanClasspath(listOf(jar)).map { it.where }.distinct())
+        assertEquals(listOf("com/furgo/launcher/core/x/J.class"), CorePackageRule.scanClasspath(listOf(jar)).violations.map { it.where }.distinct())
+    }
+
+    // Descriptor tokenising: an object type after a primitive must not hide.
+
+    private fun assertClassFlagged(name: String, body: String) {
+        val hits = classHits(coreJava(name, body))
+        assertTrue("$name: no hit", hits.isNotEmpty())
+    }
+
+    @Test fun compiledPrimitiveBeforeBundleIsReported() {
+        assertClassFlagged("D1", "public class D1 { void f(int i, android.os.Bundle b) { } }")
+        assertClassFlagged("D2", "public class D2 { void g(long[] l, android.os.Bundle b) { } }")
+        assertClassFlagged("D3", "public class D3 { void h(double d, long j, android.os.Bundle b) { } }")
+        assertClassFlagged("D4", "public class D4 { void i(android.os.Bundle[] a) { } }")
+        assertClassFlagged("D5", "public class D5 { void j(android.os.Bundle[][] a) { } }")
+        assertClassFlagged("D6", "public class D6 { boolean z; android.os.Bundle f(boolean b, char c, byte d, short e, float f) { return null; } }")
+        assertClassFlagged("D7", "public class D7<T extends android.os.Bundle> { }")
+        assertClassFlagged("D8", "public class D8 { java.util.Map<String, java.util.List<android.os.Bundle>> m; }")
+        assertClassFlagged("D9", "public class D9 { <T extends android.os.Bundle> void f(T t) { } }")
+    }
+
+    @Test fun compiledCallToPlatformMethodWithAndroidSignatureIsReported() {
+        assertClassFlagged("C1", "public class C1 { void f() { com.furgo.launcher.platform.Helper.take(1, null); } }")
+        assertClassFlagged("C2", "public class C2 { void f() { com.furgo.launcher.platform.Helper.put(null, null); } }")
+        assertClassFlagged("C3", "public class C3 { void f() { com.furgo.launcher.platform.Helper.wide(1.0, 2L, null); } }")
+    }
+
+    @Test fun compiledReferenceOutsideCoreIsReported() {
+        val hits = classHits(coreJava("O", "public class O { void f() { com.furgo.launcher.platform.Helper.plain(\"x\"); } }"))
+        assertTrue(hits.joinToString("\n"), hits.any { it.detail.contains("outside core") })
+        assertTrue(classHits(coreJava("In", "public class In { Object o = new com.furgo.launcher.core.x.In(); }")).isEmpty())
+    }
+
+    @Test fun compiledAndroidClassNameStringsAreReportedWhateverTheMethod() {
+        val dotted = classHits(coreJava("S1", "public class S1 { String s = \"android.os.Bundle\"; }"))
+        assertTrue(dotted.joinToString("\n"), dotted.any { it.detail.contains("class name string") })
+        assertTrue(classHits(coreJava("S2", "public class S2 { String s = \"android/os/Bundle\"; }")).isNotEmpty())
+        assertTrue(classHits(coreJava("S3", "public class S3 { String s = \"androidx.core.app.NotificationCompat\$Builder\"; }")).isNotEmpty())
+        assertTrue(classHits(coreJava("S4", "public class S4 { String s = \"android.R\"; }")).isNotEmpty())
+    }
+
+    // Source: dependency direction, hidden overrides, variants, ranges, BOM, string literals.
+
+    @Test fun sourceReferenceOutsideCoreIsReported() {
+        coreKt("import com.furgo.launcher.platform.probe.Alias")
+        assertFlaggedAtLine(3)
+        coreKt("val x = com.furgo.launcher.ui.Screen()")
+        assertFlaggedAtLine(3)
+        coreKt("import com.furgo.launcher.*")
+        assertFlaggedAtLine(3)
+        coreKt("import com.furgo.launcher.core.state.Store", "// com.furgo.launcher.platform.Alias", "val s = \"com.furgo.launcher.platform.A\"")
+        assertTrue(sourceHits().isEmpty())
+    }
+
+    @Test fun javaReferenceOutsideCoreIsReported() {
+        put(
+            "src/main/java/com/furgo/launcher/core/x/J.java", "package com.furgo.launcher.core.x;",
+            "class J { com.furgo.launcher.platform.Helper h; }",
+        )
+        assertEquals(listOf(2), sourceHits().map { it.line })
+    }
+
+    @Test fun jvmPackageNameIsReported() {
+        put("src/main/kotlin/com/furgo/launcher/core/x/P.kt", "@file:JvmPackageName(\"com.furgo.launcher.platform.x\")", "package com.furgo.launcher.core.x")
+        assertEquals(listOf(1), sourceHits().map { it.line }.distinct())
+    }
+
+    @Test fun invisibleReferenceSuppressionIsReported() {
+        put("src/main/kotlin/com/furgo/launcher/core/x/P.kt", "@file:Suppress(\"INVISIBLE_REFERENCE\", \"INVISIBLE_MEMBER\")", "package com.furgo.launcher.core.x")
+        assertEquals(listOf(1), sourceHits().map { it.line }.distinct())
+        put("src/main/kotlin/com/furgo/launcher/core/x/P.kt", "@file:Suppress(\"UNUSED\")", "package com.furgo.launcher.core.x")
+        assertTrue(sourceHits().isEmpty())
+    }
+
+    @Test fun coreSourcesOutsideMainAreReported() {
+        for (set in listOf("debug", "release", "paid", "debugFree")) {
+            put("src/$set/kotlin/com/furgo/launcher/core/x/Clean.kt", "package com.furgo.launcher.core.x", "val ok = 1")
+        }
+        put("src/debug/kotlin/elsewhere/Pkg.kt", "package com.furgo.launcher.core.y", "val ok = 2")
+        val hits = sourceHits()
+        assertEquals(hits.joinToString("\n"), 5, hits.size)
+        assertTrue(hits.all { it.line == 1 && it.detail.contains("src/main") })
+        // Test source sets may hold core fakes.
+        put("src/test/kotlin/com/furgo/launcher/core/x/Fake.kt", "package com.furgo.launcher.core.x")
+        put("src/testDebug/kotlin/com/furgo/launcher/core/x/Fake.kt", "package com.furgo.launcher.core.x")
+        put("src/androidTest/kotlin/com/furgo/launcher/core/x/Fake.kt", "package com.furgo.launcher.core.x")
+        assertEquals(5, sourceHits().size)
+    }
+
+    @Test fun rangeBeforeAndroidNameIsReported() {
+        coreKt("val r = 0..android.content.Context.MODE_PRIVATE")
+        assertFlaggedAtLine(3)
+        coreKt("val r = 0 .. android.content.Context.MODE_PRIVATE")
+        assertFlaggedAtLine(3)
+        coreKt("val r = 0..<android.content.Context.MODE_PRIVATE")
+        assertFlaggedAtLine(3)
+        coreKt("val r = x?.android.y")
+        assertTrue(sourceHits().isEmpty())
+    }
+
+    @Test fun releaseVariantRangeBypassIsReported() {
+        put(
+            "src/release/kotlin/com/furgo/launcher/core/x/R.kt", "package com.furgo.launcher.core.x",
+            "val r = 0..android.content.Context.MODE_PRIVATE",
+        )
+        assertTrue(sourceHits().any { it.line == 2 && it.detail.startsWith("Android reference") })
+    }
+
+    @Test fun byteOrderMarkDoesNotHidePackageOrImport() {
+        put(
+            "src/main/kotlin/elsewhere/Bom.kt", "\uFEFFpackage com.furgo.launcher.core.x", "import android.os.Build",
+        )
+        assertEquals(listOf(2), sourceHits().map { it.line })
+    }
+
+    @Test fun androidClassNameStringsAreReportedWhateverTheCall() {
+        coreKt("val a = \"android.os.Bundle\"")
+        assertFlaggedAtLine(3)
+        coreKt("val a = \"androidx.core.app.NotificationCompat\$Builder\"")
+        assertFlaggedAtLine(3)
+        coreKt("val a = \"android/os/Bundle\"")
+        assertFlaggedAtLine(3)
+        coreKt("val a = \"\\u0061ndroid.os.Bundle\"")
+        assertFlaggedAtLine(3)
+        coreKt("val a = Loader.find(\"android.os.Bundle\")")
+        assertFlaggedAtLine(3)
+        coreKt("val p = \"android.permission.CAMERA\"", "val i = \"android.intent.action.MAIN\"", "val u = \"android.\"")
+        assertTrue(sourceHits().joinToString("\n"), sourceHits().isEmpty())
+    }
+
+    @Test fun reflectiveCallInsideRawStringIsIgnored() {
+        coreKt("val doc = \"\"\"", "  Class.forName(\"android.\")", "\"\"\"")
+        assertTrue(sourceHits().joinToString("\n"), sourceHits().isEmpty())
+    }
+
+    @Test fun reflectiveLoadOfAndroidPrefixIsReported() {
+        coreKt("fun f() = Class.forName(\"android.\" + \"os.Build\")")
+        assertTrue(sourceHits().any { it.detail.startsWith("Reflective load") })
     }
 }
