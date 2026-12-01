@@ -19,22 +19,52 @@ data class CrashLoopConfig(
     }
 }
 
-/** One counted crash. [componentId] is the widget provider or plugin it was attributed to, or null. */
-data class CrashRecord(val componentId: String?)
+/**
+ * A third-party widget provider or plugin, named by package and class. First-party code cannot be
+ * built here, so no [SafeModeDecision] can suspend the driving-state gate or the reverse camera path.
+ * Use [of]; it throws [IllegalArgumentException] for anything malformed.
+ */
+@JvmInline
+value class ThirdPartyComponent private constructor(val flattened: String) {
+    companion object {
+        private const val MAX_LENGTH = 255
+        private const val FIRST_PARTY_PACKAGE = "com.furgo.launcher"
+        private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+        private val CLASS_NAME = Regex("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*")
+
+        fun of(packageName: String, className: String): ThirdPartyComponent {
+            require(packageName.isNotBlank() && className.isNotBlank()) { "package and class must not be blank" }
+            require(packageName.length + className.length + 1 <= MAX_LENGTH) { "component name too long" }
+            require(PACKAGE.matches(packageName)) { "invalid package name" }
+            require(CLASS_NAME.matches(className)) { "invalid class name" }
+            require(packageName != FIRST_PARTY_PACKAGE && !packageName.startsWith("$FIRST_PARTY_PACKAGE.")) {
+                "first-party code cannot be suspended"
+            }
+            return ThirdPartyComponent("$packageName/$className")
+        }
+    }
+}
+
+/** One counted crash. [component] is the third-party item it was attributed to, or null. */
+data class CrashRecord(val component: ThirdPartyComponent?)
 
 /**
  * What survives between starts. [startNanos] is [Clock.monotonicNanos] of the latest start, or null
- * when none is known.
+ * when none is known. [crashes] holds at most the configured maximum. [suspension] is the persisted
+ * safe-mode decision; it changes only through [CrashLoopDetector.reenable] and [CrashLoopDetector.reenableAll]
+ * (or escalation), never by time.
  */
 data class CrashLoopState(
     val startNanos: Long? = null,
     val crashes: List<CrashRecord> = emptyList(),
+    val suspension: SafeModeDecision = SafeModeDecision.Normal,
 )
 
 /**
  * Persistence seam (REQ-SYS-050). Production must survive process death and should drop the state
- * when the device reboots; the detector also drops a start stamp ahead of the clock. This slice
- * ships no production implementation.
+ * when the device reboots; the detector also drops a start stamp ahead of the clock. [load] must
+ * not throw: on a missing or corrupt file it returns an empty [CrashLoopState]. This slice ships no
+ * production implementation.
  */
 interface CrashLoopStore {
     fun load(): CrashLoopState
@@ -48,15 +78,15 @@ enum class SuspendedKind {
     RETURN_TO_HOME,
 }
 
-/** What the next start suspends (REQ-SYS-050, REQ-SYS-051). */
+/** What a start suspends (REQ-SYS-050, REQ-SYS-051). */
 sealed interface SafeModeDecision {
     /** Open normally. */
     data object Normal : SafeModeDecision
 
     /** Safe mode, attributed: only these widget providers or plugins are suspended. */
-    data class SuspendComponents(val componentIds: Set<String>) : SafeModeDecision {
+    data class SuspendComponents(val components: Set<ThirdPartyComponent>) : SafeModeDecision {
         init {
-            require(componentIds.isNotEmpty()) { "no components to suspend" }
+            require(components.isNotEmpty()) { "no components to suspend" }
         }
     }
 
@@ -69,14 +99,22 @@ sealed interface SafeModeDecision {
 }
 
 /**
- * Counts crashes shortly after a start and decides the next start (REQ-SYS-050, REQ-SYS-051).
+ * Counts crashes shortly after a start and decides each start (REQ-SYS-050, REQ-SYS-051).
  *
- * Call [onStart] once per process start, [recordCrash] from the uncaught-exception path, and
- * [checkStable] now and then while running. Not thread-safe: call from one thread or lock outside.
+ * Call [onStart] first in Application.onCreate, before any crash handler or third-party work. Then
+ * call [recordCrash] from the uncaught-exception path and [checkStable] now and then while running.
+ * Not thread-safe: call from one thread or lock outside.
  *
- * Deciding safe mode consumes the counted crashes, so the start after a safe-mode start is normal
- * unless it crashes again. A crash with no known start, or later than the window after it, is not
- * counted and clears the count: the run before it was stable.
+ * Safe mode persists: once decided it stays, and every start returns it, until [reenable] or
+ * [reenableAll] clears it. A crash during a safe-mode start does not end it. If a start that is
+ * already suspending components reaches the crash threshold again, the decision escalates to
+ * [SafeModeDecision.SuspendAll].
+ *
+ * A crash is counted when it comes at most the window after the start. A crash later than that,
+ * or with no known start, is not counted and clears the count: the run before it was stable.
+ * Counting is cumulative over crashes each within the window of its own start, so crashes 61 s or
+ * more after each start never trigger safe mode. A crash recorded before [onStart] ran in this
+ * process is counted. Only the first crash of a process counts.
  *
  * Attribution rule: when every counted crash names a component the decision suspends those
  * components only; one crash without a name makes the whole loop unattributed.
@@ -86,27 +124,42 @@ class CrashLoopDetector(
     private val clock: Clock,
     private val config: CrashLoopConfig = CrashLoopConfig(),
 ) {
-    /** Decides this start from the stored crashes, then stamps the start. */
+    private val windowNanos: Long =
+        if (config.windowMillis > Long.MAX_VALUE / NANOS_PER_MILLI) Long.MAX_VALUE else config.windowMillis * NANOS_PER_MILLI
+    private var startedInProcess = false
+    private var crashRecordedInProcess = false
+
+    /** Returns what this start suspends, then stamps the start. */
     fun onStart(): SafeModeDecision {
         val now = clock.monotonicNanos()
         val state = store.load()
-        val decision = decide(state.crashes)
-        val crashes = if (decision.isSafeMode) emptyList() else state.crashes
-        store.save(CrashLoopState(now, crashes))
+        val atThreshold = state.crashes.size >= config.maxCrashes
+        val decision = when (val current = state.suspension) {
+            SafeModeDecision.Normal -> if (atThreshold) fromCrashes(state.crashes) else current
+            is SafeModeDecision.SuspendComponents -> if (atThreshold) SafeModeDecision.SuspendAll else current
+            SafeModeDecision.SuspendAll -> current
+        }
+        val crashes = if (atThreshold) emptyList() else state.crashes
+        store.save(CrashLoopState(now, crashes, decision))
+        startedInProcess = true
+        crashRecordedInProcess = false
         return decision
     }
 
-    /** Records a crash. Counted only when it comes within the window after the current start. */
-    fun recordCrash(componentId: String? = null) {
+    /** Records a crash. Counted only within the window after the current start. */
+    fun recordCrash(component: ThirdPartyComponent? = null) {
+        if (crashRecordedInProcess) return
+        crashRecordedInProcess = true
         val state = store.load()
-        if (withinWindow(state.startNanos)) {
-            store.save(state.copy(crashes = state.crashes + CrashRecord(componentId)))
+        if (!startedInProcess || withinWindow(state.startNanos)) {
+            val crashes = (state.crashes + CrashRecord(component)).takeLast(config.maxCrashes)
+            store.save(state.copy(crashes = crashes))
         } else {
             store.save(state.copy(crashes = emptyList()))
         }
     }
 
-    /** Clears the count once the run is past the window; returns true when it did. */
+    /** Clears the count once the run is past the window; returns true when it did. Safe mode stays. */
     fun checkStable(): Boolean {
         val state = store.load()
         if (withinWindow(state.startNanos) || state.crashes.isEmpty()) return false
@@ -114,18 +167,36 @@ class CrashLoopDetector(
         return true
     }
 
+    /**
+     * Lifts the suspension of one component (REQ-SYS-050 banner). Returns false when it was not
+     * suspended by name; an unattributed [SafeModeDecision.SuspendAll] cannot be lifted per item.
+     */
+    fun reenable(component: ThirdPartyComponent): Boolean {
+        val state = store.load()
+        val current = state.suspension as? SafeModeDecision.SuspendComponents ?: return false
+        if (component !in current.components) return false
+        val rest = current.components - component
+        val next = if (rest.isEmpty()) SafeModeDecision.Normal else SafeModeDecision.SuspendComponents(rest)
+        store.save(state.copy(suspension = next, crashes = emptyList()))
+        return true
+    }
+
+    /** Ends safe mode and clears the count. */
+    fun reenableAll() {
+        store.save(store.load().copy(suspension = SafeModeDecision.Normal, crashes = emptyList()))
+    }
+
     private fun withinWindow(startNanos: Long?): Boolean {
         val now = clock.monotonicNanos()
         // A stamp ahead of now means the monotonic clock restarted: the start is unknown.
         if (startNanos == null || startNanos < 0 || startNanos > now) return false
-        return (now - startNanos) / NANOS_PER_MILLI <= config.windowMillis
+        return now - startNanos <= windowNanos
     }
 
-    private fun decide(crashes: List<CrashRecord>): SafeModeDecision {
-        if (crashes.size < config.maxCrashes) return SafeModeDecision.Normal
-        val ids = crashes.map { it.componentId }
-        return if (ids.all { it != null }) {
-            SafeModeDecision.SuspendComponents(ids.filterNotNull().toSet())
+    private fun fromCrashes(crashes: List<CrashRecord>): SafeModeDecision {
+        val components = crashes.map { it.component }
+        return if (components.all { it != null }) {
+            SafeModeDecision.SuspendComponents(components.filterNotNull().toSet())
         } else {
             SafeModeDecision.SuspendAll
         }

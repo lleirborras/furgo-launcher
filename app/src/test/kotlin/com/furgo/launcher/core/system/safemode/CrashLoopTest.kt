@@ -18,9 +18,11 @@ class CrashLoopTest {
     private val store = FakeStore()
     private val config = CrashLoopConfig(maxCrashes = 3, windowMillis = 60_000L)
     private val detector = CrashLoopDetector(store, clock, config)
+    private val a = ThirdPartyComponent.of("org.example.plugin", "A")
+    private val b = ThirdPartyComponent.of("org.example.other", "B")
 
     /** Start, then crash [afterMillis] later. Returns the decision for that start. */
-    private fun startAndCrash(afterMillis: Long, component: String? = null): SafeModeDecision {
+    private fun startAndCrash(afterMillis: Long, component: ThirdPartyComponent? = null): SafeModeDecision {
         val decision = detector.onStart()
         clock.advanceMillis(afterMillis)
         detector.recordCrash(component)
@@ -89,11 +91,116 @@ class CrashLoopTest {
     }
 
     // REQ-SYS-050
-    @Test fun safeModeStartConsumesTheCrashes() {
+    @Test fun safeModePersistsAcrossStartsUntilReenabled() {
+        repeat(3) { startAndCrash(1_000) }
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+        assertTrue(store.state.crashes.isEmpty())
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+        clock.advanceMillis(600_000)
+        detector.checkStable()
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+    }
+
+    // REQ-SYS-050
+    @Test fun crashDuringSafeModeStartKeepsSafeMode() {
         repeat(3) { startAndCrash(1_000) }
         assertTrue(detector.onStart().isSafeMode)
-        assertTrue(store.state.crashes.isEmpty())
+        clock.advanceMillis(1_000)
+        detector.recordCrash()
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+    }
+
+    // REQ-SYS-050
+    @Test fun reenableAllReturnsToNormal() {
+        repeat(3) { startAndCrash(1_000) }
+        detector.onStart()
+        detector.reenableAll()
         assertEquals(SafeModeDecision.Normal, detector.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun reenableOneLeavesOthersSuspended() {
+        startAndCrash(1_000, a)
+        startAndCrash(1_000, b)
+        startAndCrash(1_000, a)
+        assertEquals(SafeModeDecision.SuspendComponents(setOf(a, b)), detector.onStart())
+        assertTrue(detector.reenable(a))
+        assertEquals(SafeModeDecision.SuspendComponents(setOf(b)), detector.onStart())
+        assertFalse(detector.reenable(a))
+        assertTrue(detector.reenable(b))
+        assertEquals(SafeModeDecision.Normal, detector.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun unattributedSuspensionCannotBeLiftedPerItem() {
+        repeat(3) { startAndCrash(1_000) }
+        detector.onStart()
+        assertFalse(detector.reenable(a))
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun faultyComponentStaysSuspendedThenLoopEscalatesToSuspendAll() {
+        repeat(3) { startAndCrash(1_000, a) }
+        assertEquals(SafeModeDecision.SuspendComponents(setOf(a)), detector.onStart())
+        clock.advanceMillis(1_000)
+        detector.recordCrash(a)
+        assertEquals(SafeModeDecision.SuspendComponents(setOf(a)), detector.onStart())
+        repeat(2) { startAndCrash(1_000, a) }
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+    }
+
+    // REQ-SYS-050
+    @Test fun persistedCrashListIsCappedAtMaxCrashes() {
+        repeat(10) { CrashLoopDetector(store, clock, config).recordCrash() }
+        assertEquals(3, store.state.crashes.size)
+    }
+
+    // REQ-SYS-050
+    @Test fun secondCrashInSameStartIsIgnored() {
+        detector.onStart()
+        clock.advanceMillis(1_000)
+        detector.recordCrash()
+        detector.recordCrash()
+        detector.recordCrash()
+        assertEquals(1, store.state.crashes.size)
+    }
+
+    // REQ-SYS-050
+    @Test fun crashBeforeOnStartInThisProcessIsCounted() {
+        val fresh = CrashLoopDetector(store, clock, config)
+        fresh.recordCrash(a)
+        assertEquals(listOf(CrashRecord(a)), store.state.crashes)
+    }
+
+    // REQ-SYS-050
+    @Test fun checkStableAfterRebootClearsStaleCount() {
+        repeat(2) { startAndCrash(5_000) }
+        detector.onStart()
+        clock.reboot(1_000L)
+        assertTrue(detector.checkStable())
+        assertTrue(store.state.crashes.isEmpty())
+    }
+
+    // REQ-SYS-051
+    @Test fun noDecisionCanNameFirstPartyOrMalformedComponents() {
+        val bad = listOf(
+            "com.furgo.launcher" to "Gate",
+            "com.furgo.launcher.core.driving" to "DrivingGate",
+            "com.furgo.launcher.camera" to "ReverseCamera",
+            "" to "X",
+            "com.x" to " ",
+            "nodot" to "X",
+            "com.x" to "Bad Name",
+            "com.x/y" to "Z",
+            "com.x" to "a".repeat(256),
+            "com.x\n" to "Z",
+        )
+        for ((pkg, cls) in bad) {
+            assertTrue("$pkg/$cls", runCatching { ThirdPartyComponent.of(pkg, cls) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        ThirdPartyComponent.of("com.furgo.launcherx", "Y")
+        ThirdPartyComponent.of("org.example.plugin", "Outer\$Inner")
     }
 
     // REQ-SYS-050
@@ -106,11 +213,6 @@ class CrashLoopTest {
     }
 
     // REQ-SYS-050
-    @Test fun crashBeforeAnyStartIsNotCounted() {
-        detector.recordCrash("a")
-        assertTrue(store.state.crashes.isEmpty())
-    }
-
     // REQ-SYS-050
     @Test fun nAndWindowAreInjected() {
         val d = CrashLoopDetector(FakeStore(), clock, CrashLoopConfig(maxCrashes = 1, windowMillis = 1_000L))
@@ -128,23 +230,23 @@ class CrashLoopTest {
 
     // REQ-SYS-051
     @Test fun attributedCrashesSuspendOnlyThatComponent() {
-        repeat(3) { startAndCrash(2_000, "plugin.bad") }
-        assertEquals(SafeModeDecision.SuspendComponents(setOf("plugin.bad")), detector.onStart())
+        repeat(3) { startAndCrash(2_000, a) }
+        assertEquals(SafeModeDecision.SuspendComponents(setOf(a)), detector.onStart())
     }
 
     // REQ-SYS-051
     @Test fun attributionToTwoComponentsSuspendsBothOnly() {
-        startAndCrash(2_000, "a")
-        startAndCrash(2_000, "b")
-        startAndCrash(2_000, "a")
-        assertEquals(SafeModeDecision.SuspendComponents(setOf("a", "b")), detector.onStart())
+        startAndCrash(2_000, a)
+        startAndCrash(2_000, b)
+        startAndCrash(2_000, a)
+        assertEquals(SafeModeDecision.SuspendComponents(setOf(a, b)), detector.onStart())
     }
 
     // REQ-SYS-051
     @Test fun anyUnattributedCrashSuspendsEverything() {
-        startAndCrash(2_000, "a")
+        startAndCrash(2_000, a)
         startAndCrash(2_000, null)
-        startAndCrash(2_000, "a")
+        startAndCrash(2_000, a)
         assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
     }
 
