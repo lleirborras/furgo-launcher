@@ -76,6 +76,19 @@ app-debug.apk  913.8K
 output-metadata.json  402B
 ```
 
+## Manifest hygiene (T-004)
+
+`ManifestHygieneTest` (`app/src/test/kotlin/com/furgo/launcher/hygiene/`) reads the merged debug and release manifests from `app/build/intermediates/merged_manifests/` and the xml files they reference. The `Test` tasks depend on `processDebugManifest` and `processReleaseManifest`. Planted failures live in `app/src/test/resources/hygiene/<case>/`; the `clean` case supplies the xml files that other cases do not override.
+
+```
+$ ./gradlew :app:processReleaseManifest
+BUILD SUCCESSFUL
+$ ./gradlew :app:testDebugUnitTest --tests '*ManifestHygiene*'
+BUILD SUCCESSFUL   (25 tests, 0 failures, 0 skipped)
+$ ./gradlew lint testDebugUnitTest assembleDebug
+BUILD SUCCESSFUL in 7s
+```
+
 ## Updating dependencies
 
 Follow ADR-0012 point 1: check the exact version against OSV or the GitHub advisory database, then regenerate the metadata with the command above (empty `GRADLE_USER_HOME`, `clean`, `--rerun-tasks`) and keep the linux and windows `aapt2` entries in step with the AGP version. A human reviews every change to `gradle/verification-metadata.xml`.

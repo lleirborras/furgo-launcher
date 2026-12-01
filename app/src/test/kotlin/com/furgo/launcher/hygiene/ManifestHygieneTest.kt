@@ -20,7 +20,7 @@ class ManifestHygieneTest {
     private fun fixture(name: String, release: Boolean = false): List<Violation> {
         val dir = File(fixtures, name)
         assertTrue("missing fixture $name", File(dir, "AndroidManifest.xml").isFile)
-        return ManifestHygieneChecker(listOf(File(dir, "res/xml"), mainXml))
+        return ManifestHygieneChecker(listOf(File(dir, "res/xml"), File(fixtures, "clean/res/xml")))
             .check(File(dir, "AndroidManifest.xml"), release)
     }
 

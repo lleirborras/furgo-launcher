@@ -34,4 +34,9 @@ dependencies {
 tasks.withType<Test>().configureEach {
     dependsOn("processDebugManifest", "processReleaseManifest")
     systemProperty("hygiene.moduleDir", projectDir.absolutePath)
+    // The hygiene test reads these files by path, so Gradle must see them as inputs.
+    inputs.files(
+        layout.buildDirectory.dir("intermediates/merged_manifests"),
+        layout.projectDirectory.dir("src/main/res/xml"),
+    ).withPropertyName("hygieneInputs").withPathSensitivity(PathSensitivity.RELATIVE)
 }
