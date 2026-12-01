@@ -26,7 +26,14 @@ class HarnessWiringTest {
         assertEquals("task actions", EXPECTED_ACTIONS, wiring["task.actions"])
         assertEquals("task class is the real Test task type", "true", wiring["task.isTest"])
         assertEquals("task class", "org.gradle.api.tasks.testing.Test_Decorated", wiring["task.class"])
-        assertEquals("checkReleaseHarnessFree is excluded on the command line", "false", wiring["excluded"])
+        if (wiring["graph.releaseBuildScheduled"] == "true") {
+            assertEquals("a release build task is scheduled but checkReleaseHarnessFree is not (excluded, also abbreviated?)", "true", wiring["graph.checkScheduled"])
+        }
+        assertEquals("ignoreFailures", "false", wiring["task.ignoreFailures"])
+        assertEquals("test filter includes", "com.furgo.launcher.harness.HarnessWiringTest,com.furgo.launcher.harness.ReleaseHarnessFreeTest", wiring["task.includes"])
+        assertEquals("test filter excludes", "", wiring["task.excludes"])
+        assertEquals("test classes directories", "true", wiring["task.testClassesDirsNonEmpty"])
+        assertEquals("heap", "1g", wiring["task.maxHeap"])
         assertEquals("unit-test task for the classpath", "true", wiring["unitTestTask.found"])
     }
 

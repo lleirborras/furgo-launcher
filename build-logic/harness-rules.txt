@@ -88,6 +88,7 @@ library-package org.hamcrest
 library-package org.mockito
 library-package io.mockk
 library-package org.robolectric
+library-package android.test
 library-package androidx.test
 library-package androidx.benchmark
 library-package leakcanary

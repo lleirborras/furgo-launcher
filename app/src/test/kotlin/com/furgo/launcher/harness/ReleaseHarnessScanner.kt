@@ -292,11 +292,47 @@ object SourceResources {
     }
 }
 
-/** Original class names from an R8 mapping file (`original.Name -> obfuscated:`). */
+/** Original class names from an R8 mapping file (`original.Name -> obfuscated:`). Any other non-comment, non-member line is rejected. */
 object MappingFile {
     private val classLine = Regex("^([A-Za-z0-9_.$\\-]+) -> [^ :]+:$")
 
-    fun originalClasses(text: String): List<String> = text.split('\n').mapNotNull { classLine.matchEntire(it.trimEnd('\r'))?.groupValues?.get(1) }
+    fun originalClasses(text: String): List<String> {
+        val out = ArrayList<String>()
+        text.split('\n').forEachIndexed { i, raw ->
+            val line = raw.trimEnd('\r')
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith(" ") || line.startsWith("\t")) return@forEachIndexed
+            val m = classLine.matchEntire(line) ?: throw ScanRejected("mapping file line ${i + 1} is not a class mapping, comment or member: '${line.take(80)}'")
+            out += m.groupValues[1]
+        }
+        return out
+    }
+}
+
+/** Declared packages of the first-party sources (`src/<set>/kotlin|java`). A package outside com.furgo. would escape the runtime-package exemption. */
+object SourcePackages {
+    class Result(val findings: List<Finding>, val filesScanned: Int)
+
+    private val pkg = Regex("(?m)^\\s*package\\s+`?([A-Za-z0-9_.]+)`?")
+
+    fun scan(srcDir: File): Result {
+        val findings = ArrayList<Finding>()
+        var n = 0
+        for (set in srcDir.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }) {
+            if (Names.isDebugOrTestSet(set.name)) continue
+            for (lang in listOf("kotlin", "java")) {
+                val root = File(set, lang)
+                if (!root.isDirectory) continue
+                root.walkTopDown().filter { it.isFile && (it.name.endsWith(".kt") || it.name.endsWith(".java")) }.forEach { f ->
+                    n++
+                    val rel = "src/${set.name}/$lang/" + f.relativeTo(root).invariantSeparatorsPath
+                    val declared = pkg.find(f.readText(Charsets.UTF_8))?.groupValues?.get(1)
+                    if (declared == null) findings += Finding(rel, "source has no package declaration")
+                    else if (!(declared + ".").startsWith(FIRST_PARTY_PREFIX)) findings += Finding(rel, "source package '$declared' is outside $FIRST_PARTY_PREFIX")
+                }
+            }
+        }
+        return Result(findings, n)
+    }
 }
 
 object ManifestRules {
@@ -368,8 +404,8 @@ object ClasspathFacts {
 }
 
 object ReleaseApkScanner {
-    private const val MAX_ENTRY = 256L * 1024 * 1024
-    private const val MAX_TOTAL = 1024L * 1024 * 1024
+    private const val MAX_ENTRY = 64L * 1024 * 1024
+    private const val MAX_TOTAL = 256L * 1024 * 1024
     private val dexName = Regex("classes\\d*\\.dex")
 
     private fun isDex(b: ByteArray) = b.size >= 4 && b[0] == 'd'.code.toByte() && b[1] == 'e'.code.toByte() && b[2] == 'x'.code.toByte() && b[3] == '\n'.code.toByte()
@@ -378,7 +414,7 @@ object ReleaseApkScanner {
 
     /** Reads at most MAX_ENTRY bytes whatever the entry header declares. */
     private fun readBounded(zip: ZipFile, e: java.util.zip.ZipEntry, where: String, max: Long): ByteArray {
-        val bytes = zip.getInputStream(e).use { it.readNBytes((max + 1).toInt()) }
+        val bytes = try { zip.getInputStream(e).use { it.readNBytes((max + 1).toInt()) } } catch (oom: OutOfMemoryError) { throw ScanRejected("$where: entry '${e.name}' does not fit in memory") }
         if (bytes.size.toLong() > max) throw ScanRejected("$where: entry '${e.name}' is larger than $max bytes")
         return bytes
     }

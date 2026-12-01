@@ -248,4 +248,68 @@ class HarnessRulesTest {
         java.nio.ByteBuffer.wrap(dex).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(8, adler.value.toInt())
         rejected("dex") { DexReader.classNames(dex, "d") }
     }
+
+    // Round 3.
+
+    @Test fun aidlStubsAreNotTheWordStub() {
+        for (n in listOf("com.furgo.launcher.plugin.ISample\$Stub", "com.furgo.launcher.plugin.ISample\$Stub\$Proxy", "com.furgo.launcher.plugin.ISample\$Default")) assertNull(n, cls(n))
+        for (n in listOf("com.furgo.launcher.plugin.FakeStub", "com.furgo.launcher.plugin.ISample\$FakeStub", "com.furgo.launcher.plugin.Stub", "com.furgo.launcher.plugin.ISample\$StubX\$Proxy")) assertNotNull(n, cls(n))
+    }
+
+    @Test fun firstWordOfAClassNameIsAPrefix() {
+        for (n in listOf("com.furgo.launcher.Fakeelm", "com.furgo.launcher.Faker", "com.furgo.launcher.Mocker", "com.furgo.launcher.Stubby", "com.furgo.launcher.Dummyx")) assertNotNull(n, cls(n))
+        for (n in listOf("com.furgo.launcher.Latest", "com.furgo.launcher.Contest", "com.furgo.launcher.Attestation", "com.furgo.launcher.Fabric")) assertNull(n, cls(n))
+    }
+
+    @Test fun firstPartyNonAsciiNamesAreFlagged() {
+        assertNotNull(cls("com.furgo.launcher.Caf\u00e9"))
+    }
+
+    @Test fun androidTestPackageIsALibrary() {
+        assertNotNull(cls("android.test.InstrumentationTestCase"))
+        assertNotNull(cls("android.test.mock.MockContext"))
+    }
+
+    @Test fun allowAndRuntimeEntriesCannotCoverFirstPartyCode() {
+        rejected("runtime-package must not cover first-party") { RuleSet.parse(minimal + "runtime-package com\n", "m") }
+        rejected("runtime-package must not cover first-party") { RuleSet.parse(minimal + "runtime-package com.furgo\n", "m") }
+        rejected("runtime-package must not cover first-party") { RuleSet.parse(minimal + "runtime-package com.furgo.launcher\n", "m") }
+        rejected("at least 4 package segments") { RuleSet.parse(minimal + "allow com.furgo.launcher.*\n", "m") }
+        rejected("at least 4 package segments") { RuleSet.parse(minimal + "allow com.*\n", "m") }
+        rejected("must not cover all first-party") { RuleSet.parse(minimal + "allow com.furgo\n", "m") }
+        RuleSet.parse(minimal + "allow com.furgo.launcher.diag.*\nallow com.furgo.launcher.SelfTestScreen\n", "m")
+    }
+
+    @Test fun androidxFurgoPackageInSourcesFails() {
+        File(dir, "src/main/kotlin/androidx/furgo").mkdirs()
+        File(dir, "src/main/kotlin/androidx/furgo/FakeElm327Obd.kt").writeText("package androidx.furgo\n\nclass FakeElm327Obd\n")
+        File(dir, "src/main/kotlin/com/furgo/launcher").mkdirs()
+        File(dir, "src/main/kotlin/com/furgo/launcher/Ok.kt").writeText("// package comment\npackage com.furgo.launcher\n\nclass Ok\n")
+        File(dir, "src/main/java/NoPackage.java").also { it.parentFile.mkdirs() }.writeText("class NoPackage {}\n")
+        File(dir, "src/test/kotlin/x").mkdirs()
+        File(dir, "src/test/kotlin/x/T.kt").writeText("package x\n")
+        val r = SourcePackages.scan(File(dir, "src"))
+        assertEquals(3, r.filesScanned)
+        assertEquals(
+            setOf("src/main/kotlin/androidx/furgo/FakeElm327Obd.kt", "src/main/java/NoPackage.java"),
+            r.findings.map { it.where }.toSet(),
+        )
+        // androidx.* is exempt from the word rule, which is why a first-party source outside com.furgo. must fail on its own.
+        assertNull(cls("androidx.furgo.FakeElm327Obd"))
+    }
+
+    @Test fun mappingFileRejectsUnparseableLines() {
+        rejected("is not a class mapping") { MappingFile.originalClasses("# compiler: R8\ncom.furgo.A -> a.a:\ngarbage line here\n") }
+        rejected("is not a class mapping") { MappingFile.originalClasses("com.furgo.Caf\u00e9 -> a.a:\n") }
+        assertEquals(listOf("com.furgo.A"), MappingFile.originalClasses("# c\n\ncom.furgo.A -> a.a:\n    int x -> a\n"))
+    }
+
+    @Test fun minimumWordListIsPinned() {
+        for (w in listOf("fake", "mock", "test", "tests", "testing", "fixture", "fixtures", "harness", "stub", "dummy", "mocked")) assertTrue(w, w in rules.words)
+        for (p in listOf(listOf("fault", "plugin"), listOf("key", "recorder"), listOf("fault", "injector"))) assertTrue(p.toString(), p in rules.phrases)
+        for (p in listOf("test", "fake", "mock", "stub", "dummy", "emulator")) assertTrue(p, p in rules.prefixes)
+        for (g in listOf("junit", "org.mockito", "io.mockk", "androidx.test", "com.squareup.leakcanary", "org.robolectric")) assertTrue(g, g in rules.libraryGroups)
+        for (p in listOf("android.test", "androidx.test", "org.junit", "leakcanary", "kotlin.test", "kotlinx.coroutines.test")) assertTrue(p, p in rules.libraryPackages)
+        assertTrue(rules.runtimePackages.none { "com.furgo.".startsWith("$it.") })
+    }
 }

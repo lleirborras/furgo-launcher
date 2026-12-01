@@ -33,6 +33,10 @@ class ReleaseHarnessFreeTest {
         val resources = SourceResources.scan(src, rules)
         assertTrue("no first-party resource or asset file was scanned", resources.filesScanned >= 1)
         failures += resources.findings
+        // A source package outside com.furgo. would escape the runtime-package exemption of the name rule.
+        val packages = SourcePackages.scan(src)
+        assertTrue("no first-party source file was scanned", packages.filesScanned >= 1)
+        failures += packages.findings
 
         for (v in variants) {
             val applicationId = prop("harness.variant.$v.applicationId")

@@ -16,6 +16,11 @@ object Names {
         name.replace(camel1, "$1 $2").replace(camel2, "$1 $2").replace(letterDigit, "$1 $2").replace(digitLetter, "$1 $2")
             .split(Regex("[^A-Za-z0-9]+")).filter { it.isNotEmpty() }.map { it.lowercase() }
 
+    private val aidlStub = Regex("\\\$Stub(\\\$Proxy)?(?=\\\$|\$)")
+
+    /** AIDL generates `IFoo$Stub` and `IFoo$Stub$Proxy` (ADR-0001, ADR-0010); those two nested names are not the word `stub`. */
+    fun withoutAidlStubs(name: String): String = aidlStub.replace(name, "")
+
     private val debugOrTest = setOf("debug", "test", "tests", "testing", "androidtest", "testfixtures")
 
     /** Source sets that never ship in a release build. Matches words, not substrings: `latest` and `contest` are ordinary sets. */
@@ -39,7 +44,7 @@ class RuleSet private constructor(private val entries: Map<String, List<String>>
     /** The harness word or phrase in a name (class, path, resource or component), or null. */
     fun harnessWord(name: String): String? {
         if (isAllowed(name)) return null
-        val tokens = Names.tokens(name)
+        val tokens = Names.tokens(Names.withoutAidlStubs(name))
         tokens.firstOrNull { it in words }?.let { return it }
         for (p in phrases) {
             if (tokens.contains(p.joinToString(""))) return p.joinToString("+")
@@ -51,11 +56,14 @@ class RuleSet private constructor(private val entries: Map<String, List<String>>
     /** A lower-case package segment (not the class name) that starts with a harness word. */
     fun harnessPrefix(dotted: String): String? {
         if (isAllowed(dotted)) return null
-        val segments = dotted.split('.').dropLast(1)
-        for (s in segments) {
+        val n = Names.withoutAidlStubs(dotted)
+        for (s in n.split('.').dropLast(1)) {
             if (!Regex("[a-z0-9_]+").matches(s)) continue
             prefixes.firstOrNull { s.startsWith(it) }?.let { return "$it* (package segment '$s')" }
         }
+        // The first word of a class name: Fakeelm, Faker, Mocker, Stubby are one token for the word rule.
+        val simple = n.substringAfterLast('.').substringBefore('$').lowercase()
+        prefixes.firstOrNull { simple.startsWith(it) }?.let { return "$it* (class name '$simple')" }
         return null
     }
 
@@ -78,6 +86,7 @@ class RuleSet private constructor(private val entries: Map<String, List<String>>
     /** One dex class, dotted. Library classes fail anywhere; platform and runtime packages are exempt from the word rule only. */
     fun classProblem(dotted: String): String? {
         libraryPackage(dotted)?.let { return "belongs to test or debug library '$it'" }
+        if (dotted.startsWith(FIRST_PARTY_PREFIX) && dotted.any { it.code > 126 }) return "has a non-ASCII first-party name"
         if (isAllowed(dotted) || runtimePackages.any { dotted == it || dotted.startsWith("$it.") }) return null
         harnessWord(dotted)?.let { return "name has harness word '$it'" }
         harnessPrefix(dotted)?.let { return "name has harness package $it" }
@@ -114,6 +123,9 @@ class RuleSet private constructor(private val entries: Map<String, List<String>>
                 if (!shape.matches(value)) bad(n, "malformed $kind value")
                 if (kind.startsWith("library-package") || kind == "runtime-package") if (value.startsWith(".") || value.endsWith(".") || value.contains("..")) bad(n, "malformed $kind value")
                 if (value.contains('*') && !value.endsWith("*")) bad(n, "'*' is allowed only at the end")
+                if (kind == "runtime-package" && ("$FIRST_PARTY_PREFIX".startsWith("$value.") || value.startsWith("com.furgo"))) bad(n, "runtime-package must not cover first-party code ($FIRST_PARTY_PREFIX)")
+                if (kind == "allow" && value.endsWith("*") && value.removeSuffix("*").trimEnd('.').split('.').size < 4) bad(n, "an allow wildcard needs at least 4 package segments before the '*'")
+                if (kind == "allow" && ("$FIRST_PARTY_PREFIX".startsWith(value.removeSuffix("*")) || value == "*")) bad(n, "allow must not cover all first-party code")
                 if (!seen.add("$kind $value")) bad(n, "duplicate entry")
                 map.getOrPut(kind) { ArrayList() } += value
             }
