@@ -1,7 +1,7 @@
 # Design language
 
 Owner: designer. Reviewer: architect (tokens and NFR-UX). Status: draft, 2026-11-30.
-Requirements: `docs/specs/design-language.md` (REQ-UX-001..032), `design-language-screens.md` (REQ-UX-100..143), `design-language-inclusive.md` (REQ-UX-200..224). This file explains the reasoning; it defines no requirement IDs.
+Requirements: `docs/specs/design-language.md` (REQ-UX-001..036), `design-language-screens.md` (REQ-UX-100..153), `design-language-inclusive.md` (REQ-UX-200..224). This file explains the reasoning; it defines no requirement IDs.
 
 Evidence labels follow the research files: `official` (platform or standards text read), `web`, `derived` (arithmetic), `hypothesis` (this design's reasoning, not a finding), `unverified`. Nothing here was tested on a head unit.
 

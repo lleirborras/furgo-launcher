@@ -22,7 +22,7 @@ One token source format and the generator that produces toolkit resources from i
 
 ## Acceptance criteria
 - [ ] ADR `0017-token-source-format.md` (number reserved) names the format and what it generates for the toolkit accepted in T-050 (REQ-UX-001).
-- [ ] It states how "no literals outside tokens" (REQ-UX-001), "no shadow or blur API" (REQ-UX-013) and "no layout animation, 200 ms ceiling" (REQ-UX-014) are enforced in that toolkit: lint, scan test, or not possible.
+- [ ] It states how "no literals outside tokens" (REQ-UX-001), "no shadow, glow or blur API outside the glass surface component of REQ-UX-033 and the dim overlay of REQ-UX-013" (REQ-UX-013) and "no layout animation, 200 ms ceiling" (REQ-UX-014) are enforced in that toolkit: lint, scan test, or not possible.
 - [ ] Any generator dependency is added to ADR-0012; the owner sets `Status: accepted`.
 
 ## Out of scope
