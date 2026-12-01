@@ -103,3 +103,12 @@ BUILD SUCCESSFUL
 ## Updating dependencies
 
 Follow ADR-0012 point 1: check the exact version against OSV or the GitHub advisory database, then regenerate the metadata with the command above (empty `GRADLE_USER_HOME`, `clean`, `--rerun-tasks`) and keep the linux and windows `aapt2` entries in step with the AGP version. A human reviews every change to `gradle/verification-metadata.xml`.
+
+## Core package import guard (T-003)
+
+`CorePackageRuleTest` scans `core.*` sources (`src/main/kotlin`, `src/main/java`, `src/debug`, `src/release`) and compiled classes on the test classpath for `android.*` and `androidx.*`. Gradle passes the paths as `coreguard.moduleDir` and `coreguard.classpath`, and declares the source folders as test inputs.
+
+```
+$ ./gradlew :app:testDebugUnitTest --tests '*CorePackageRule*'
+BUILD SUCCESSFUL (30 tests, 0 failures)
+```

@@ -82,6 +82,17 @@ tasks.withType<Test>().configureEach {
     ).withPropertyName("hygieneSourceRes").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
+// CorePackageRule reads the main sources and every compiled output on the test classpath; the paths come from here, not the working directory.
+tasks.withType<Test>().configureEach {
+    val moduleDir = projectDir.absolutePath
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider { listOf("-Dcoreguard.moduleDir=$moduleDir", "-Dcoreguard.classpath=${classpath.asPath}") },
+    )
+    inputs.files(
+        fileTree(layout.projectDirectory.dir("src")) { include("main/**", "debug/**", "release/**") },
+    ).withPropertyName("coreGuardSources").withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 // FixtureProvenanceTest scans files outside the module; declare them as inputs so that a
 // fixture-only change re-runs the unit tests instead of being served from the build cache.
 tasks.withType<Test>().configureEach {
