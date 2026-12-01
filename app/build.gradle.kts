@@ -30,3 +30,8 @@ kotlin {
 dependencies {
     testImplementation(libs.junit)
 }
+
+tasks.withType<Test>().configureEach {
+    dependsOn("processDebugManifest", "processReleaseManifest")
+    systemProperty("hygiene.moduleDir", projectDir.absolutePath)
+}
