@@ -17,7 +17,7 @@ What runs on GitHub, what is required to merge, and what is deliberately not in 
 | `pr-gate.yml` | PR events, comments | `gate` | Sets the `agent-gate` commit status from verdict comments, bound to the PR's patch-id. Needs repo variable `AGENT_BOT_LOGIN`. |
 | `nightly.yml` | cron 03:00 UTC, manual | `build`, `report-failure` | Lint, unit tests, debug APK artifact (14 days). Opens a `needs-human` issue on failure. |
 | `security.yml` | PR, push, weekly | `dependency-review`, `codeql` | Only on public repositories (both need GitHub Advanced Security when private). The security-reviewer agent is the control otherwise. |
-| `renovate.json` | weekly (Monday, before 06:00 UTC) | Gradle libraries and plugins, the Gradle wrapper, GitHub Actions | Needs the Renovate GitHub App on the repo. PRs go through the same gate. Actions are pinned to commit SHAs with a version comment. Majors wait for approval on the dependency dashboard. Updates are held 3 days after release; vulnerability fixes are not. Never auto-merged. |
+| `renovate.json` | weekly (Monday, before 06:00 UTC) | Gradle libraries and plugins, the Gradle wrapper, GitHub Actions | Needs the Renovate GitHub App on the repo. PRs go through the same gate. Actions are pinned to commit SHAs with a version comment. Majors wait for approval on the dependency dashboard. Updates are held 7 days after release; vulnerability fixes are not. Never auto-merged. |
 
 ### `ci.yml` jobs
 
