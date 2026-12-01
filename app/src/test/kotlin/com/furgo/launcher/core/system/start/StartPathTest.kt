@@ -143,6 +143,39 @@ class StartPathTest {
         assertEquals(WAKE_GAP_THRESHOLD_PROPOSAL_MILLIS, c.inputs.thresholdMillis)
     }
 
+    // REQ-SYS-002
+    @Test fun extremeAndNegativeStampsGiveUnknownGap() {
+        for (stamp in listOf(Long.MIN_VALUE, Long.MAX_VALUE, -1L, -5_000_000_000L)) {
+            source.lastVisible = stamp
+            val c = classifier.classify()
+            assertNull("stamp $stamp", c.inputs.gapMillis)
+            assertEquals(StartPath.PROCESS_RESTART, c.path)
+        }
+    }
+
+    // REQ-SYS-002
+    @Test fun bootSeenWithUnknownGapIsBoot() {
+        source.boot = true
+        source.lastVisible = null
+        assertEquals(StartPath.BOOT, classifier.classify().path)
+    }
+
+    // REQ-SYS-052
+    @Test fun inputsRejectInvalidValuesSoDirectCallsAreSafe() {
+        assertThrows { StartInputs(true, false, -1L, threshold) }
+        assertThrows { StartInputs(true, false, 0L, -1L) }
+        assertEquals(StartPath.WAKE, classifyStart(StartInputs(true, false, threshold + 1, threshold)).path)
+    }
+
+    private fun assertThrows(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: IllegalArgumentException) {
+            return
+        }
+        org.junit.Assert.fail("expected IllegalArgumentException")
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun negativeThresholdIsRejected() {
         StartPathClassifier(source, clock, -1L)

@@ -27,7 +27,12 @@ interface StartSignalSource {
 
     /**
      * [Clock.monotonicNanos] at the moment home was last visible, or null when it is not known on
-     * this boot (never recorded, or recorded before a reboot).
+     * this boot. Return null for a stamp recorded in an earlier boot: store a boot id (for example
+     * `Settings.Global.BOOT_COUNT`) with the stamp and compare it. The classifier also treats a
+     * negative stamp or one ahead of the clock as unknown.
+     *
+     * The order of the boot signal against the first classify on a cold boot is unverified. If
+     * [bootSeen] is still false then, the result is PROCESS_RESTART (fail-safe, no autostart).
      */
     fun lastVisibleMonotonicNanos(): Long?
 }
@@ -41,11 +46,21 @@ data class StartInputs(
     val bootSeen: Boolean,
     val gapMillis: Long?,
     val thresholdMillis: Long,
-)
+) {
+    init {
+        require(thresholdMillis >= 0) { "threshold cannot be negative" }
+        require(gapMillis == null || gapMillis >= 0) { "gap cannot be negative" }
+    }
+}
 
 /** The classification and its inputs, as one value for the autostart chain, media resume and the log (REQ-SYS-052). */
 data class StartClassification(val path: StartPath, val inputs: StartInputs) {
-    /** Only a boot or a wake may start the autostart chain (REQ-SYS-020). */
+    /**
+     * Only a boot or a wake may start the autostart chain (REQ-SYS-020).
+     *
+     * Do not consume this for WAKE in wiring until D-SYS-02/T-031 resolve spec open question 4: a
+     * low-memory kill mid-drive followed by a Home press after a long gap looks like WAKE.
+     */
     val autostartEligible: Boolean
         get() = path == StartPath.BOOT || path == StartPath.WAKE
 
@@ -67,6 +82,7 @@ fun classifyStart(inputs: StartInputs): StartClassification {
     val path = when {
         !inputs.freshProcess -> StartPath.RESUME
         inputs.bootSeen -> StartPath.BOOT
+        // Carries the open-question-4 ambiguity: a low-memory kill mid-drive plus Home after a long gap.
         gap != null && gap > inputs.thresholdMillis -> StartPath.WAKE
         else -> StartPath.PROCESS_RESTART
     }
@@ -86,7 +102,7 @@ class StartPathClassifier(
         val last = source.lastVisibleMonotonicNanos()
         val now = clock.monotonicNanos()
         // A stamp ahead of now means the monotonic clock restarted (reboot): the gap is unknown.
-        val gap = if (last == null || last > now) null else (now - last) / NANOS_PER_MILLI
+        val gap = if (last == null || last < 0 || last > now) null else (now - last) / NANOS_PER_MILLI
         return classifyStart(
             StartInputs(source.isFreshProcess(), source.bootSeen(), gap, wakeGapThresholdMillis),
         )
