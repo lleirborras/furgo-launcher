@@ -82,6 +82,40 @@ tasks.withType<Test>().configureEach {
     ).withPropertyName("hygieneSourceRes").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
+// CorePackageRule reads the main sources and every compiled output on the test classpath; the paths come from here, not the working directory.
+// Classpath entries that Gradle lists but no compiler created (no Java test sources) are dropped here; the guard fails on any other missing path.
+tasks.withType<Test>().configureEach {
+    val moduleDir = projectDir.absolutePath
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider { listOf("-Dcoreguard.moduleDir=$moduleDir", "-Dcoreguard.classpath=${classpath.files.filter { it.exists() }.joinToString(File.pathSeparator)}") },
+    )
+    inputs.files(
+        fileTree(layout.projectDirectory.dir("src")) { include("main/**", "debug/**", "release/**") },
+    ).withPropertyName("coreGuardSources").withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
+// AGP has no release unit-test task, so the compiled classes of every variant are handed to the guard separately.
+// The compile task names are AGP-internal: recheck them on every AGP upgrade. Directories a compiler did not create
+// (no Java sources) are left out here; the guard fails on any other missing path.
+androidComponents {
+    onVariants { variant ->
+        val name = variant.name
+        val cap = name.replaceFirstChar { it.uppercase() }
+        tasks.withType<Test>().configureEach {
+            val compiled = provider {
+                listOf("compile${cap}Kotlin", "compile${cap}JavaWithJavac").map { tasks.named(it).get().outputs.files }
+            }
+            inputs.files(compiled).withPropertyName("coreGuardClasses$cap").withPathSensitivity(PathSensitivity.RELATIVE)
+            jvmArgumentProviders.add(
+                CommandLineArgumentProvider {
+                    val dirs = compiled.get().flatMap { it.files }.filter { it.isDirectory }
+                    listOf("-Dcoreguard.variant.$name.classes=" + dirs.joinToString(File.pathSeparator) { it.absolutePath })
+                },
+            )
+        }
+    }
+}
+
 // FixtureProvenanceTest scans files outside the module; declare them as inputs so that a
 // fixture-only change re-runs the unit tests instead of being served from the build cache.
 tasks.withType<Test>().configureEach {
