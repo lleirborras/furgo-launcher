@@ -13,7 +13,7 @@ import { runAgent as defaultRunAgent, defaultExec } from './lib/claude.mjs';
 import { buildReport } from './lib/report.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BASE_REF = 'origin/main';
+const MIN_GIT = [2, 40];
 const MAX_LOOPS = 2;
 const MAX_REVIEW_CYCLES = 5;
 const ROLES = ['reviewer', 'security-reviewer'];
@@ -185,6 +185,11 @@ export async function main(argv, deps = {}) {
     log(`preflight failed:\n${pf.stdout ?? ''}${pf.stderr ?? ''}`);
     return { exitCode: 2, stopReason: 'preflight', state, events };
   }
+  const gv = await git.version(repoDir);
+  if (!gv || gv[0] < MIN_GIT[0] || (gv[0] === MIN_GIT[0] && gv[1] < MIN_GIT[1])) {
+    log(`git ${gv ? gv.join('.') : '(unparseable)'} is older than ${MIN_GIT.join('.')}: the guards need --attr-source`);
+    return { exitCode: 2, stopReason: 'git-version', state, events };
+  }
   const botLogin = opts.botLogin ?? await gh.getViewerLogin();
   log(`${runId} start repo=${opts.repo} dryRun=${dryRun} maxParallel=${opts.maxParallel} budget=$${opts.budgetUsd}`);
 
@@ -267,6 +272,8 @@ export async function main(argv, deps = {}) {
   async function assertNoUntracked(lane) {
     const extra = await git.untracked(lane.dir);
     if (extra.length) throw new NeedsHuman(`untracked files in the worktree: ${extra.slice(0, 5).join(', ')}`);
+    const hidden = await git.hiddenTracked(lane.dir);
+    if (hidden.length) throw new NeedsHuman(`tracked files hidden from status (skip-worktree or assume-unchanged): ${hidden.slice(0, 5).join(', ')}`);
   }
 
   async function assertNoIgnored(lane) {
@@ -420,7 +427,17 @@ export async function main(argv, deps = {}) {
         diff_path: path.join(scratch, 'diff.patch'), files_path: path.join(scratch, 'files.txt'),
         files_list: files.map((f) => `- ${f}`).join('\n'),
       };
-      const settled = await Promise.allSettled(todo.map((role) => agent(lane, role, fillTemplate(templates[role], vars), { cwd: lane.dir, addDirs: [scratch] })));
+      // Reviewers get a fresh detached checkout of the PR head, never the builder's worktree.
+      const reviewDir = path.join(wtRoot, `review-pr-${lane.pr}`);
+      if (fs.existsSync(reviewDir)) await git.removeWorktree({ repoDir, dir: reviewDir });
+      await git.createDetachedWorktree({ repoDir, dir: reviewDir, sha: headSha });
+      let settled;
+      try {
+        if ((await git.headSha(reviewDir)) !== headSha) throw new NeedsHuman('the review checkout is not at the PR head');
+        settled = await Promise.allSettled(todo.map((role) => agent(lane, role, fillTemplate(templates[role], vars), { cwd: reviewDir, addDirs: [scratch] })));
+      } finally {
+        try { await git.removeWorktree({ repoDir, dir: reviewDir }); } catch (e) { log(`#${lane.number} review checkout not removed: ${e.message}`); }
+      }
       for (const [i, role] of todo.entries()) {
         if (settled[i].status !== 'fulfilled') continue;
         const r = settled[i].value;
@@ -720,7 +737,7 @@ export async function main(argv, deps = {}) {
     }
     await fs.promises.writeFile(path.join(wtRoot, `${runId}-report.md`), report);
     try {
-      const wt = await git.createWorktree({ repoDir, wtRoot, issueNumber: 'report', baseRef: BASE_REF, branch: `agent/report-${runId}` });
+      const wt = await git.createWorktree({ repoDir, wtRoot, issueNumber: 'report', baseRef: await resolveBase(), branch: `agent/report-${runId}` });
       await fs.promises.mkdir(path.join(wt.dir, 'docs/runs'), { recursive: true });
       await fs.promises.writeFile(path.join(wt.dir, `docs/runs/${runId}.md`), report);
       await git.commitAll(wt.dir, `docs: run report ${runId}`);

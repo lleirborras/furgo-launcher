@@ -83,36 +83,57 @@ function isTestPath(path) {
   return segs.slice(0, -1).some((s) => ['test', 'tests', 'androidTest', 'testFixtures'].includes(s))
 }
 
-// Returns [{ file, text }] for every added line.
-function addedLines(diffText) {
-  const out = []
+// Parses a unified diff by its structure: the current file comes from `diff --git` / `+++` headers, and inside a
+// hunk exactly the counted number of lines is consumed, so an added line like `++ b/x` or `+++ b/x` is content.
+// Returns { added: [{ file, text }], changed } where changed counts added and removed lines.
+function parseDiff(diffText) {
+  const added = []
+  let changed = 0
   let file = null
+  let oldLeft = 0
+  let newLeft = 0
   for (const line of String(diffText ?? '').replace(/\r\n/g, '\n').split('\n')) {
-    if (line.startsWith('+++ ')) {
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith('+')) {
+        added.push({ file, text: line.slice(1) })
+        changed++
+        newLeft--
+      } else if (line.startsWith('-')) {
+        changed++
+        oldLeft--
+      } else if (line.startsWith('\\')) {
+        // "\ No newline at end of file"
+      } else {
+        oldLeft--
+        newLeft--
+      }
+      continue
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line)
+    if (hunk) {
+      oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1])
+      newLeft = hunk[2] === undefined ? 1 : Number(hunk[2])
+      continue
+    }
+    const head = /^diff --git a\/.* b\/(.*)$/.exec(line)
+    if (head) file = head[1]
+    else if (line.startsWith('+++ ')) {
       const t = line.slice(4).trim()
       file = t === '/dev/null' ? null : t.replace(/^b\//, '')
-    } else if (line.startsWith('--- ')) {
-      continue
-    } else if (line.startsWith('+')) {
-      out.push({ file, text: line.slice(1) })
     }
   }
-  return out
-}
-
-function changedLineCount(diffText) {
-  let n = 0
-  for (const line of String(diffText ?? '').replace(/\r\n/g, '\n').split('\n')) {
-    if (line.startsWith('+++ ') || line.startsWith('--- ')) continue
-    if (line.startsWith('+') || line.startsWith('-')) n++
-  }
-  return n
+  return { added, changed }
 }
 
 export function checkDiff({ files, diffText, meta, acceptedAdrIds = [] }) {
   const violations = []
   const add = (rule, detail, action) => violations.push({ rule, detail, action })
-  const added = addedLines(diffText)
+  const { added, changed } = parseDiff(diffText)
+
+  for (const f of files) {
+    // Look-alike letters (U+017F long s and the like) can fold onto real paths on case-insensitive filesystems.
+    if (/[^\x00-\x7f]/.test(f)) add('non-ascii-path', `${f} (non-ASCII paths need a human)`, 'needs-human')
+  }
 
   for (const f of files) {
     const why = protectedReason(f)
@@ -124,7 +145,6 @@ export function checkDiff({ files, diffText, meta, acceptedAdrIds = [] }) {
   }
 
   const limit = SIZE_LIMIT[meta?.size] ?? SIZE_LIMIT.M
-  const changed = changedLineCount(diffText)
   if (changed > limit) add('diff-size', `${changed} changed lines exceeds limit ${limit} for size ${meta?.size}`, 'block')
 
   const hints = meta?.files_hint ?? []

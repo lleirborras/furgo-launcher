@@ -9,12 +9,13 @@ const SAFE_FLAGS = [
   '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'diff.noprefix=false',
   '-c', 'diff.srcPrefix=a/', '-c', 'diff.dstPrefix=b/', '-c', 'diff.algorithm=myers',
   '-c', 'diff.renames=true', '-c', 'diff.context=3',
+  '-c', 'status.showUntrackedFiles=normal', '-c', 'core.excludesFile=/dev/null', '-c', 'core.untrackedCache=false',
 ];
 const isolatedEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
 const configEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1' });
 
 // Paths that are normally ignored and harmless; anything else ignored in a lane worktree is suspicious.
-const IGNORED_OK = /^(build\/|[^/]+\/build\/|[^/]+\/\.cxx\/|\.gradle\/|local\.properties|\.kotlin\/)$/;
+const IGNORED_OK = /^(build\/|(?![.]|buildSrc\/|build-logic\/|scripts\/|docs\/)[^/]+\/(build|\.cxx)\/|\.gradle\/|local\.properties|\.kotlin\/)$/;
 
 export function createGit({ exec = defaultExec } = {}) {
   async function git(dir, args, { input, allowFail = false, config = false } = {}) {
@@ -72,6 +73,13 @@ export function createGit({ exec = defaultExec } = {}) {
       else args = ['worktree', 'add', dir, '-b', name, baseRef];
       await git(repoDir, args);
       return { dir, branch: name };
+    },
+
+    /** Fresh detached checkout of an exact commit, for read-only reviewer runs. */
+    async createDetachedWorktree({ repoDir, dir, sha }) {
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha ?? '')) throw new GitError(`refusing to check out non-sha ${sha}`);
+      await git(repoDir, ['worktree', 'add', '--detach', dir, sha]);
+      return { dir };
     },
 
     async removeWorktree({ repoDir, dir }) {
@@ -150,6 +158,18 @@ export function createGit({ exec = defaultExec } = {}) {
     async untracked(dir) {
       const out = (await git(dir, ['status', '--porcelain', '--untracked-files=all', '-z'])).stdout;
       return out.split('\0').filter((r) => r.startsWith('?? ')).map((r) => r.slice(3));
+    },
+
+    /** Tracked paths hidden from `status` by skip-worktree (S) or assume-unchanged (lowercase tag, e.g. h). */
+    async hiddenTracked(dir) {
+      const out = (await git(dir, ['ls-files', '-v', '-z'])).stdout;
+      return out.split('\0').filter((r) => /^[Sa-z] /.test(r)).map((r) => r.slice(2));
+    },
+
+    /** [major, minor] of the installed git, or null when unparseable. */
+    async version(dir) {
+      const v = /(\d+)\.(\d+)/.exec((await git(dir, ['--version'])).stdout);
+      return v ? [Number(v[1]), Number(v[2])] : null;
     },
 
     async headSha(dir) {

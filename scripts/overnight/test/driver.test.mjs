@@ -73,7 +73,11 @@ function makeWorld() {
     fetch: async () => {},
     fetchSha: async (dir, sha) => { w.fetchedShas = [...(w.fetchedShas ?? []), sha]; },
     untracked: async () => w.untracked ?? [],
-    createWorktree: async ({ wtRoot, issueNumber, slug, branch }) => {
+    hiddenTracked: async () => w.hidden ?? [],
+    version: async () => w.gitVersion ?? [2, 56],
+    createDetachedWorktree: async ({ dir, sha }) => { fs.mkdirSync(dir, { recursive: true }); w.detached = [...(w.detached ?? []), { dir, sha }]; return { dir }; },
+    createWorktree: async ({ wtRoot, issueNumber, slug, branch, baseRef }) => {
+      w.baseRefs = { ...(w.baseRefs ?? {}), [issueNumber]: baseRef };
       w.gitWrites.push('createWorktree');
       const dir = path.join(wtRoot, `issue-${issueNumber}`);
       fs.mkdirSync(dir, { recursive: true });
@@ -669,4 +673,49 @@ test('the base is fetched by its exact sha', async () => {
   w.addIssue(1);
   await run(world);
   assert.equal(w.fetchedShas[0], 'base-sha');
+});
+
+test('tracked files hidden from status stop the builder result and the reviewers', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.hidden = ['app/Hidden.kt'];
+  await run(world);
+  assert.ok(labelsOf(w, 1).includes('needs-human'));
+  assert.equal(issuePrs(w).length, 0);
+  assert.ok(botBodies(w, 1).some((b) => /hidden from status/.test(b)));
+});
+
+test('reviewers run in a fresh detached checkout of the PR head, removed afterwards', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const cwds = [];
+  const runAgent = world.runAgent;
+  const removed = [];
+  world.git.removeWorktree = async ({ dir }) => { removed.push(dir); fs.rmSync(dir, { recursive: true, force: true }); };
+  await run(world, [], { deps: { runAgent: async (a) => { if (a.role !== 'builder') cwds.push(a.cwd); return runAgent(a); } } });
+  assert.ok(cwds.length >= 2);
+  assert.ok(cwds.every((c) => /review-pr-\d+$/.test(c)), cwds.join());
+  assert.ok(w.detached.length >= 1 && w.detached.every((d) => d.sha === 'sha1'));
+  assert.ok(removed.some((d) => /review-pr-/.test(d)));
+});
+
+test('the run report worktree is based on the exact resolved base sha', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  await run(world);
+  assert.equal(w.baseRefs.report, 'base-sha');
+});
+
+test('the driver refuses to run with git older than 2.40', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.gitVersion = [2, 39];
+  const res = await run(world);
+  assert.equal(res.exitCode, 2);
+  assert.equal(res.stopReason, 'git-version');
+  assert.equal(w.agents.length, 0);
 });

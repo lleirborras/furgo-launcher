@@ -315,3 +315,70 @@ test('remoteSha reads origin, and push passes --no-follow-tags with an explicit 
   assert.equal(diffCall.env.GIT_NO_REPLACE_OBJECTS, '1');
   assert.ok(diffCall.args.includes('core.hooksPath=/dev/null') && diffCall.args.includes('core.fsmonitor=false'));
 });
+
+test('unexpectedIgnored rejects build dirs under dot, buildSrc, build-logic, scripts and docs', async () => {
+  const wt = await newWt2(45, 'nomods');
+  fs.writeFileSync(path.join(wt.dir, '.gitignore'), 'build/\n');
+  const odd = ['.hidden', 'buildSrc', 'build-logic', 'scripts', 'docs'];
+  for (const m of [...odd, 'ok']) {
+    fs.mkdirSync(path.join(wt.dir, m), { recursive: true });
+    fs.writeFileSync(path.join(wt.dir, m, 'Src.kt'), 'x');
+  }
+  await git.commitAll(wt.dir, 'modules');
+  for (const m of [...odd, 'ok']) {
+    fs.mkdirSync(path.join(wt.dir, m, 'build'));
+    fs.writeFileSync(path.join(wt.dir, m, 'build', 'o.txt'), 'x');
+  }
+  assert.deepEqual((await git.unexpectedIgnored(wt.dir)).sort(), odd.map((m) => `${m}/build/`).sort());
+});
+
+test('untracked is found even when repo config hides untracked files', async () => {
+  const wt = await newWt2(46, 'cfg');
+  sh(repo, 'config', 'status.showUntrackedFiles', 'no');
+  try {
+    fs.writeFileSync(path.join(wt.dir, 'hidden.txt'), 'x');
+    assert.equal(sh(wt.dir, 'status', '--porcelain'), '');
+    assert.deepEqual(await git.untracked(wt.dir), ['hidden.txt']);
+    assert.equal(await git.isClean(wt.dir), false);
+  } finally {
+    sh(repo, 'config', '--unset', 'status.showUntrackedFiles');
+  }
+});
+
+test('untracked is found when a global excludes file would hide it', async () => {
+  const wt = await newWt2(47, 'excl');
+  const ex = path.join(root, 'excludes');
+  fs.writeFileSync(ex, 'secret.txt\n');
+  sh(repo, 'config', 'core.excludesFile', ex);
+  try {
+    fs.writeFileSync(path.join(wt.dir, 'secret.txt'), 'x');
+    assert.deepEqual(await git.untracked(wt.dir), ['secret.txt']);
+  } finally {
+    sh(repo, 'config', '--unset', 'core.excludesFile');
+  }
+});
+
+test('hiddenTracked finds skip-worktree and assume-unchanged paths', async () => {
+  const wt = await newWt2(48, 'hide');
+  fs.writeFileSync(path.join(wt.dir, 'p.txt'), 'x');
+  fs.writeFileSync(path.join(wt.dir, 'q.txt'), 'x');
+  await git.commitAll(wt.dir, 'p q');
+  assert.deepEqual(await git.hiddenTracked(wt.dir), []);
+  sh(wt.dir, 'update-index', '--skip-worktree', 'p.txt');
+  sh(wt.dir, 'update-index', '--assume-unchanged', 'q.txt');
+  assert.deepEqual((await git.hiddenTracked(wt.dir)).sort(), ['p.txt', 'q.txt']);
+});
+
+test('createDetachedWorktree checks out the exact sha detached, and rejects non-shas', async () => {
+  const sha = sh(repo, 'rev-parse', 'HEAD').trim();
+  const dir = path.join(wtRoot, 'review-1');
+  await git.createDetachedWorktree({ repoDir: repo, dir, sha });
+  assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sha);
+  await assert.rejects(git.symbolicRef(dir), GitError);
+  await git.removeWorktree({ repoDir: repo, dir });
+  await assert.rejects(git.createDetachedWorktree({ repoDir: repo, dir, sha: 'main' }), GitError);
+});
+
+test('version parses the installed git', async () => {
+  assert.deepEqual(await git.version(repo), gitVersion);
+});

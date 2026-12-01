@@ -11,7 +11,7 @@ bad()  { printf 'FAIL  %s\n' "$*"; fail=1; }
 
 command -v git >/dev/null && pass "git $(git --version | cut -d' ' -f3)" || bad "git not found"
 if command -v git >/dev/null; then
-  gv=$(git --version | sed -n 's/^git version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p')
+  gv=$(git --version | sed -n 's/^git version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
   gmaj=${gv% *}; gmin=${gv#* }
   if [ -z "$gv" ] || [ "$gmaj" -lt 2 ] || { [ "$gmaj" -eq 2 ] && [ "$gmin" -lt 40 ]; }; then
     bad "git older than 2.40 (or unparseable): the driver cannot read .gitattributes from the base commit (--attr-source). Upgrade git"

@@ -13,3 +13,5 @@ graphify-out/
 .claude/settings.local.json
 scripts/overnight/state/
 STOP
+.kotlin/
+.cxx/
