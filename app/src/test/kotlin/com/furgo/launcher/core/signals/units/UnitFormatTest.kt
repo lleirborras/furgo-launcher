@@ -1,0 +1,135 @@
+package com.furgo.launcher.core.signals.units
+
+import kotlin.math.abs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class UnitFormatTest {
+    private fun live(v: Double?, u: DisplayUnit) = UnitFormat.format(v, SampleQuality.LIVE, u).text
+
+    // REQ-UX-220, REQ-UX-221: table of canonical -> display values.
+    @Test fun conversionTable() {
+        val rows = listOf(
+            Triple(DisplayUnit.KMH, 100.0, 100.0),
+            Triple(DisplayUnit.MPH, 100.0, 62.13711922373339),
+            Triple(DisplayUnit.MPS, 36.0, 10.0),
+            Triple(DisplayUnit.KM, 10.0, 10.0),
+            Triple(DisplayUnit.MILE, 10.0, 6.213711922373339),
+            Triple(DisplayUnit.CELSIUS, 20.0, 20.0),
+            Triple(DisplayUnit.FAHRENHEIT, 100.0, 212.0),
+            Triple(DisplayUnit.FAHRENHEIT, 0.0, 32.0),
+            Triple(DisplayUnit.KELVIN, 0.0, 273.15),
+            Triple(DisplayUnit.KPA, 220.0, 220.0),
+            Triple(DisplayUnit.PA, 220.0, 220_000.0),
+            Triple(DisplayUnit.BAR, 220.0, 2.2),
+            Triple(DisplayUnit.PSI, 220.0, 31.908283),
+            Triple(DisplayUnit.L_PER_100KM, 8.0, 8.0),
+            Triple(DisplayUnit.KM_PER_L, 8.0, 12.5),
+            Triple(DisplayUnit.MPG_US, 8.0, 29.401823),
+            Triple(DisplayUnit.MPG_UK, 8.0, 35.310117),
+        )
+        for ((unit, canonical, expected) in rows) {
+            val got = UnitFormat.convert(canonical, unit)
+            assertEquals("$unit", expected, got, abs(expected) * 1e-6)
+        }
+    }
+
+    // REQ-UX-221: round trip error under 0.01% for every unit.
+    @Test fun roundTripUnderOneHundredthPercent() {
+        val samples = listOf(0.5, 1.0, 7.3, 50.0, 123.456, 250.0)
+        for (unit in DisplayUnit.values()) for (s in samples) {
+            val back = unit.toCanonical(unit.fromCanonical(s))
+            assertEquals("$unit $s", 0.0, abs(back - s) / abs(s), 1e-4)
+        }
+    }
+
+    @Test fun everyQuantityHasCanonicalUnit() {
+        val canonical = mapOf(
+            Quantity.SPEED to DisplayUnit.KMH, Quantity.DISTANCE to DisplayUnit.KM, Quantity.TEMPERATURE to DisplayUnit.CELSIUS,
+            Quantity.PRESSURE to DisplayUnit.KPA, Quantity.CONSUMPTION to DisplayUnit.L_PER_100KM,
+        )
+        for ((q, u) in canonical) {
+            assertEquals(q, u.quantity)
+            assertEquals(5.0, u.fromCanonical(5.0), 0.0)
+        }
+        assertEquals(Quantity.values().toSet(), DisplayUnit.values().map { it.quantity }.toSet())
+    }
+
+    // REQ-UX-222: precision per quantity.
+    @Test fun precision() {
+        assertEquals("62 mph", live(100.0, DisplayUnit.MPH))
+        assertEquals("100 km/h", live(99.6, DisplayUnit.KMH))
+        assertEquals("6.2 mi", live(10.0, DisplayUnit.MILE))
+        assertEquals("10.0 km", live(10.0, DisplayUnit.KM))
+        assertEquals("212 °F", live(100.0, DisplayUnit.FAHRENHEIT))
+        assertEquals("21 °C", live(20.5, DisplayUnit.CELSIUS))
+        assertEquals("8.0 L/100 km", live(8.0, DisplayUnit.L_PER_100KM))
+        assertEquals("29.4 mpg US", live(8.0, DisplayUnit.MPG_US))
+        assertEquals("2.2 bar", live(220.0, DisplayUnit.BAR))
+    }
+
+    @Test fun negativeValuesKeepSignAndNeverShowNegativeZero() {
+        assertEquals("-12 °C", live(-12.0, DisplayUnit.CELSIUS))
+        assertEquals("0 °C", live(-0.2, DisplayUnit.CELSIUS))
+        assertEquals("0.0 km", live(-0.04, DisplayUnit.KM))
+    }
+
+    // REQ-UX-222: placeholder with the unit, never zero.
+    @Test fun notLiveShowsPlaceholderWithUnit() {
+        for (q in SampleQuality.values().filter { it != SampleQuality.LIVE }) {
+            val v = UnitFormat.format(80.0, q, DisplayUnit.MPH)
+            assertEquals("--", v.number)
+            assertEquals("-- mph", v.text)
+        }
+    }
+
+    @Test fun missingNanAndInfiniteShowPlaceholder() {
+        assertEquals("-- km/h", live(null, DisplayUnit.KMH))
+        assertEquals("-- km/h", live(Double.NaN, DisplayUnit.KMH))
+        assertEquals("-- km/h", live(Double.POSITIVE_INFINITY, DisplayUnit.KMH))
+        assertEquals("-- °F", live(Double.NEGATIVE_INFINITY, DisplayUnit.FAHRENHEIT))
+    }
+
+    @Test fun zeroConsumptionInInverseUnitsIsPlaceholder() {
+        assertEquals("-- km/L", live(0.0, DisplayUnit.KM_PER_L))
+        assertEquals("-- mpg UK", live(0.0, DisplayUnit.MPG_UK))
+        assertEquals("0.0 L/100 km", live(0.0, DisplayUnit.L_PER_100KM))
+    }
+
+    // REQ-UX-220: regional defaults.
+    @Test fun regionalDefaults() {
+        val us = RegionalUnitDefaults.forRegion("US")
+        assertEquals(
+            listOf(DisplayUnit.MPH, DisplayUnit.MILE, DisplayUnit.FAHRENHEIT, DisplayUnit.PSI, DisplayUnit.MPG_US),
+            listOf(us.speed, us.distance, us.temperature, us.pressure, us.consumption),
+        )
+        val gb = RegionalUnitDefaults.forRegion("GB")
+        assertEquals(
+            listOf(DisplayUnit.MPH, DisplayUnit.MILE, DisplayUnit.CELSIUS, DisplayUnit.PSI, DisplayUnit.MPG_UK),
+            listOf(gb.speed, gb.distance, gb.temperature, gb.pressure, gb.consumption),
+        )
+        for (region in listOf("DE", "RU")) {
+            val p = RegionalUnitDefaults.forRegion(region)
+            assertEquals(
+                listOf(DisplayUnit.KMH, DisplayUnit.KM, DisplayUnit.CELSIUS, DisplayUnit.BAR, DisplayUnit.L_PER_100KM),
+                listOf(p.speed, p.distance, p.temperature, p.pressure, p.consumption),
+            )
+        }
+    }
+
+    @Test fun regionLookupIsTolerant() {
+        assertEquals(RegionalUnitDefaults.byRegion.getValue("US"), RegionalUnitDefaults.forRegion(" us "))
+        assertEquals(RegionalUnitDefaults.other, RegionalUnitDefaults.forRegion(null))
+        assertEquals(RegionalUnitDefaults.other, RegionalUnitDefaults.forRegion(""))
+        assertEquals(RegionalUnitDefaults.other, RegionalUnitDefaults.forRegion("ZZ"))
+    }
+
+    @Test fun preferencesRejectWrongQuantity() {
+        assertThrows(IllegalArgumentException::class.java) {
+            UnitPreferences(DisplayUnit.KM, DisplayUnit.KM, DisplayUnit.CELSIUS, DisplayUnit.BAR, DisplayUnit.L_PER_100KM)
+        }
+        val p = RegionalUnitDefaults.other
+        for (q in Quantity.values()) assertEquals(q, p.unitFor(q).quantity)
+    }
+}
