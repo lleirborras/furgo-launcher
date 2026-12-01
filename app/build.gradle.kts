@@ -315,7 +315,8 @@ val harnessWiring = lazy {
     lines += "task.ignoreFailures=${(checkTask as Test).ignoreFailures}"
     lines += "task.includes=" + checkTask.filter.includePatterns.sorted().joinToString(",")
     lines += "task.excludes=" + checkTask.filter.excludePatterns.sorted().joinToString(",")
-    lines += "task.testClassesDirsNonEmpty=${checkTask.testClassesDirs.files.any { it.isDirectory && it.list().orEmpty().isNotEmpty() }}"
+    // Read when the graph is ready, before compilation: only the configured directories are known; verifyHarnessResults proves the tests ran.
+    lines += "task.testClassesDirsNonEmpty=${checkTask.testClassesDirs.files.isNotEmpty()}"
     lines += "task.maxHeap=${checkTask.maxHeapSize}"
     lines += "unitTestTask.found=${harnessUnitTestTaskNames.isNotEmpty()}"
     lines.joinToString("\n")
