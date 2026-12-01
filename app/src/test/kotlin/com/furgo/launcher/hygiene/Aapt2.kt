@@ -185,7 +185,9 @@ object XmlProto {
             val (value, stringOnly) = attributeValue(a)
             val uri = ns.ifEmpty { null }
             el.setAttributeNS(uri, qualified(ns, attrName), value)
-            if (stringOnly) el.getAttributeNodeNS(uri, attrName).setUserData(ManifestHygieneChecker.STRING_ONLY, true, null)
+            val node = el.getAttributeNodeNS(uri, attrName)
+            if (stringOnly) node.setUserData(ManifestHygieneChecker.STRING_ONLY, true, null)
+            a.varint(5)?.let { node.setUserData(ManifestHygieneChecker.RES_ID, it, null) }
         }
         for (child in f.msgs(5)) {
             val childEl = child.msg(1)

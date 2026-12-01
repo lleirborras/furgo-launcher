@@ -25,9 +25,10 @@ object PbW {
     fun str(n: Int, s: String) = len(n, s.toByteArray())
 
     /** XmlAttribute. Exactly one of [value], [bool] or [ref] is normally given; [value] may accompany the others. */
-    fun attr(name: String, ns: String = "", value: String? = null, bool: Boolean? = null, ref: Long? = null): ByteArray {
+    fun attr(name: String, ns: String = "", value: String? = null, bool: Boolean? = null, ref: Long? = null, id: Long? = null): ByteArray {
         val parts = mutableListOf(str(1, ns), str(2, name))
         if (value != null) parts += str(3, value)
+        if (id != null) parts += vi(5, id)
         if (bool != null) parts += len(6, len(7, vi(8, if (bool) 1 else 0)))
         if (ref != null) parts += len(6, len(1, vi(2, ref)))
         return len(4, *parts.toTypedArray())
@@ -48,8 +49,9 @@ object PbW {
         *children.map { len(5, it) }.toTypedArray(),
     )
 
-    fun androidAttr(name: String, value: String? = null, bool: Boolean? = null, ref: Long? = null) =
-        attr(name, ManifestHygieneChecker.ANDROID_NS, value, bool, ref)
+    /** An android attribute carrying its framework resource id when the checker knows it. */
+    fun androidAttr(name: String, value: String? = null, bool: Boolean? = null, ref: Long? = null, id: Long? = ManifestHygieneChecker.EXPECTED_IDS[name]) =
+        attr(name, ManifestHygieneChecker.ANDROID_NS, value, bool, ref, id)
 
     /** A `resources.pb` with one package 0x7f and one xml type; each entry is (entry id, name, config values). */
     fun table(entries: List<Triple<Int, String, List<ByteArray>>>, overlayable: Set<Int> = emptySet()): ByteArray {

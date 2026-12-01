@@ -33,6 +33,8 @@ enum class Rule {
     XML_ROOT_UNEXPECTED,
     ANDROID_NS_ATTRIBUTE,
     OVERLAYABLE_RESOURCE,
+    MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE,
+    MANIFEST_ATTRIBUTE_ID_MISMATCH,
 }
 
 data class Violation(val rule: Rule, val detail: String)
@@ -52,7 +54,7 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
     fun check(manifest: File, release: Boolean): List<Violation> {
         val out = mutableListOf<Violation>()
         val root = parse(manifest, out)?.documentElement ?: return out
-        checkRoot(root, release, out)?.let { checkShadows(it, out) }
+        checkRoot(root, release, out, packaged = false)?.let { checkShadows(it, out) }
         return out
     }
 
@@ -65,12 +67,14 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
             out += Violation(Rule.XML_REJECTED, "packaged AndroidManifest.xml: ${e.javaClass.simpleName}: ${e.message}")
             return out
         }
-        checkRoot(root, release, out)
+        checkRoot(root, release, out, packaged = true)
         return out
     }
 
     /** Returns the referenced resource names, or null when there is no `<application>`. */
-    private fun checkRoot(root: Element, release: Boolean, out: MutableList<Violation>): Set<String>? {
+    private fun checkRoot(root: Element, release: Boolean, out: MutableList<Violation>, packaged: Boolean): Set<String>? {
+        checkManifestNamespaces(root, packaged, out)
+        if (packaged) checkAttributeIds(root, out)
         checkPermissions(root, out)
         val app = children(root, "application").singleOrNull()
         if (app == null) {
@@ -97,6 +101,54 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
         resolve(app, "fullBackupContent", Rule.BACKUP_FILE_MISSING, names, out)
             .forEach { expectRoot(it, "full-backup-content", out); checkFullBackup(it, out) }
         return names
+    }
+
+    /**
+     * The platform links a manifest attribute by resource id, so an attribute in another namespace
+     * (for example `.../apk/prv/res/android`) can stand in for an android one that the checker reads
+     * by name. Only the android namespace may be used; `tools` is allowed only in the merged text,
+     * where the merger has not yet stripped it.
+     */
+    private fun checkManifestNamespaces(root: Element, packaged: Boolean, out: MutableList<Violation>) {
+        for (el in listOf(root) + descendants(root)) {
+            if (el.namespaceURI != null) {
+                out += Violation(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, "manifest element ${el.tagName} in ${el.namespaceURI}")
+            }
+            for (i in 0 until el.attributes.length) {
+                val a = el.attributes.item(i)
+                val ns = a.namespaceURI
+                val allowed = ns == null || ns == XMLNS_NS || ns == ANDROID_NS || (ns == TOOLS_NS && !packaged)
+                if (!allowed) {
+                    out += Violation(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, "manifest attribute ${a.nodeName} in $ns on <${local(el)}>")
+                }
+            }
+        }
+    }
+
+    /** Packaged manifest only: no two attributes may share a resource id, and read ones must carry theirs. */
+    private fun checkAttributeIds(root: Element, out: MutableList<Violation>) {
+        for (el in listOf(root) + descendants(root)) {
+            val withIds = (0 until el.attributes.length).map { el.attributes.item(it) }
+                .mapNotNull { a -> (a.getUserData(RES_ID) as? Long)?.let { a to it } }
+            for ((id, group) in withIds.groupBy { it.second }) {
+                if (group.size > 1) {
+                    out += Violation(
+                        Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH,
+                        "attributes ${group.joinToString { it.first.nodeName }} on <${local(el)}> share resource id 0x%08x".format(id),
+                    )
+                }
+            }
+            for (i in 0 until el.attributes.length) {
+                val a = el.attributes.item(i)
+                val expected = EXPECTED_IDS[a.localName ?: continue]
+                if (a.namespaceURI == ANDROID_NS && expected != null && a.getUserData(RES_ID) != expected) {
+                    out += Violation(
+                        Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH,
+                        "android:${a.localName} has resource id ${a.getUserData(RES_ID)}, expected $expected",
+                    )
+                }
+            }
+        }
     }
 
     private fun checkPermissions(root: Element, out: MutableList<Violation>) {
@@ -290,6 +342,17 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
     companion object {
         const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
         const val STRING_ONLY = "hygiene.stringOnly"
+        const val RES_ID = "hygiene.resId"
+
+        /** Framework resource ids of the manifest attributes the checker reads; read from real aapt2 output. */
+        val EXPECTED_IDS: Map<String, Long> = mapOf(
+            "debuggable" to 0x0101000fL,
+            "allowBackup" to 0x01010280L,
+            "usesCleartextTraffic" to 0x010104ecL,
+            "networkSecurityConfig" to 0x01010527L,
+            "dataExtractionRules" to 0x0101063eL,
+            "fullBackupContent" to 0x010104ebL,
+        )
         const val TOOLS_NS = "http://schemas.android.com/tools"
         const val XMLNS_NS = "http://www.w3.org/2000/xmlns/"
         val DOMAINS = listOf(

@@ -100,8 +100,9 @@ class ManifestHygieneTest {
             f.isDirectory && f.name != "clean" && File(f, "AndroidManifest.xml").isFile
         }!!.flatMap { fixture(it.name, release = true).map { v -> v.rule } }.toSet()
         // RESOURCE_UNRESOLVED and OVERLAYABLE_RESOURCE come from the resource table, which only
-        // proto fixtures can express; see aliasInPackagedTableIsRejected and overlayableResourceIsRejected.
-        assertEquals(Rule.entries.toSet() - Rule.RESOURCE_UNRESOLVED - Rule.OVERLAYABLE_RESOURCE, covered)
+        // proto fixtures can express; see aliasInPackagedTableIsRejected, overlayableResourceIsRejected and
+        // prvAttributeFirstCannotShadowTheAndroidOne (MANIFEST_ATTRIBUTE_ID_MISMATCH).
+        assertEquals(Rule.entries.toSet() - Rule.RESOURCE_UNRESOLVED - Rule.OVERLAYABLE_RESOURCE - Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, covered)
     }
 
     @Test
@@ -200,20 +201,25 @@ class ManifestHygieneTest {
         ),
     )
 
-    private fun application(debuggable: Boolean? = null, cleartext: ByteArray = PbW.androidAttr("usesCleartextTraffic", bool = false)) =
+    private fun application(
+        debuggable: Boolean? = null,
+        cleartext: ByteArray = PbW.androidAttr("usesCleartextTraffic", bool = false),
+        extraAttrs: List<ByteArray> = emptyList(),
+        extraChildren: List<ByteArray> = emptyList(),
+        allowBackup: List<ByteArray> = listOf(PbW.androidAttr("allowBackup", bool = false)),
+    ) =
         PbW.el(
             "manifest",
-            children = listOf(
+            children = extraChildren + listOf(
                 PbW.el(
                     "application",
-                    attrs = listOfNotNull(
-                        PbW.androidAttr("allowBackup", bool = false),
+                    attrs = allowBackup + listOfNotNull(
                         cleartext,
                         PbW.androidAttr("networkSecurityConfig", ref = 0x7f010002),
                         PbW.androidAttr("dataExtractionRules", ref = 0x7f010001),
                         PbW.androidAttr("fullBackupContent", ref = 0x7f010000),
                         debuggable?.let { PbW.androidAttr("debuggable", bool = it) },
-                    ),
+                    ) + extraAttrs,
                 ),
             ),
         )
@@ -525,6 +531,74 @@ class ManifestHygieneTest {
         val namespaced = rules(fixture("root_namespaced"))
         assertEquals(setOf(Rule.XML_ROOT_UNEXPECTED, Rule.XML_FOREIGN_NAMESPACE), namespaced)
     }
+
+    private val prv = "http://schemas.android.com/apk/prv/res/android"
+
+    private fun manifestApk(apk: String = "clean-release", build: () -> ByteArray) = proto(apk).with("AndroidManifest.xml", build())
+
+    @Test
+    fun prvDebuggableCannotHideAReleaseDebuggable() {
+        val m = manifestApk { application(extraAttrs = listOf(PbW.attr("debuggable", ns = prv, bool = true, id = 0x0101000f))) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE), rules(packaged(m, release = true)))
+    }
+
+    @Test
+    fun prvAttributeFirstCannotShadowTheAndroidOne() {
+        val m = manifestApk {
+            application(allowBackup = listOf(PbW.attr("allowBackup", ns = prv, bool = true, id = 0x01010280), PbW.androidAttr("allowBackup", bool = false)))
+        }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(m, true)))
+    }
+
+    @Test
+    fun prvNetworkSecurityConfigIsRejected() {
+        val m = manifestApk { application(extraAttrs = listOf(PbW.attr("networkSecurityConfig", ns = prv, ref = 0x7f010003, id = 0x01010527))) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(m, true)))
+    }
+
+    @Test
+    fun prvNameOnAPermissionCannotHideRecordAudio() {
+        val permission = PbW.el(
+            "uses-permission",
+            attrs = listOf(
+                PbW.androidAttr("name", value = "android.permission.HARMLESS", id = 0x01010003),
+                PbW.attr("name", ns = prv, value = "android.permission.RECORD_AUDIO", id = 0x01010003),
+            ),
+        )
+        val m = manifestApk { application(extraChildren = listOf(permission)) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(m, true)))
+    }
+
+    @Test
+    fun toolsAttributeAndForeignElementAreRejectedInThePackagedManifest() {
+        val tools = manifestApk { application(extraAttrs = listOf(PbW.attr("node", ns = ManifestHygieneChecker.TOOLS_NS, value = "merge"))) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE), rules(packaged(tools, true)))
+        val element = manifestApk { application(extraChildren = listOf(PbW.el("thing", ns = "urn:z"))) }
+        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE), rules(packaged(element, true)))
+    }
+
+    @Test
+    fun androidAttributeWithTheWrongOrNoResourceIdIsRejected() {
+        val wrong = manifestApk { application(allowBackup = listOf(PbW.androidAttr("allowBackup", bool = false, id = 0x01010001))) }
+        assertEquals(setOf(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(wrong, true)))
+        val none = manifestApk { application(allowBackup = listOf(PbW.attr("allowBackup", ns = ManifestHygieneChecker.ANDROID_NS, bool = false))) }
+        assertEquals(setOf(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(none, true)))
+    }
+
+    @Test
+    fun prvDebuggableInTheMergedTextManifestFails() = assertFails("manifest_prv_debuggable", Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, release = true)
+
+    @Test
+    fun prvAttributeFirstInTheMergedTextManifestFails() = assertFails("manifest_prv_allowbackup_first", Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE)
+
+    @Test
+    fun prvNetworkSecurityConfigInTheMergedTextManifestFails() = assertFails("manifest_prv_nsc", Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE)
+
+    @Test
+    fun prvNameOnAPermissionInTheMergedTextManifestFails() = assertFails("manifest_prv_permission_name", Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE)
+
+    @Test
+    fun toolsAttributeIsAllowedInTheMergedTextManifestOnly() = assertEquals(emptyList<Violation>(), fixture("manifest_tools_attr"))
 
     @Test
     fun variantSettingsAreReadStrictly() {
