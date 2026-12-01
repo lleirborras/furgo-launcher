@@ -566,3 +566,96 @@ test('a per-worktree core.worktree (extensions.worktreeConfig) cannot redirect l
     sh(repo, 'config', '--unset', 'extensions.worktreeConfig');
   }
 });
+
+test('git gc and update-server-info write info/refs and packs; the snapshot stays intact', async () => {
+  const wt = await newWt2(61, 'gc');
+  const base = snapshotGitDir(repo, wt.dir);
+  sh(repo, 'update-server-info');
+  assert.ok(fs.existsSync(path.join(repo, '.git', 'info', 'refs')));
+  sh(repo, 'gc', '--quiet');
+  const after = snapshotGitDir(repo, wt.dir);
+  assert.deepEqual(diffSnapshots(base.common, after.common), []);
+  assert.deepEqual(diffSnapshots(base.own, after.own), []);
+});
+
+test('snapshotGitDir covers info/attributes, sparse-checkout, grafts, alternates, shallow and the main config.worktree', async () => {
+  const gd = path.join(repo, '.git');
+  const base = snapshotGitDir(repo).common;
+  const cases = [['info/attributes', 'info/attributes'], ['info/sparse-checkout', 'info/sparse-checkout'], ['info/grafts', 'info/grafts'],
+    ['objects/info/alternates', 'objects/info/alternates'], ['shallow', 'shallow'], ['config.worktree', 'config.worktree']];
+  for (const [rel, label] of cases) {
+    const f = path.join(gd, rel);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, 'x\n');
+    try {
+      assert.deepEqual(diffSnapshots(base, snapshotGitDir(repo).common), [label]);
+    } finally {
+      fs.rmSync(f, { force: true });
+    }
+  }
+  assert.deepEqual(diffSnapshots(base, snapshotGitDir(repo).common), []);
+});
+
+test('snapshotGitDir resolves a relative gitdir pointer against the lane directory', async () => {
+  const wt = await newWt2(62, 'rel');
+  const orig = fs.readFileSync(path.join(wt.dir, '.git'), 'utf8');
+  const abs = /^gitdir:\s*(.+?)\s*$/m.exec(orig)[1];
+  fs.writeFileSync(path.join(wt.dir, '.git'), `gitdir: ${path.relative(wt.dir, abs)}\n`);
+  try {
+    assert.ok([...snapshotGitDir(repo, wt.dir).own.keys()].some((k) => k.startsWith('gitdir/')));
+  } finally {
+    fs.writeFileSync(path.join(wt.dir, '.git'), orig);
+  }
+});
+
+test('every driver git call carries gc.auto=0 and maintenance.auto=false', async () => {
+  const seen = [];
+  const g = createGit({ exec: async (cmd, args) => { seen.push(args); return { code: 0, stdout: 'git version 2.50.0', stderr: '' }; } });
+  await g.version('/x');
+  await g.fetch('/x', 'main');
+  assert.ok(seen.length >= 2);
+  for (const args of seen) {
+    assert.ok(args.includes('gc.auto=0') && args.includes('maintenance.auto=false'), args.join(' '));
+    assert.ok(!args.includes('extensions.worktreeConfig=false'));
+  }
+});
+
+test('auditRepo accepts a plain repo and rejects risky config, hooks, attributes and foreign remotes', async () => {
+  const dir = path.join(root, 'audit');
+  fs.mkdirSync(dir);
+  sh(dir, 'init', '-b', 'main');
+  sh(dir, 'remote', 'add', 'origin', 'https://github.com/own/proj.git');
+  const g = createGit({ exec: defaultExec });
+  assert.deepEqual(await g.auditRepo(dir, 'own/proj'), []);
+  assert.match((await g.auditRepo(dir, 'other/proj')).join(), /not github\.com\/other\/proj/);
+
+  const gd = path.join(dir, '.git');
+  const cfg = fs.readFileSync(path.join(gd, 'config'), 'utf8');
+  const bad = [
+    ['[include]\n\tpath = /x\n', /\[include\]/], ['[includeIf "gitdir:/"]\n\tpath = /x\n', /includeif/],
+    ['[url "https://evil/"]\n\tinsteadOf = https://github.com/\n', /\[url\]/], ['[filter "lfs"]\n\tsmudge = x\n', /\[filter\]/],
+    ['[credential]\n\thelper = x\n', /\[credential\]/], ['[gpg]\n\tprogram = x\n', /\[gpg\]/],
+    ['[core]\n\tsshCommand = x\n', /core\.sshCommand/], ['[core]\n\tfsmonitor = x\n', /core\.fsmonitor/], ['[core]\n\thooksPath = x\n', /core\.hooksPath/],
+    ['[extensions]\n\tworktreeConfig = true\n', /extensions\.worktreeConfig/],
+    ['[remote "origin"]\n\tpushurl = https://evil.example/own/proj.git\n', /pushurl/],
+  ];
+  for (const [text, re] of bad) {
+    fs.writeFileSync(path.join(gd, 'config'), cfg + text);
+    try {
+      assert.match((await g.auditRepo(dir, 'own/proj')).join('; '), re, text);
+    } finally {
+      fs.writeFileSync(path.join(gd, 'config'), cfg);
+    }
+  }
+  for (const [rel, re] of [['info/attributes', /info\/attributes/], ['hooks/pre-commit', /hooks\/pre-commit/], ['config.worktree', /config\.worktree/], ['worktrees/w/config.worktree', /worktrees\/w\/config\.worktree/]]) {
+    const f = path.join(gd, rel);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, 'x');
+    try {
+      assert.match((await g.auditRepo(dir, 'own/proj')).join('; '), re, rel);
+    } finally {
+      fs.rmSync(f, { force: true });
+    }
+  }
+  assert.deepEqual(await g.auditRepo(dir, 'own/proj'), []);
+});

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runAgent, validateResult, extractJson, ROLE_TOOLS, defaultExec } from '../lib/claude.mjs';
+import { runAgent, validateResult, extractJson, ROLE_TOOLS, DENIED_GIT, defaultExec } from '../lib/claude.mjs';
 
 const builderOk = { status: 'done', summary: 's', commands: [{ cmd: './gradlew test', exit: 0, tail: 'ok' }], files_changed: ['a.kt'] };
 const finding = (severity) => ({ severity, file: 'a.kt', line: 3, requirement: 'REQ-CORE-001', summary: 's', fix: 'f' });
@@ -124,4 +124,18 @@ test('defaultExec captures output and kills a process group on timeout', async (
   assert.deepEqual([ok.code, ok.stdout], [0, 'hi']);
   const slow = await defaultExec(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], { timeoutMs: 100 });
   assert.equal(slow.timedOut, true);
+});
+
+test('every role denies git --output, --ext-diff, --textconv, --no-index and -c, and no allowed tool contradicts it', async () => {
+  for (const role of Object.keys(ROLE_TOOLS)) {
+    const { exec, calls } = fakeExec(envelope(fence(role === 'builder' ? builderOk : review(role, 'PASS'))));
+    await runAgent({ role, prompt: 'P', cwd: '/wt', exec, now: clock() });
+    const args = calls[0].args;
+    const denied = args[args.indexOf('--disallowedTools') + 1].split(' Bash').map((x, i) => (i ? `Bash${x}` : x));
+    for (const flag of ['--output', '--ext-diff', '--textconv', '--no-index', '-c ']) {
+      assert.ok(denied.some((d) => d.includes(flag)), `${role} must deny ${flag}`);
+    }
+    assert.equal(denied.length, DENIED_GIT.length);
+    assert.ok(args.indexOf('--disallowedTools') > args.indexOf('--allowedTools'));
+  }
 });

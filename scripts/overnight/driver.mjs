@@ -38,7 +38,7 @@ const MAX_DIFF_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_FILES = 1000;
 
 export function parseArgs(argv) {
-  const o = { maxHours: 8, maxParallel: 3, maxPrs: 25, budgetUsd: 50, dryRun: false, once: false };
+  const o = { maxHours: 8, maxParallel: 1, maxPrs: 25, budgetUsd: 50, dryRun: false, once: false, autoMerge: false };
   const num = (flag, v) => {
     const n = Number(v);
     if (!Number.isFinite(n) || n <= 0) throw new UsageError(`${flag} needs a positive number`);
@@ -61,6 +61,7 @@ export function parseArgs(argv) {
       case '--budget-usd': o.budgetUsd = num(a, val()); break;
       case '--dry-run': o.dryRun = true; break;
       case '--once': o.once = true; break;
+      case '--auto-merge': o.autoMerge = true; break;
       default: throw new UsageError(`unknown argument ${a}`);
     }
   }
@@ -143,7 +144,7 @@ export async function main(argv, deps = {}) {
     opts = parseArgs(argv);
   } catch (e) {
     if (!(e instanceof UsageError)) throw e;
-    out(`${e.message}\nusage: driver.mjs --repo owner/name --repo-dir <path> [--max-hours 8] [--max-parallel 3] [--max-prs 25] [--budget-usd N] [--wt-root <dir>] [--bot-login <login>] [--dry-run] [--once]\n`);
+    out(`${e.message}\nusage: driver.mjs --repo owner/name --repo-dir <path> [--max-hours 8] [--max-parallel 1] [--max-prs 25] [--budget-usd N] [--wt-root <dir>] [--bot-login <login>] [--dry-run] [--once] [--auto-merge]\n(default: one lane at a time; PRs that pass the gate and CI are left open for a human unless --auto-merge is given)\n`);
     return { exitCode: 64, stopReason: 'usage' };
   }
 
@@ -191,6 +192,11 @@ export async function main(argv, deps = {}) {
     return { exitCode: 2, stopReason: 'git-version', state, events };
   }
   await git.pinRemote(repoDir);
+  const unsafe = await git.auditRepo(repoDir, opts.repo);
+  if (unsafe.length) {
+    log(`the git dir is not safe for an unattended run:\n- ${unsafe.join('\n- ')}`);
+    return { exitCode: 2, stopReason: 'git-dir-unsafe', state, events };
+  }
   const commonBase = git.snapshotGitDir(repoDir).common;
   const botLogin = opts.botLogin ?? await gh.getViewerLogin();
   log(`${runId} start repo=${opts.repo} dryRun=${dryRun} maxParallel=${opts.maxParallel} budget=$${opts.budgetUsd}`);
@@ -275,10 +281,10 @@ export async function main(argv, deps = {}) {
 
   // The shared .git (config, info/, hooks, config.worktree) and this lane's gitdir pointers must hash the same as when
   // the run started / the lane was adopted. Any builder or reviewer can write there, and SAFE_FLAGS is only a blocklist.
-  function assertIntact(lane) {
+  function assertIntact(lane = {}) {
     const cur = git.snapshotGitDir(repoDir, lane.dir);
     const changed = diffSnapshots(commonBase, cur.common);
-    if (lane.ownBase) changed.push(...diffSnapshots(lane.ownBase, cur.own));
+    if (lane.ownBase && lane.dir) changed.push(...diffSnapshots(lane.ownBase, cur.own));
     if (changed.length) {
       fatal = 'git-dir-tampered';
       throw new NeedsHuman(`git-dir-tampered: ${changed.slice(0, 5).join(', ')} changed since it was recorded`);
@@ -286,7 +292,8 @@ export async function main(argv, deps = {}) {
   }
 
   // Called when the worktree is in a state the driver trusts (just created, or just verified): records its gitdir files.
-  async function adoptLane(lane) {
+  async function adoptLane(lane, { fresh = false } = {}) {
+    if (lane.ownBase && !fresh) assertIntact(lane);
     if (!lane.pinned) { await git.pinWorktree(lane.dir); lane.pinned = true; }
     lane.ownBase = git.snapshotGitDir(repoDir, lane.dir).own;
   }
@@ -324,10 +331,11 @@ export async function main(argv, deps = {}) {
       await git.fetch(repoDir, lane.branch);
       const remote = await git.revParse(repoDir, `origin/${lane.branch}`);
       if (remote === pr.headRefOid) {
+        assertIntact(lane);
         if (exists) await git.resetHard(lane.dir, remote);
         else lane.dir = (await git.createWorktree({ repoDir, wtRoot, issueNumber: lane.number, baseRef: `origin/${lane.branch}`, branch: lane.branch, checkoutExisting: true })).dir;
         if ((await git.headSha(lane.dir)) !== pr.headRefOid) throw new NeedsHuman('could not move the worktree to the PR head');
-        await adoptLane(lane);
+        await adoptLane(lane, { fresh: !exists });
         return pr;
       }
       if (i >= 4) throw new NeedsHuman('the PR head on GitHub does not match origin/' + lane.branch);
@@ -419,15 +427,17 @@ export async function main(argv, deps = {}) {
     log(`#${lane.number} ready -> in-progress`);
     ev('started', lane.number, lane.issue.title);
     lane.baseSha = await resolveBase();
+    assertIntact();
     const wt = await git.createWorktree({ repoDir, wtRoot, issueNumber: lane.number, slug: slugify(lane.issue.title), baseRef: lane.baseSha });
     lane.dir = wt.dir;
     lane.branch = wt.branch;
     lane.pinned = true;
-    await adoptLane(lane);
+    await adoptLane(lane, { fresh: true });
     const vars = await issueVars(lane);
     const result = await agent(lane, 'builder', fillTemplate(templates.builder, vars), { cwd: lane.dir });
     if (result.status !== 'done') throw new NeedsHuman(`builder returned ${result.status}: ${result.reason ?? result.summary}`);
     const guardedSha = await verifyAndGuard(lane, result, vars);
+    assertIntact(lane);
     await git.push({ dir: lane.dir, branch: lane.branch, sha: guardedSha });
     const pr = await gh.createPr({ branch: lane.branch, title: lane.issue.title, body: prBody(lane, result) });
     lane.pr = pr.number;
@@ -440,11 +450,26 @@ export async function main(argv, deps = {}) {
   }
 
   async function dropReviewDir(dir) {
-    if (fs.existsSync(dir)) {
-      try { await git.removeWorktree({ repoDir, dir }); } catch (e) { log(`review checkout ${dir} not removed by git (${e.message}); deleting it`); }
+    if (!fs.existsSync(dir)) return;
+    try {
+      await git.removeWorktree({ repoDir, dir });
+    } catch (e) {
+      log(`review checkout ${dir} not removed by git (${e.message}); deleting it`);
       fs.rmSync(dir, { recursive: true, force: true });
+      await git.pruneWorktrees(repoDir).catch((pe) => log(`worktree prune failed: ${pe.message}`));
     }
-    await git.pruneWorktrees(repoDir).catch((e) => log(`worktree prune failed: ${e.message}`));
+  }
+
+  // A stale registration of a deleted checkout makes `worktree add` refuse; prune only then and retry once.
+  async function createReviewDir(dir, sha) {
+    try {
+      await git.createDetachedWorktree({ repoDir, dir, sha });
+    } catch (e) {
+      log(`review checkout ${dir} not created (${e.message}); pruning stale worktree records and retrying`);
+      await git.pruneWorktrees(repoDir);
+      await git.createDetachedWorktree({ repoDir, dir, sha });
+    }
+    if ((await git.headSha(dir)) !== sha) throw new NeedsHuman('the review checkout is not at the PR head');
   }
 
   async function stepReview(lane) {
@@ -473,16 +498,18 @@ export async function main(argv, deps = {}) {
         diff_path: path.join(scratch, 'diff.patch'), files_path: path.join(scratch, 'files.txt'),
         files_list: files.map((f) => `- ${f}`).join('\n'),
       };
-      // Reviewers get a fresh detached checkout of the PR head, never the builder's worktree.
-      const reviewDir = path.join(wtRoot, `review-pr-${lane.pr}`);
-      await dropReviewDir(reviewDir);
-      await git.createDetachedWorktree({ repoDir, dir: reviewDir, sha: headSha });
+      // Each reviewer gets its own fresh detached checkout of the PR head, never the builder's worktree.
+      const reviewDirs = todo.map((role) => path.join(wtRoot, `review-pr-${lane.pr}-${role}`));
       let settled;
       try {
-        if ((await git.headSha(reviewDir)) !== headSha) throw new NeedsHuman('the review checkout is not at the PR head');
-        settled = await Promise.allSettled(todo.map((role) => agent(lane, role, fillTemplate(templates[role], vars), { cwd: reviewDir, addDirs: [scratch] })));
+        for (const dir of reviewDirs) {
+          await dropReviewDir(dir);
+          assertIntact(lane);
+          await createReviewDir(dir, headSha);
+        }
+        settled = await Promise.allSettled(todo.map((role, k) => agent(lane, role, fillTemplate(templates[role], vars), { cwd: reviewDirs[k], addDirs: [scratch] })));
       } finally {
-        await dropReviewDir(reviewDir);
+        for (const dir of reviewDirs) await dropReviewDir(dir);
       }
       for (const [i, role] of todo.entries()) {
         if (settled[i].status !== 'fulfilled') continue;
@@ -548,6 +575,7 @@ export async function main(argv, deps = {}) {
     const guardedSha = await verifyAndGuard(lane, result, vars);
     const after = await git.patchId(lane.dir, lane.baseSha, guardedSha);
     if (after === before) throw new NeedsHuman('feedback iteration changed nothing');
+    assertIntact(lane);
     await git.push({ dir: lane.dir, branch: lane.branch, sha: guardedSha });
     lane.patchId = after;
     lane.feedback = null;
@@ -600,6 +628,12 @@ export async function main(argv, deps = {}) {
     }
     const checks = await gh.checks(lane.pr);
     if (!(checks.length && checks.every((c) => c.bucket === 'pass' || c.bucket === 'skipping'))) { lane.phase = 'ci'; return; }
+    if (!opts.autoMerge) {
+      ev('ready_to_merge', lane.number, 'gate and checks passed; merge left to a human (no --auto-merge)', lane.pr);
+      log(`#${lane.number} PR #${lane.pr} is ready to merge; left open (no --auto-merge)`);
+      await finish(lane);
+      return;
+    }
     await gh.mergePr(lane.pr, pr.headRefOid);
     for (let i = 0; i < 20; i++) {
       if ((await gh.getPullRequest(lane.pr)).state === 'MERGED') break;
@@ -774,6 +808,12 @@ export async function main(argv, deps = {}) {
     if (events.length === 0) return;
     const report = buildReport({ runId, startMs, endMs: now(), spentUsd: state.spentUsd, prsOpened: state.prsOpened, stopReason }, events);
     if (dryRun) return;
+    if (fatal === 'git-dir-tampered') {
+      // The shared git dir can no longer be trusted: no git or gh write at all, the report goes to disk only.
+      await fs.promises.writeFile(path.join(wtRoot, `${runId}-report.md`), report);
+      log(`git dir tampered: no cleanup or report PR was attempted; the report is in ${wtRoot}`);
+      return;
+    }
     for (const lane of lanes.values()) {
       if (lane.phase === 'done') continue;
       try {
@@ -783,10 +823,13 @@ export async function main(argv, deps = {}) {
     }
     await fs.promises.writeFile(path.join(wtRoot, `${runId}-report.md`), report);
     try {
+      assertIntact();
       const wt = await git.createWorktree({ repoDir, wtRoot, issueNumber: 'report', baseRef: await resolveBase(), branch: `agent/report-${runId}` });
       await fs.promises.mkdir(path.join(wt.dir, 'docs/runs'), { recursive: true });
       await fs.promises.writeFile(path.join(wt.dir, `docs/runs/${runId}.md`), report);
+      assertIntact();
       await git.commitAll(wt.dir, `docs: run report ${runId}`);
+      assertIntact();
       await git.push({ dir: wt.dir, branch: wt.branch, sha: await git.headSha(wt.dir) });
       const pr = await gh.createPr({ branch: wt.branch, title: `docs: run report ${runId}`, body: `Morning report for ${runId}.` });
       await gh.createIssue({ title: `Nightly run ${runId}`, body: `${report}\n\nReport PR: #${pr.number}`, labels: ['type:chore'] });

@@ -68,6 +68,9 @@ test('an added line that looks like a file header cannot re-attribute later line
   assert.ok(m)
   assert.match(m.detail, /Grid\.kt/)
   assert.ok(!r.violations.some((v) => /README/.test(v.detail)))
+  // an added line whose text starts with "+ b/" must not re-attribute later lines either
+  const d2 = d.replace('+++ b/README.md', '++ b/README.md')
+  assert.match(check({ diffText: d2 }).violations.find((v) => v.rule === 'skip-or-stub-marker').detail, /Grid\.kt/)
   // a removed line whose text starts with "-- " looks like a `--- ` header; it must still count toward the size limit
   const big = diff(HOME, [], Array.from({ length: 301 }, () => '- sql comment'))
   assert.ok(rules(check({ diffText: big })).includes('diff-size'))

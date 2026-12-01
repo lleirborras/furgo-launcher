@@ -129,7 +129,7 @@ Result schemas (validated by hand, no libraries):
 
 ## `driver.mjs`
 
-CLI: `node scripts/overnight/driver.mjs --repo owner/name --repo-dir <path> [--max-hours 8] [--max-parallel 3] [--max-prs 25] [--budget-usd N] [--wt-root <dir>] [--bot-login <login>] [--dry-run] [--once]`.
+CLI: `node scripts/overnight/driver.mjs --repo owner/name --repo-dir <path> [--max-hours 8] [--max-parallel 1] [--max-prs 25] [--budget-usd N] [--wt-root <dir>] [--bot-login <login>] [--dry-run] [--once] [--auto-merge]`. Without `--auto-merge` a PR that passed the gate and CI is left open (event `ready_to_merge`). Startup refuses (exit 2, `git-dir-unsafe`) when the shared .git has include, url, filter, credential, gpg, core.sshCommand/fsmonitor/hooksPath or extensions.worktreeConfig config, info/attributes, non-sample hooks or a config.worktree, or when `remote.origin.url` or `pushurl` is not github.com/<--repo>.
 
 - `--dry-run`: runs reconcile and scheduling against real GitHub state, prints what it would do, spawns no agents, writes nothing to GitHub.
 - `--once`: one pass of the loop, then exit (smoke testing).

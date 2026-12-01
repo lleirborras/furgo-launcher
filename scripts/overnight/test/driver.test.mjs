@@ -75,6 +75,7 @@ function makeWorld() {
     untracked: async () => w.untracked ?? [],
     hiddenTracked: async () => w.hidden ?? [],
     pinRemote: async () => 'url',
+    auditRepo: async () => w.audit ?? [],
     pinWorktree: async () => {},
     pruneWorktrees: async () => {},
     verifyCheckout: async () => w.checkoutBad ?? [],
@@ -135,7 +136,7 @@ async function run(world, args = [], extra = {}) {
   if (extra.beforeRun) extra.beforeRun({ repoDir, wtRoot });
   const lines = [];
   const { w } = world;
-  const result = await main(['--repo', 'o/r', '--repo-dir', repoDir, '--wt-root', wtRoot, '--bot-login', 'bot', ...args], {
+  const result = await main(['--repo', 'o/r', '--repo-dir', repoDir, '--wt-root', wtRoot, '--bot-login', 'bot', ...(extra.noAutoMerge ? [] : ['--auto-merge']), ...args], {
     gh: world.gh,
     git: world.git,
     runAgent: world.runAgent,
@@ -496,7 +497,10 @@ test('usage errors exit 64 and preflight failure exits 2', async () => {
 test('parseArgs defaults and validation', () => {
   const o = parseArgs(['--repo', 'o/r', '--repo-dir', '/tmp/x/launcher', '--max-hours', '2', '--dry-run']);
   assert.equal(o.maxHours, 2);
-  assert.equal(o.maxParallel, 3);
+  assert.equal(o.maxParallel, 1);
+  assert.equal(o.autoMerge, false);
+  assert.equal(parseArgs(['--repo', 'o/r', '--repo-dir', '/tmp/x', '--auto-merge', '--max-parallel', '3']).autoMerge, true);
+  assert.equal(parseArgs(['--repo', 'o/r', '--repo-dir', '/tmp/x', '--max-parallel', '3']).maxParallel, 3);
   assert.equal(o.maxPrs, 25);
   assert.equal(o.dryRun, true);
   assert.equal(o.wtRoot, '/tmp/x/launcher-wt');
@@ -701,7 +705,7 @@ test('reviewers run in a fresh detached checkout of the PR head, removed afterwa
   world.git.removeWorktree = async ({ dir }) => { removed.push(dir); fs.rmSync(dir, { recursive: true, force: true }); };
   await run(world, [], { deps: { runAgent: async (a) => { if (a.role !== 'builder') cwds.push(a.cwd); return runAgent(a); } } });
   assert.ok(cwds.length >= 2);
-  assert.ok(cwds.every((c) => /review-pr-\d+$/.test(c)), cwds.join());
+  assert.ok(cwds.every((c) => /review-pr-\d+-(security-)?reviewer$/.test(c)), cwds.join());
   assert.ok(w.detached.length >= 1 && w.detached.every((d) => d.sha === 'sha1'));
   assert.ok(removed.some((d) => /review-pr-/.test(d)));
 });
@@ -836,4 +840,104 @@ test('the origin url is pinned once at startup', async () => {
   world.git.pinRemote = async (dir) => { pins.push(dir); return 'url'; };
   await run(world);
   assert.equal(pins.length, 1);
+});
+
+test('without --auto-merge a PR that passed the gate and CI is left open for a human', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const res = await run(world, [], { noAutoMerge: true });
+  assert.equal(w.mergeShas.length, 0);
+  assert.equal(w.issues.get(1).state, 'open');
+  assert.ok(res.events.some((e) => e.kind === 'ready_to_merge'));
+  assert.equal(issuePrs(w).length, 1);
+  assert.equal(issuePrs(w)[0].state, 'OPEN');
+});
+
+test('startup refuses an unsafe git dir or a remote that is not the --repo slug', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.audit = ['config has a [filter] section'];
+  const res = await run(world);
+  assert.equal(res.exitCode, 2);
+  assert.equal(res.stopReason, 'git-dir-unsafe');
+  assert.match(res.lines, /\[filter\] section/);
+  assert.equal(w.agents.length, 0);
+  assert.equal(w.writes.length, 0);
+});
+
+test('after git-dir-tampered the shutdown does no git write and opens no report PR, only a file on disk', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.builder = () => { w.cfgHash = 'tampered'; return null; };
+  const res = await run(world);
+  assert.equal(res.stopReason, 'git-dir-tampered');
+  assert.ok(!w.gitWrites.includes('commitAll'));
+  assert.equal(w.pushes.length, 0);
+  assert.ok(![...w.prs.values()].some((p) => p.headRefName.startsWith('agent/report-')));
+  assert.ok(!w.gitWrites.includes('removeWorktree'), 'no worktree cleanup either');
+  assert.ok(fs.readdirSync(res.wtRoot).some((n) => n.endsWith('-report.md')));
+});
+
+test('the git dir is checked before the lane worktree is created', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const remoteSha = world.git.remoteSha;
+  world.git.remoteSha = async (...a) => { w.cfgHash = 'tampered'; return remoteSha(...a); };
+  const res = await run(world);
+  assert.equal(res.stopReason, 'git-dir-tampered');
+  assert.ok(!w.gitWrites.includes('createWorktree'));
+});
+
+test('the git dir is checked before a review checkout is created', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const getPrDiff = world.gh.getPrDiff;
+  world.gh.getPrDiff = async (...a) => { w.cfgHash = 'tampered'; return getPrDiff(...a); };
+  const res = await run(world);
+  assert.equal(res.stopReason, 'git-dir-tampered');
+  assert.equal(w.detached, undefined);
+});
+
+test('re-adopting a lane worktree checks it first: a change between review and the next builder run is caught', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  w.reviewer = (issue, role, version) => (role === 'reviewer' && version === 1 ? 'FAIL' : 'PASS');
+  const comment = world.gh.comment;
+  world.gh.comment = async (n, body, o) => { if (/agent-iteration/.test(body)) w.ownHash = 'redirected'; return comment(n, body, o); };
+  const res = await run(world);
+  assert.equal(res.stopReason, 'git-dir-tampered');
+  assert.equal(w.agents.filter((a) => a.role === 'builder').length, 1);
+});
+
+test('review checkouts are one per role, and git prune runs only when creation fails', async () => {
+  const world = makeWorld();
+  const { w } = world;
+  w.addIssue(1);
+  const pruned = [];
+  world.git.pruneWorktrees = async () => { pruned.push(1); };
+  const dirs = [];
+  const runAgent = world.runAgent;
+  await run(world, [], { deps: { runAgent: async (a) => { if (a.role !== 'builder') dirs.push(`${a.role}:${a.cwd}`); return runAgent(a); } } });
+  const byRole = Object.fromEntries(dirs.map((d) => d.split(/:(.*)/s).slice(0, 2)));
+  assert.match(byRole.reviewer, /review-pr-\d+-reviewer$/);
+  assert.match(byRole['security-reviewer'], /review-pr-\d+-security-reviewer$/);
+  assert.notEqual(byRole.reviewer, byRole['security-reviewer']);
+  assert.equal(pruned.length, 0);
+
+  const world2 = makeWorld();
+  world2.w.addIssue(1);
+  const prunes = [];
+  world2.git.pruneWorktrees = async () => { prunes.push(1); };
+  const create = world2.git.createDetachedWorktree;
+  let failed = false;
+  world2.git.createDetachedWorktree = async (a) => { if (!failed) { failed = true; throw new Error('already registered'); } return create(a); };
+  await run(world2);
+  assert.equal(prunes.length, 1);
+  assert.ok(world2.w.detached.length >= 2);
 });

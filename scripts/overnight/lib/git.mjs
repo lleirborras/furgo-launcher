@@ -17,10 +17,9 @@ const SAFE_FLAGS = [
   '-c', 'diff.renames=true', '-c', 'diff.context=3',
   '-c', 'status.showUntrackedFiles=normal', '-c', 'core.excludesFile=/dev/null', '-c', 'core.untrackedCache=false',
   '-c', 'color.ui=never', '-c', 'color.diff=never', '-c', 'diff.ignoreSubmodules=none',
-  '-c', 'extensions.worktreeConfig=false', '-c', 'core.checkStat=default', '-c', 'core.trustctime=true',
+  '-c', 'core.checkStat=default', '-c', 'core.trustctime=true', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
 ];
 const DIFF_SAFE = ['--no-color', '--ignore-submodules=none'];
-const SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const isolatedEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
 const configEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1' });
 
@@ -39,35 +38,89 @@ function fileHash(p) {
 const listFiles = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.isDirectory()).map((e) => e.name).sort(); } catch { return []; } };
 const listDirs = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(); } catch { return []; } };
 
+// Files under info/ that change what git does. info/refs and the like are written by gc and server-info updates.
+const INFO_FILES = ['exclude', 'attributes', 'sparse-checkout', 'grafts'];
+
+function readGitFile(dotgit) {
+  try { return /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(dotgit, 'utf8'))?.[1] ?? null; } catch { return null; }
+}
+
+/** The shared git dir of a checkout: <repoDir>/.git, or its commondir when repoDir is itself a linked worktree. */
+export function commonDirOf(repoDir) {
+  const dotgit = path.join(repoDir, '.git');
+  try {
+    if (fs.statSync(dotgit).isDirectory()) return dotgit;
+  } catch { return dotgit; }
+  const gd = readGitFile(dotgit);
+  if (!gd) return dotgit;
+  const abs = path.resolve(repoDir, gd);
+  try { return path.resolve(abs, fs.readFileSync(path.join(abs, 'commondir'), 'utf8').trim()); } catch { return abs; }
+}
+
 /**
- * Content hashes of the files in the shared .git that change what git does: config, info/*, hooks/*, every
- * worktrees/<n>/config.worktree and worktrees/<n>/info/*. `own` adds the lane worktree's `.git` file and its own
- * gitdir pointers. Only files that exist are recorded, so a new file in any of these places is a difference.
+ * Content hashes of the files in the shared git dir that change what git does: config, config.worktree, the
+ * behavior-changing info/ files, hooks/*, objects/info/alternates, shallow, and every worktrees/<n>/config.worktree
+ * and worktrees/<n>/info file. `own` adds the lane worktree's `.git` file and its own gitdir pointers and files. Only
+ * files that exist are recorded, so a new file in any of these places is a difference.
  */
 export function snapshotGitDir(repoDir, laneDir) {
   const common = new Map();
   const own = new Map();
   const put = (map, label, p) => { const h = fileHash(p); if (h) map.set(label, h); };
-  const gd = path.join(repoDir, '.git');
+  const putDir = (map, prefix, gd, { hooks = true } = {}) => {
+    for (const n of INFO_FILES) put(map, `${prefix}info/${n}`, path.join(gd, 'info', n));
+    if (hooks) for (const n of listFiles(path.join(gd, 'hooks'))) put(map, `${prefix}hooks/${n}`, path.join(gd, 'hooks', n));
+    put(map, `${prefix}config.worktree`, path.join(gd, 'config.worktree'));
+    put(map, `${prefix}shallow`, path.join(gd, 'shallow'));
+  };
+  const gd = commonDirOf(repoDir);
   put(common, 'config', path.join(gd, 'config'));
-  for (const sub of ['info', 'hooks']) for (const n of listFiles(path.join(gd, sub))) put(common, `${sub}/${n}`, path.join(gd, sub, n));
-  for (const w of listDirs(path.join(gd, 'worktrees'))) {
-    const wd = path.join(gd, 'worktrees', w);
-    put(common, `worktrees/${w}/config.worktree`, path.join(wd, 'config.worktree'));
-    for (const n of listFiles(path.join(wd, 'info'))) put(common, `worktrees/${w}/info/${n}`, path.join(wd, 'info', n));
-  }
+  put(common, 'objects/info/alternates', path.join(gd, 'objects', 'info', 'alternates'));
+  putDir(common, '', gd);
+  for (const w of listDirs(path.join(gd, 'worktrees'))) putDir(common, `worktrees/${w}/`, path.join(gd, 'worktrees', w), { hooks: false });
   if (laneDir) {
     const dotgit = path.join(laneDir, '.git');
     put(own, '.git', dotgit);
-    let target = null;
-    try { target = /^gitdir:\s*(.+)\s*$/m.exec(fs.readFileSync(dotgit, 'utf8'))?.[1] ?? null; } catch { /* not a file */ }
+    const target = readGitFile(dotgit);
     if (target) {
-      for (const n of ['config.worktree', 'commondir', 'gitdir']) put(own, `gitdir/${n}`, path.join(target, n));
-      for (const n of listFiles(path.join(target, 'info'))) put(own, `gitdir/info/${n}`, path.join(target, 'info', n));
-      for (const n of listFiles(path.join(target, 'hooks'))) put(own, `gitdir/hooks/${n}`, path.join(target, 'hooks', n));
+      const abs = path.resolve(laneDir, target);
+      for (const n of ['commondir', 'gitdir']) put(own, `gitdir/${n}`, path.join(abs, n));
+      putDir(own, 'gitdir/', abs);
     }
   }
   return { common, own };
+}
+
+// Config sections and keys that make git run programs, redirect it, or alter credentials or attributes.
+const BAD_SECTIONS = new Set(['include', 'includeif', 'url', 'filter', 'credential', 'gpg']);
+const BAD_KEYS = { core: new Set(['sshcommand', 'fsmonitor', 'hookspath']), extensions: new Set(['worktreeconfig']) };
+
+/** Problems that make an unattended run unsafe in this shared git dir (empty list = fine). */
+export function auditGitDir(repoDir) {
+  const problems = [];
+  const gd = commonDirOf(repoDir);
+  let section = '';
+  let text = '';
+  try { text = fs.readFileSync(path.join(gd, 'config'), 'utf8'); } catch { problems.push('cannot read the shared git config'); }
+  for (const line of text.split(/\r?\n/)) {
+    const h = /^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"[^"]*")?\s*\]\s*(.*)$/.exec(line);
+    if (h) {
+      section = h[1].toLowerCase();
+      if (BAD_SECTIONS.has(section)) problems.push(`config has a [${section}] section`);
+      const rest = /^([A-Za-z][A-Za-z0-9-]*)\s*=/.exec(h[2]);
+      if (rest && BAD_KEYS[section]?.has(rest[1].toLowerCase())) problems.push(`config sets ${section}.${rest[1]}`);
+      continue;
+    }
+    const k = /^\s*([A-Za-z][A-Za-z0-9-]*)\s*(=|$)/.exec(line);
+    if (k && BAD_KEYS[section]?.has(k[1].toLowerCase())) problems.push(`config sets ${section}.${k[1]}`);
+  }
+  if (fs.existsSync(path.join(gd, 'info', 'attributes'))) problems.push('info/attributes exists');
+  for (const n of listFiles(path.join(gd, 'hooks'))) if (!n.endsWith('.sample')) problems.push(`hooks/${n} exists`);
+  if (fs.existsSync(path.join(gd, 'config.worktree'))) problems.push('config.worktree exists');
+  for (const w of listDirs(path.join(gd, 'worktrees'))) {
+    if (fs.existsSync(path.join(gd, 'worktrees', w, 'config.worktree'))) problems.push(`worktrees/${w}/config.worktree exists`);
+  }
+  return problems;
 }
 
 /** Labels that differ between two snapshot maps (added, removed or changed). */
@@ -136,6 +189,21 @@ export function createGit({ exec = defaultExec, remoteUrl = null } = {}) {
       if (!url) throw new GitError('remote.origin.url is not set');
       pinnedRemote = url;
       return url;
+    },
+
+    /**
+     * Startup audit: the pinned fetch URL and any remote.origin.pushurl must be github.com/<slug>, and the shared git
+     * dir must hold none of the config, hooks or attribute files that change what git runs. Returns the problems.
+     */
+    async auditRepo(repoDir, slug) {
+      const problems = auditGitDir(repoDir);
+      const esc = slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const ok = new RegExp(`^(?:https://(?:[^@/]+@)?github\\.com/|git@github\\.com:|ssh://git@github\\.com/)${esc}(?:\\.git)?/?$`, 'i');
+      const url = pinnedRemote ?? (await git(repoDir, ['config', '--get', 'remote.origin.url'], { allowFail: true })).stdout.trim();
+      if (!ok.test(url)) problems.push(`remote.origin.url ${url || '(unset)'} is not github.com/${slug}`);
+      const push = (await git(repoDir, ['config', '--get-all', 'remote.origin.pushurl'], { allowFail: true })).stdout.trim();
+      for (const u of push.split('\n').filter(Boolean)) if (!ok.test(u)) problems.push(`remote.origin.pushurl ${u} is not github.com/${slug}`);
+      return problems;
     },
 
     async fetch(repoDir, ref) {
