@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE full-backup-content [
+  <!ENTITY xxe SYSTEM "file:///etc/hostname">
+]>
+<full-backup-content>
+    <exclude domain="root" path="&xxe;" />
+</full-backup-content>

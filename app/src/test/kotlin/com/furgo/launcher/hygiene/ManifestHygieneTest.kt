@@ -8,7 +8,8 @@ import org.junit.Test
 /** REQ-SYS-030; ADR-0003 points 2a and 4. */
 class ManifestHygieneTest {
     private val moduleDir = File(checkNotNull(System.getProperty("hygiene.moduleDir")))
-    private val mainXml = File(moduleDir, "src/main/res/xml")
+    private val srcDir = File(moduleDir, "src")
+    private val mainXml = File(srcDir, "main/res/xml")
     private val fixtures = File(moduleDir, "src/test/resources/hygiene")
 
     private fun merged(variant: String) = File(
@@ -20,8 +21,10 @@ class ManifestHygieneTest {
     private fun fixture(name: String, release: Boolean = false): List<Violation> {
         val dir = File(fixtures, name)
         assertTrue("missing fixture $name", File(dir, "AndroidManifest.xml").isFile)
-        return ManifestHygieneChecker(listOf(File(dir, "res/xml"), File(fixtures, "clean/res/xml")))
-            .check(File(dir, "AndroidManifest.xml"), release)
+        return ManifestHygieneChecker(
+            listOf(File(dir, "res/xml"), File(fixtures, "clean/res/xml")),
+            File(dir, "src"),
+        ).check(File(dir, "AndroidManifest.xml"), release)
     }
 
     private fun assertFails(name: String, rule: Rule, release: Boolean = false) {
@@ -31,13 +34,13 @@ class ManifestHygieneTest {
 
     @Test
     fun cleanDebugManifestPasses() {
-        val v = ManifestHygieneChecker(listOf(mainXml)).check(merged("debug"), release = false)
+        val v = ManifestHygieneChecker(listOf(mainXml), srcDir).check(merged("debug"), release = false)
         assertEquals(emptyList<Violation>(), v)
     }
 
     @Test
     fun cleanReleaseManifestPasses() {
-        val v = ManifestHygieneChecker(listOf(mainXml)).check(merged("release"), release = true)
+        val v = ManifestHygieneChecker(listOf(mainXml), srcDir).check(merged("release"), release = true)
         assertEquals(emptyList<Violation>(), v)
     }
 
@@ -75,7 +78,7 @@ class ManifestHygieneTest {
     fun userCaInBaseConfigFails() = assertFails("user_ca_base", Rule.USER_CA_OUTSIDE_DEBUG)
 
     @Test
-    fun missingNetworkConfigFileFails() = assertFails("network_config_missing", Rule.BACKUP_FILE_MISSING)
+    fun missingNetworkConfigFileFails() = assertFails("network_config_missing", Rule.NETWORK_CONFIG_MISSING)
 
     @Test
     fun missingExtractionRulesFileFails() = assertFails("extraction_file_missing", Rule.BACKUP_FILE_MISSING)
@@ -112,8 +115,53 @@ class ManifestHygieneTest {
 
     @Test
     fun everyRuleHasAFailingFixture() {
-        val covered = fixtures.listFiles { f -> f.isDirectory && f.name != "clean" }!!
-            .flatMap { fixture(it.name, release = true).map { v -> v.rule } }.toSet()
+        val covered = fixtures.listFiles { f ->
+            f.isDirectory && f.name != "clean" && File(f, "AndroidManifest.xml").isFile
+        }!!.flatMap { fixture(it.name, release = true).map { v -> v.rule } }.toSet()
         assertEquals(Rule.entries.toSet(), covered)
+    }
+
+    @Test
+    fun missingNetworkConfigHasItsOwnRule() = assertFails("network_config_missing", Rule.NETWORK_CONFIG_MISSING)
+
+    @Test
+    fun includeAtRootOfExtractionRulesFails() = assertFails("extraction_include_root", Rule.EXTRACTION_INCLUDE)
+
+    @Test
+    fun duplicateExtractionSectionFails() =
+        assertFails("extraction_duplicate_cloud", Rule.EXTRACTION_SECTION_DUPLICATE)
+
+    @Test
+    fun releaseSourceSetOverlayFails() = assertFails("shadow_release_overlay", Rule.SHADOWED_XML_RESOURCE)
+
+    @Test
+    fun qualifierDirOverlayFails() = assertFails("shadow_qualifier_dir", Rule.SHADOWED_XML_RESOURCE)
+
+    @Test
+    fun doctypeIsRejectedWithoutReadingFiles() {
+        val v = fixture("xml_doctype")
+        assertEquals(setOf(Rule.XML_REJECTED), v.map { it.rule }.toSet())
+        assertTrue(v.none { it.detail.contains("SENTINEL") })
+    }
+
+    @Test
+    fun nonDebugVariantIsTreatedAsRelease() {
+        val variants = ManifestHygieneChecker.variants(File(fixtures, "variant_bench/merged_manifests"))
+        assertEquals(setOf("bench"), variants.keys)
+        assertTrue(ManifestHygieneChecker.isRelease("bench"))
+        val v = ManifestHygieneChecker(listOf(File(fixtures, "clean/res/xml")))
+            .check(variants.getValue("bench"), ManifestHygieneChecker.isRelease("bench"))
+        assertEquals(setOf(Rule.DEBUGGABLE_RELEASE), v.map { it.rule }.toSet())
+    }
+
+    @Test
+    fun everyBuiltVariantPasses() {
+        val variants = ManifestHygieneChecker.variants(File(moduleDir, "build/intermediates/merged_manifests"))
+        assertTrue("debug and release must be merged", variants.keys.containsAll(listOf("debug", "release")))
+        for ((name, manifest) in variants) {
+            val v = ManifestHygieneChecker(listOf(mainXml), srcDir)
+                .check(manifest, ManifestHygieneChecker.isRelease(name))
+            assertEquals("variant $name", emptyList<Violation>(), v)
+        }
     }
 }

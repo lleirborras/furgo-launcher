@@ -78,7 +78,7 @@ output-metadata.json  402B
 
 ## Manifest hygiene (T-004)
 
-`ManifestHygieneTest` (`app/src/test/kotlin/com/furgo/launcher/hygiene/`) reads the merged debug and release manifests from `app/build/intermediates/merged_manifests/` and the xml files they reference. The `Test` tasks depend on `processDebugManifest` and `processReleaseManifest`. Planted failures live in `app/src/test/resources/hygiene/<case>/`; the `clean` case supplies the xml files that other cases do not override.
+`ManifestHygieneTest` (`app/src/test/kotlin/com/furgo/launcher/hygiene/`) reads the merged manifest of every variant under `app/build/intermediates/merged_manifests/` (every variant except `debug` is checked as release) and the xml files they reference from `app/src/main/res/xml`. It does not read the merged or packaged resources; instead it fails when any other `app/src/*/res/xml*` dir (another source set or a qualifier such as `xml-v24`) holds a file with a referenced name. The `Test` tasks depend on each variant's `process<Variant>Manifest` and treat `app/src/*/res/xml*` as inputs. XML is parsed with DOCTYPE, external entities and XInclude disabled. Planted failures live in `app/src/test/resources/hygiene/<case>/`; the `clean` case supplies the xml files that other cases do not override.
 
 ```
 $ ./gradlew :app:processReleaseManifest

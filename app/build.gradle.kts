@@ -31,12 +31,19 @@ dependencies {
     testImplementation(libs.junit)
 }
 
+// Every variant's merged manifest is built before the hygiene test reads it.
+androidComponents {
+    onVariants { variant ->
+        val manifestTask = "process${variant.name.replaceFirstChar { it.uppercase() }}Manifest"
+        tasks.withType<Test>().configureEach { dependsOn(manifestTask) }
+    }
+}
+
 tasks.withType<Test>().configureEach {
-    dependsOn("processDebugManifest", "processReleaseManifest")
     systemProperty("hygiene.moduleDir", projectDir.absolutePath)
     // The hygiene test reads these files by path, so Gradle must see them as inputs.
     inputs.files(
         layout.buildDirectory.dir("intermediates/merged_manifests"),
-        layout.projectDirectory.dir("src/main/res/xml"),
+        fileTree(layout.projectDirectory.dir("src")) { include("*/res/xml*/**") },
     ).withPropertyName("hygieneInputs").withPathSensitivity(PathSensitivity.RELATIVE)
 }
