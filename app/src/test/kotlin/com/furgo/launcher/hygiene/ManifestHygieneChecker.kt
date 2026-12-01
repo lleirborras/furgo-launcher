@@ -30,6 +30,9 @@ enum class Rule {
     RESOURCE_UNRESOLVED,
     EXTRACTION_SECTION_UNKNOWN,
     XML_FOREIGN_NAMESPACE,
+    XML_ROOT_UNEXPECTED,
+    ANDROID_NS_ATTRIBUTE,
+    OVERLAYABLE_RESOURCE,
 }
 
 data class Violation(val rule: Rule, val detail: String)
@@ -74,25 +77,25 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
             out += Violation(Rule.ALLOW_BACKUP, "no <application> element")
             return null
         }
-        if (attr(app, "allowBackup") != "false") {
-            out += Violation(Rule.ALLOW_BACKUP, "android:allowBackup is ${attr(app, "allowBackup")}")
+        if (flag(app, ANDROID_NS, "allowBackup") != "false") {
+            out += Violation(Rule.ALLOW_BACKUP, "android:allowBackup is ${flag(app, ANDROID_NS, "allowBackup")}")
         }
-        if (attr(app, "usesCleartextTraffic") != "false") {
+        if (flag(app, ANDROID_NS, "usesCleartextTraffic") != "false") {
             out += Violation(
                 Rule.CLEARTEXT_MANIFEST,
-                "android:usesCleartextTraffic is ${attr(app, "usesCleartextTraffic")}",
+                "android:usesCleartextTraffic is ${flag(app, ANDROID_NS, "usesCleartextTraffic")}",
             )
         }
-        if (release && app.hasAttributeNS(ANDROID_NS, "debuggable") && attr(app, "debuggable") != "false") {
-            out += Violation(Rule.DEBUGGABLE_RELEASE, "release manifest sets android:debuggable=${attr(app, "debuggable")}")
+        if (release && app.hasAttributeNS(ANDROID_NS, "debuggable") && flag(app, ANDROID_NS, "debuggable") != "false") {
+            out += Violation(Rule.DEBUGGABLE_RELEASE, "release manifest sets android:debuggable=${flag(app, ANDROID_NS, "debuggable")}")
         }
         val names = mutableSetOf<String>()
         resolve(app, "networkSecurityConfig", Rule.NETWORK_CONFIG_MISSING, names, out)
-            .forEach { checkNetwork(it, out) }
+            .forEach { expectRoot(it, "network-security-config", out); checkNetwork(it, out) }
         resolve(app, "dataExtractionRules", Rule.BACKUP_FILE_MISSING, names, out)
-            .forEach { checkExtraction(it, out) }
+            .forEach { expectRoot(it, "data-extraction-rules", out); checkExtraction(it, out) }
         resolve(app, "fullBackupContent", Rule.BACKUP_FILE_MISSING, names, out)
-            .forEach { checkFullBackup(it, out) }
+            .forEach { expectRoot(it, "full-backup-content", out); checkFullBackup(it, out) }
         return names
     }
 
@@ -164,7 +167,7 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
 
     private fun checkNamespaces(root: Element, out: MutableList<Violation>) {
         for (el in listOf(root) + descendants(root)) {
-            if (el.namespaceURI != null && el.namespaceURI != ANDROID_NS) {
+            if (el.namespaceURI != null) {
                 out += Violation(Rule.XML_FOREIGN_NAMESPACE, "element ${el.tagName} in ${el.namespaceURI}")
             }
             for (i in 0 until el.attributes.length) {
@@ -174,7 +177,9 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
                     if (a.nodeValue != ANDROID_NS && a.nodeValue != TOOLS_NS) {
                         out += Violation(Rule.XML_FOREIGN_NAMESPACE, "declaration ${a.nodeName}=${a.nodeValue}")
                     }
-                } else if (ns != null && ns != ANDROID_NS) {
+                } else if (ns == ANDROID_NS) {
+                    out += Violation(Rule.ANDROID_NS_ATTRIBUTE, "android-namespace attribute ${a.nodeName} on <${local(el)}>")
+                } else if (ns != null) {
                     out += Violation(Rule.XML_FOREIGN_NAMESPACE, "attribute ${a.nodeName} in $ns")
                 }
             }
@@ -183,20 +188,26 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
 
     private fun local(el: Node): String = el.localName ?: el.nodeName
 
+    private fun expectRoot(root: Element, name: String, out: MutableList<Violation>) {
+        if (local(root) != name || root.namespaceURI != null) {
+            out += Violation(Rule.XML_ROOT_UNEXPECTED, "root is <${root.tagName}> in ${root.namespaceURI}, expected <$name>")
+        }
+    }
+
     private fun checkNetwork(config: Element, out: MutableList<Violation>) {
         val base = children(config, "base-config").firstOrNull()
-        if (base == null || attr(base, "cleartextTrafficPermitted", namespaced = false) != "false") {
+        if (base == null || flag(base, null, "cleartextTrafficPermitted") != "false") {
             out += Violation(Rule.CLEARTEXT_CONFIG, "base-config lacks cleartextTrafficPermitted=\"false\"")
         }
         for (el in descendants(config)) {
             if (local(el) in setOf("base-config", "domain-config") &&
-                el.hasAttribute("cleartextTrafficPermitted") &&
-                attr(el, "cleartextTrafficPermitted", namespaced = false) != "false"
+                el.hasAttributeNS(null, "cleartextTrafficPermitted") &&
+                flag(el, null, "cleartextTrafficPermitted") != "false"
             ) {
                 out += Violation(Rule.CLEARTEXT_CONFIG, "<${local(el)}> cleartextTrafficPermitted is not false")
             }
             if (local(el) == "certificates" && !insideDebugOverrides(el)) {
-                val src = attr(el, "src", namespaced = false)
+                val src = plain(el, "src")
                 if (src != "system") out += Violation(Rule.USER_CA_OUTSIDE_DEBUG, "certificates src=$src")
             }
         }
@@ -230,8 +241,8 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
 
     private fun checkExcludes(section: Element, label: String, rule: Rule, out: MutableList<Violation>) {
         val excluded = descendants(section)
-            .filter { local(it) == "exclude" && attr(it, "path", namespaced = false) == "." }
-            .mapNotNull { attr(it, "domain", namespaced = false) }
+            .filter { local(it) == "exclude" && plain(it, "path") == "." }
+            .mapNotNull { plain(it, "domain") }
             .toSet()
         for (domain in DOMAINS - excluded) {
             out += Violation(rule, "$label lacks <exclude domain=\"$domain\" path=\".\"/>")
@@ -258,13 +269,27 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
     private fun descendants(parent: Element): List<Element> =
         elements(parent).flatMap { listOf(it) + descendants(it) }
 
-    private fun attr(el: Element, name: String, namespaced: Boolean = true): String? {
-        val v = if (namespaced) el.getAttributeNS(ANDROID_NS, name) else el.getAttribute(name)
-        return v.takeIf { it.isNotEmpty() }
+    /** An android-namespace attribute. */
+    private fun attr(el: Element, name: String): String? =
+        el.getAttributeNS(ANDROID_NS, name).takeIf { it.isNotEmpty() }
+
+    /** A no-namespace attribute, the only kind the platform reads from the rule files. */
+    private fun plain(el: Element, name: String): String? =
+        el.getAttributeNS(null, name).takeIf { it.isNotEmpty() }
+
+    /**
+     * A boolean attribute. From the packaged resources, an attribute that is only a string (no
+     * compiled boolean) is ignored by the platform, so it reads as `<string:...>` and never as `false`.
+     */
+    private fun flag(el: Element, ns: String?, name: String): String? {
+        val a = el.getAttributeNodeNS(ns, name) ?: return null
+        if (a.getUserData(STRING_ONLY) == true) return "<string:${a.value}>"
+        return a.value.takeIf { it.isNotEmpty() }
     }
 
     companion object {
         const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+        const val STRING_ONLY = "hygiene.stringOnly"
         const val TOOLS_NS = "http://schemas.android.com/tools"
         const val XMLNS_NS = "http://www.w3.org/2000/xmlns/"
         val DOMAINS = listOf(

@@ -99,8 +99,9 @@ class ManifestHygieneTest {
         val covered = fixtures.listFiles { f ->
             f.isDirectory && f.name != "clean" && File(f, "AndroidManifest.xml").isFile
         }!!.flatMap { fixture(it.name, release = true).map { v -> v.rule } }.toSet()
-        // RESOURCE_UNRESOLVED needs aapt2 dump text, so brokenAliasIsUnresolved covers it.
-        assertEquals(Rule.entries.toSet() - Rule.RESOURCE_UNRESOLVED, covered)
+        // RESOURCE_UNRESOLVED and OVERLAYABLE_RESOURCE come from the resource table, which only
+        // proto fixtures can express; see aliasInPackagedTableIsRejected and overlayableResourceIsRejected.
+        assertEquals(Rule.entries.toSet() - Rule.RESOURCE_UNRESOLVED - Rule.OVERLAYABLE_RESOURCE, covered)
     }
 
     @Test
@@ -135,7 +136,6 @@ class ManifestHygieneTest {
     @Test
     fun testSourceSetsAreNotScanned() = assertEquals(emptyList<Violation>(), fixture("shadow_test_source_set"))
 
-
     @Test
     fun debuggableWithOddCaseOrWhitespaceFails() {
         assertFails("debuggable_release_spaced", Rule.DEBUGGABLE_RELEASE, release = true)
@@ -160,7 +160,6 @@ class ManifestHygieneTest {
 
     @Test
     fun prefixedAttributeIsForeign() = assertFails("foreign_ns_attribute", Rule.XML_FOREIGN_NAMESPACE)
-
 
     private fun proto(name: String) = ProtoApk.open(File(fixtures, "proto/$name.pb.ap_"))
 
@@ -385,18 +384,175 @@ class ManifestHygieneTest {
         }
     }
 
+    private fun excludesWith(vararg rootAttrs: ByteArray) = listOf(
+        PbW.el("exclude", attrs = rootAttrs.toList()),
+    ) + ManifestHygieneChecker.DOMAINS.drop(1).map { d ->
+        PbW.el("exclude", attrs = listOf(PbW.attr("domain", value = d), PbW.attr("path", value = ".")))
+    }
+
+    private fun permutations(items: List<ByteArray>): List<List<ByteArray>> =
+        if (items.size <= 1) listOf(items)
+        else items.indices.flatMap { i -> permutations(items.filterIndexed { j, _ -> j != i }).map { listOf(items[i]) + it } }
+
     @Test
-    fun releaseFlagComesFromTheBuildType() {
-        assertEquals(false, Variant.parse("freeDebug", "false|/m|/a").release)
-        assertEquals(true, Variant.parse("paidRelease", "true|/m|/a").release)
+    fun androidNamespacedPathCannotStandInForThePlainOne() {
+        val domain = PbW.attr("domain", value = "root")
+        val plain = PbW.attr("path", value = "x")
+        val android = PbW.androidAttr("path", value = ".")
+        val padding = listOf(PbW.attr("q", value = "1"), PbW.attr("r", value = "1"))
+        for (order in permutations(listOf(domain, plain, android) + padding)) {
+            val doc = PbW.el(
+                "data-extraction-rules",
+                children = listOf(
+                    PbW.el("cloud-backup", children = excludesWith(*order.toTypedArray())),
+                    PbW.el("device-transfer", children = excludes()),
+                ),
+            )
+            val rules = rules(packaged(proto("clean-release").with(extractionPath, doc), true))
+            assertEquals(setOf(Rule.EXTRACTION_EXCLUDE_MISSING, Rule.ANDROID_NS_ATTRIBUTE), rules)
+        }
+    }
+
+    @Test
+    fun stringOnlyBooleanIsNotFalse() {
+        val stringFalse = PbW.attr("cleartextTrafficPermitted", value = "false")
+        val apk = proto("clean-release").with(
+            nscPath,
+            nscDoc(PbW.el("base-config", attrs = listOf(stringFalse), children = listOf(anchors(cert("system")))), debugOverrides),
+        )
+        assertEquals(setOf(Rule.CLEARTEXT_CONFIG), rules(packaged(apk, true)))
+        val manifest = proto("clean-release").with(
+            "AndroidManifest.xml",
+            application(cleartext = PbW.androidAttr("usesCleartextTraffic", value = "false")),
+        )
+        assertEquals(setOf(Rule.CLEARTEXT_MANIFEST), rules(packaged(manifest, true)))
+        val debuggable = proto("clean-release").with("AndroidManifest.xml", application(debuggable = null))
+        assertEquals(emptyList<Violation>(), packaged(debuggable, true))
+    }
+
+    @Test
+    fun compiledItemOfAnotherKindIsNotFalse() {
+        val odd = PbW.len(4, PbW.str(2, "cleartextTrafficPermitted"), PbW.str(3, "false"), PbW.len(6, PbW.len(7, PbW.vi(6, 0))))
+        val apk = proto("clean-release").with(
+            nscPath,
+            nscDoc(PbW.el("base-config", attrs = listOf(odd), children = listOf(anchors(cert("system")))), debugOverrides),
+        )
+        assertEquals(setOf(Rule.CLEARTEXT_CONFIG), rules(packaged(apk, true)))
+    }
+
+    @Test
+    fun rootElementMustBeExactlyTheExpectedOne() {
+        val nsc = proto("clean-release").with(nscPath, PbW.el("network-security-configz", children = listOf(base(), debugOverrides)))
+        assertEquals(setOf(Rule.XML_ROOT_UNEXPECTED), rules(packaged(nsc, true)))
+        val extraction = proto("clean-release").with(
+            extractionPath,
+            PbW.el("data-extraction-rulez", children = listOf(PbW.el("cloud-backup", children = excludes()), PbW.el("device-transfer", children = excludes()))),
+        )
+        assertEquals(setOf(Rule.XML_ROOT_UNEXPECTED), rules(packaged(extraction, true)))
+        val namespaced = proto("clean-release").with(
+            extractionPath,
+            PbW.el(
+                "data-extraction-rules",
+                ns = "urn:z",
+                children = listOf(PbW.el("cloud-backup", children = excludes()), PbW.el("device-transfer", children = excludes())),
+            ),
+        )
+        assertEquals(setOf(Rule.XML_ROOT_UNEXPECTED, Rule.XML_FOREIGN_NAMESPACE), rules(packaged(namespaced, true)))
+    }
+
+    @Test
+    fun overlayableResourceIsRejected() {
+        val apk = proto("clean-release").with(
+            "resources.pb",
+            PbW.table(
+                listOf(
+                    Triple(0, "backup_rules", listOf(PbW.fileValue("res/xml/backup_rules.xml"))),
+                    Triple(1, "data_extraction_rules", listOf(PbW.fileValue(extractionPath))),
+                    Triple(2, "network_security_config", listOf(PbW.fileValue(nscPath))),
+                ),
+                overlayable = setOf(2),
+            ),
+        )
+        assertEquals(setOf(Rule.OVERLAYABLE_RESOURCE), rules(packaged(apk, true)))
+    }
+
+    @Test
+    fun knownFieldWithWrongWireTypeAndRepeatedSingularFieldAreRejected() {
+        val wrongWire = PbW.vi(3, 1) // element name sent as a varint
+        val repeated = PbW.str(3, "a") + PbW.str(3, "b")
+        for (bytes in listOf(PbW.len(1, wrongWire), PbW.len(1, repeated))) {
+            try {
+                XmlProto.decode(bytes)
+                org.junit.Assert.fail("expected ProtoException")
+            } catch (e: ProtoException) {
+                assertTrue(e.message!!, e.message!!.contains("wire type") || e.message!!.contains("repeated"))
+            }
+        }
+    }
+
+    @Test
+    fun excessiveDepthAndInvalidUtf8AreRejected() {
+        var deep = PbW.el("e")
+        repeat(70) { deep = PbW.el("e", children = listOf(deep)) }
+        try {
+            XmlProto.decode(deep)
+            org.junit.Assert.fail("expected ProtoException")
+        } catch (e: ProtoException) {
+            assertTrue(e.message!!.contains("too deep"))
+        }
+        val badUtf8 = PbW.len(1, PbW.len(3, byteArrayOf(0xff.toByte(), 0xfe.toByte())))
+        try {
+            XmlProto.decode(badUtf8)
+            org.junit.Assert.fail("expected a decoding failure")
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            // fail closed: checkPackaged and ApkResources turn any exception into XML_REJECTED
+        }
+    }
+
+    @Test
+    fun androidNamespaceAttributeInRuleFileFails() = assertFails("android_ns_attribute", Rule.ANDROID_NS_ATTRIBUTE)
+
+    @Test
+    fun androidPathNextToPlainPathFails() {
+        val rules = rules(fixture("android_path_instead_of_plain"))
+        assertEquals(setOf(Rule.FULL_BACKUP_EXCLUDE_MISSING, Rule.ANDROID_NS_ATTRIBUTE), rules)
+    }
+
+    @Test
+    fun wrongRootElementInRuleFileFails() {
+        assertFails("root_unexpected_extraction", Rule.XML_ROOT_UNEXPECTED)
+        assertFails("root_unexpected_backup", Rule.XML_ROOT_UNEXPECTED)
+        val namespaced = rules(fixture("root_namespaced"))
+        assertEquals(setOf(Rule.XML_ROOT_UNEXPECTED, Rule.XML_FOREIGN_NAMESPACE), namespaced)
+    }
+
+    @Test
+    fun variantSettingsAreReadStrictly() {
+        val props = mapOf(
+            "hygiene.variant.freeDebug.release" to "false",
+            "hygiene.variant.freeDebug.manifest" to "/a;b|c/m.xml",
+            "hygiene.variant.freeDebug.resources" to "/a;b|c/r.ap_",
+        )
+        val v = Variant.read("freeDebug", props::get)
+        assertEquals(false, v.release)
+        assertEquals("/a;b|c/m.xml", v.manifest)
+        for (bad in listOf("yes", "True", "", "1")) {
+            try {
+                Variant.read("freeDebug", (props + ("hygiene.variant.freeDebug.release" to bad))::get)
+                org.junit.Assert.fail("expected a failure for release=$bad")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message!!.contains("true or false"))
+            }
+        }
     }
 
     /** End to end on the real build: every variant AGP reports, with its packaged manifest and resources. */
     @Test
     fun everyBuiltVariantPasses() {
-        val variants = System.getProperties().stringPropertyNames()
-            .filter { it.startsWith("hygiene.variant.") }.sorted()
-            .map { Variant.parse(it.removePrefix("hygiene.variant."), checkNotNull(System.getProperty(it))) }
+        val names = System.getProperties().stringPropertyNames()
+            .filter { it.startsWith("hygiene.variant.") && it.endsWith(".release") }
+            .map { it.removePrefix("hygiene.variant.").removeSuffix(".release") }.sorted()
+        val variants = names.map { Variant.read(it, System::getProperty) }
         assertTrue("a release and a non-release variant must be reported", variants.any { it.release } && variants.any { !it.release })
         val aapt2 = Aapt2.locate(System.getProperty("hygiene.aapt2"))
         val failures = variants.associate { variant ->
@@ -411,12 +567,17 @@ class ManifestHygieneTest {
     }
 }
 
-/** One variant as passed by `androidComponents.onVariants`: `<release>|<merged manifest>|<linked .ap_>`. */
+/** One variant as passed by `androidComponents.onVariants`, one system property per setting. */
 data class Variant(val name: String, val release: Boolean, val manifest: String, val resources: String) {
     companion object {
-        fun parse(name: String, value: String): Variant {
-            val (release, manifest, resources) = value.split('|')
-            return Variant(name, release == "true", manifest, resources)
+        fun read(name: String, get: (String) -> String?): Variant {
+            fun value(key: String) = requireNotNull(get("hygiene.variant.$name.$key")) { "missing hygiene.variant.$name.$key" }
+            val release = when (val token = value("release")) {
+                "true" -> true
+                "false" -> false
+                else -> throw IllegalArgumentException("hygiene.variant.$name.release must be true or false, was '$token'")
+            }
+            return Variant(name, release, value("manifest"), value("resources"))
         }
     }
 }

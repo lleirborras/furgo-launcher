@@ -53,7 +53,9 @@ androidComponents {
             jvmArgumentProviders.add(
                 CommandLineArgumentProvider {
                     listOf(
-                        "-Dhygiene.variant.$name=$release|${manifest.get().asFile.absolutePath}|${resources.get().asFile.absolutePath}",
+                        "-Dhygiene.variant.$name.release=$release",
+                        "-Dhygiene.variant.$name.manifest=${manifest.get().asFile.absolutePath}",
+                        "-Dhygiene.variant.$name.resources=${resources.get().asFile.absolutePath}",
                     )
                 },
             )
@@ -65,7 +67,9 @@ androidComponents {
 val aapt2 = androidComponents.sdkComponents.aapt2.flatMap { it.executable }
 
 tasks.withType<Test>().configureEach {
-    systemProperty("hygiene.moduleDir", projectDir.absolutePath)
+    // Not a task input (the absolute path would defeat relative path sensitivity); the files read are declared below.
+    val moduleDir = projectDir.absolutePath
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dhygiene.moduleDir=$moduleDir") })
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
             listOf("-Dhygiene.aapt2=${aapt2.get().asFile.absolutePath}")

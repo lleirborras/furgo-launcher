@@ -1,5 +1,6 @@
 package com.furgo.launcher.hygiene
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -52,6 +53,9 @@ class ApkResources(private val apk: ProtoApk) : XmlResources {
         if (matches.isEmpty()) return null
         val entry = matches.singleOrNull()
         val config = entry?.configs?.singleOrNull()
+        if (entry != null && entry.overlayable) {
+            out += Violation(Rule.OVERLAYABLE_RESOURCE, "$ref is overlayable, so a runtime overlay could replace it")
+        }
         if (entry == null || config == null || config.qualified || config.file == null || config.fileType != PROTO_XML) {
             out += Violation(
                 Rule.RESOURCE_UNRESOLVED,
@@ -125,18 +129,30 @@ object Pb {
 
     private val EMPTY = ByteArray(0)
 
-    fun List<PbField>.last(n: Int, wire: Int): PbField? = lastOrNull { it.number == n && it.wire == wire }
+    /** Fields numbered [n]; a known field with another wire type is malformed. */
+    private fun List<PbField>.of(n: Int, wire: Int): List<PbField> {
+        val all = filter { it.number == n }
+        if (all.any { it.wire != wire }) throw ProtoException("field $n has an unexpected wire type")
+        return all
+    }
 
-    fun List<PbField>.str(n: Int): String? = last(n, 2)?.let { f ->
+    /** The one occurrence of a singular field; a repeated singular field is malformed. */
+    fun List<PbField>.single(n: Int, wire: Int): PbField? {
+        val all = of(n, wire)
+        if (all.size > 1) throw ProtoException("field $n is repeated")
+        return all.firstOrNull()
+    }
+
+    fun List<PbField>.str(n: Int): String? = single(n, 2)?.let { f ->
         Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(f.bytes)).toString()
     }
 
-    fun List<PbField>.msg(n: Int): List<PbField>? = last(n, 2)?.let { parse(it.bytes) }
+    fun List<PbField>.msg(n: Int): List<PbField>? = single(n, 2)?.let { parse(it.bytes) }
 
-    fun List<PbField>.msgs(n: Int): List<List<PbField>> = filter { it.number == n && it.wire == 2 }.map { parse(it.bytes) }
+    fun List<PbField>.msgs(n: Int): List<List<PbField>> = of(n, 2).map { parse(it.bytes) }
 
-    fun List<PbField>.varint(n: Int): Long? = last(n, 0)?.varint
+    fun List<PbField>.varint(n: Int): Long? = single(n, 0)?.varint
 }
 
 /** Decodes aapt2 proto `XmlNode` (Resources.proto) into a DOM tree. */
@@ -166,7 +182,10 @@ object XmlProto {
             val ns = a.str(1).orEmpty()
             val attrName = a.str(2) ?: throw ProtoException("attribute without name")
             if (!seen.add(ns to attrName)) throw ProtoException("duplicate attribute $attrName")
-            el.setAttributeNS(ns.ifEmpty { null }, attrName, attributeValue(a))
+            val (value, stringOnly) = attributeValue(a)
+            val uri = ns.ifEmpty { null }
+            el.setAttributeNS(uri, qualified(ns, attrName), value)
+            if (stringOnly) el.getAttributeNodeNS(uri, attrName).setUserData(ManifestHygieneChecker.STRING_ONLY, true, null)
         }
         for (child in f.msgs(5)) {
             val childEl = child.msg(1)
@@ -176,19 +195,25 @@ object XmlProto {
         el
     }
 
-    /** The compiled item wins over the source string: booleans are read as booleans. */
-    private fun attributeValue(a: List<PbField>): String = with(Pb) {
-        val item = a.msg(6)
-        if (item != null) {
-            item.msg(7)?.varint(8)?.let { return if (it != 0L) "true" else "false" }
-            item.msg(1)?.let { ref ->
-                ref.varint(2)?.let { return "@0x%08x".format(it) }
-                ref.str(3)?.let { return "@$it" }
-            }
-            item.msg(2)?.str(1)?.let { return it }
-            return a.str(3) ?: "<compiled>"
+    private fun qualified(ns: String, name: String) = when (ns) {
+        "" -> name
+        ManifestHygieneChecker.ANDROID_NS -> "android:$name"
+        else -> "n${Integer.toHexString(ns.hashCode())}:$name"
+    }
+
+    /**
+     * The value, and whether it is only a string. The platform reads a boolean attribute from the
+     * compiled item and ignores a string, so a string never counts as `false`.
+     */
+    private fun attributeValue(a: List<PbField>): Pair<String, Boolean> = with(Pb) {
+        val item = a.msg(6) ?: return (a.str(3).orEmpty()) to true
+        item.msg(7)?.varint(8)?.let { return (if (it != 0L) "true" else "false") to false }
+        item.msg(1)?.let { ref ->
+            ref.varint(2)?.let { return "@0x%08x".format(it) to false }
+            ref.str(3)?.let { return "@$it" to false }
         }
-        a.str(3).orEmpty()
+        item.msg(2)?.str(1)?.let { return it to true }
+        "<compiled>" to true
     }
 }
 
@@ -196,7 +221,7 @@ class ResConfig(val qualified: Boolean, val file: String?, val fileType: Long?) 
     fun describe() = (if (qualified) "qualified " else "") + (file?.let { "file $it" } ?: "non-file value")
 }
 
-class ResEntry(val id: Long, val type: String, val name: String, val configs: List<ResConfig>)
+class ResEntry(val id: Long, val type: String, val name: String, val configs: List<ResConfig>, val overlayable: Boolean)
 
 /** Decodes the parts of aapt2 proto `ResourceTable` needed to resolve an xml resource. */
 object ProtoTable {
@@ -212,7 +237,7 @@ object ProtoTable {
                     val configs = entry.msgs(6).map { cv ->
                         val file = cv.msg(2)?.msg(4)?.msg(5)
                         ResConfig(
-                            qualified = cv.last(1, 2)?.bytes?.isNotEmpty() == true,
+                            qualified = cv.single(1, 2)?.bytes?.isNotEmpty() == true,
                             file = file?.str(1),
                             fileType = file?.varint(2) ?: 0L,
                         )
@@ -222,6 +247,7 @@ object ProtoTable {
                         tname,
                         entry.str(2) ?: throw ProtoException("entry without name"),
                         configs,
+                        entry.msg(5) != null,
                     )
                 }
             }
@@ -239,8 +265,31 @@ class ProtoApk(val entries: Map<String, ByteArray>) {
     fun with(name: String, bytes: ByteArray) = ProtoApk(entries + (name to bytes))
 
     companion object {
+        private const val MAX_ENTRIES = 2000
+        private const val MAX_BYTES = 32L * 1024 * 1024
+
+        /** Reads the zip with caps on entry count and total bytes (the input is build output, but be safe). */
         fun open(file: File): ProtoApk = ZipFile(file).use { zip ->
-            ProtoApk(zip.entries().asSequence().filter { !it.isDirectory }.associate { it.name to zip.getInputStream(it).readBytes() })
+            val files = zip.entries().asSequence().filter { !it.isDirectory }.toList()
+            if (files.size > MAX_ENTRIES) throw ProtoException("too many zip entries")
+            var total = 0L
+            ProtoApk(
+                files.associate { entry ->
+                    val bytes = zip.getInputStream(entry).use { input ->
+                        val buffer = ByteArrayOutputStream()
+                        val chunk = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(chunk)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_BYTES) throw ProtoException("zip is too large")
+                            buffer.write(chunk, 0, n)
+                        }
+                        buffer.toByteArray()
+                    }
+                    entry.name to bytes
+                },
+            )
         }
     }
 }

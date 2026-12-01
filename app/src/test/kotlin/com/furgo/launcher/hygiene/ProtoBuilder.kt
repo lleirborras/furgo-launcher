@@ -48,16 +48,13 @@ object PbW {
         *children.map { len(5, it) }.toTypedArray(),
     )
 
-    /** The root `XmlNode` is the element wrapped in field 1; [el] already returns that wrapping. */
-    fun document(root: ByteArray): ByteArray = root
-
     fun androidAttr(name: String, value: String? = null, bool: Boolean? = null, ref: Long? = null) =
         attr(name, ManifestHygieneChecker.ANDROID_NS, value, bool, ref)
 
     /** A `resources.pb` with one package 0x7f and one xml type; each entry is (entry id, name, config values). */
-    fun table(entries: List<Triple<Int, String, List<ByteArray>>>): ByteArray {
+    fun table(entries: List<Triple<Int, String, List<ByteArray>>>, overlayable: Set<Int> = emptySet()): ByteArray {
         val xmlEntries = entries.map { (id, name, configs) ->
-            len(3, len(1, vi(1, id.toLong())), str(2, name), *configs.map { len(6, it) }.toTypedArray())
+            len(3, len(1, vi(1, id.toLong())), str(2, name), *(if (id in overlayable) arrayOf(len(5)) else emptyArray()), *configs.map { len(6, it) }.toTypedArray())
         }
         return len(2, len(1, vi(1, 127)), str(2, "com.furgo.launcher"), len(3, len(1, vi(1, 1)), str(2, "xml"), *xmlEntries.toTypedArray()))
     }
