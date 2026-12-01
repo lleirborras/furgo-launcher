@@ -107,7 +107,7 @@ class ApkSizeCheckTest {
 
     private fun assertRejected(why: String, text: String, column: Int = 2) {
         val e = runCatching { budgetMb(text, column) }.exceptionOrNull()
-        assertTrue("$why must be rejected", e is IllegalStateException)
+        assertTrue("$why must be rejected with IllegalStateException, got $e", e is IllegalStateException)
     }
 
     @Test fun nfrParserAcceptsPlainRowsAndEscapedPipes() {
@@ -125,6 +125,9 @@ class ApkSizeCheckTest {
         assertRejected("draft text in the target cell", goodRow.replace("15 MB", "15 MB (draft said at most 50 MB)"))
         assertRejected("real row only inside a comment", "<!--\n$goodRow\n-->\n")
         assertRejected("no row", "nothing here")
+        listOf("&#52;", "<b>", "[x](y)", "\"", "'", "`", "١").forEach {
+            assertRejected("'$it' in the target cell", goodRow.replace("(separate", "$it (separate"))
+        }
     }
 
     @Test fun eachScriptApplicationMeasuresItsOwnApk() {
@@ -147,7 +150,7 @@ class ApkSizeCheckTest {
         assertEquals(listOf("apk.maxBytes=$realBudget"), entries)
     }
 
-    @Test fun everyRealCheckTaskIsWiredAndReadsItsOwnVariantApkAndTheRealBudget() {
+    @Test fun realCheckTasksAreWiredAsExpectedAgainstAccidentalBreakage() {
         val wiring = prop("apksize.wiring")
         val tasks = wiring.split("@@").filter { it.isNotBlank() }.map { entry ->
             entry.split("##").associate { it.substringBefore('=') to it.substringAfter('=') }
@@ -159,21 +162,24 @@ class ApkSizeCheckTest {
             val variant = name.removePrefix("check").removeSuffix("ApkSize")
             // Reachable from every way to build the APK.
             listOf("assemble", "package", "check").forEach { assertEquals("$name $it: $t", "true", t.getValue(it)) }
-            // Not skippable from the build script: enabled, no false onlyIf, and the only action is the script's own @TaskAction.
+            // These assertions catch ACCIDENTAL breakage of the wiring (a task that is disabled, skipped, re-pointed or
+            // no longer reached). They do NOT stop tampering: an edit to a build file, build-logic, settings.gradle.kts or an
+            // init script can forge every value read here (a doLast that writes the report text, an action that
+            // describes itself as "Execute check", a copy of the script, an abbreviated -x name, a decoy outputs/apk
+            // directory). Only human review of build-file diffs and an independent CI size measurement close that.
             assertEquals("$name enabled", "true", t.getValue("enabled"))
             assertEquals("$name onlyIf", "true", t.getValue("runs"))
-            assertEquals("$name must run exactly the script's @TaskAction (method check())", "Execute check", t.getValue("actions"))
-            // Gradle names the script class after the file and decorates it; a task of any other class is not the script's.
+            assertEquals("$name actions", "Execute check", t.getValue("actions"))
             assertTrue("$name class: ${t.getValue("class")}", Regex("""Apk_size_check_gradle[$]ApkSizeCheck(_Decorated)?""").matches(t.getValue("class")))
-            // -x on the command line is not visible here, but an exclusion set from a settings or init script is.
-            val excluded = t.getValue("excluded").split("|").filter { it.isNotEmpty() }
-            assertTrue("$name excluded: $excluded", excluded.none { it.substringAfterLast(':').let { n -> Regex("check.*ApkSize").matches(n) } })
+            // Not a defence against -x on the command line (invisible here) or an abbreviated name set elsewhere.
+            assertEquals("$name: no task may be excluded in the test build", "", t.getValue("excluded"))
             val inputs = t.getValue("inputs").split("|")
             val dirs = inputs.filter { "/outputs/apk/" in it }
             assertEquals("$name must have exactly one APK dir: $inputs", 1, dirs.size)
             assertEquals("$name must read exactly the real budget file and nothing else", listOf("build-logic/apk-size-budget.properties"), inputs - dirs.toSet())
-            // outputs/apk/<flavor...>/<buildType> concatenated is the variant name: the task reads its own variant's directory.
-            val segments = dirs[0].substringAfter("/outputs/apk/").split("/").filter { it.isNotEmpty() }
+            // app/build/outputs/apk/<flavor...>/<buildType> concatenated is the variant name (the AGP layout for this variant).
+            val segments = dirs[0].removePrefix("app/build/outputs/apk/").split("/").filter { it.isNotEmpty() }
+            assertTrue("${dirs[0]} must start with app/build/outputs/apk/", dirs[0].startsWith("app/build/outputs/apk/"))
             assertEquals(dirs[0], variant.lowercase(), segments.joinToString("").lowercase())
         }
     }
@@ -197,6 +203,10 @@ class ApkSizeCheckTest {
             val stripped = rows(text.replace(Regex("(?s)<!--.*?-->"), "").replace(Regex("(?s)(```|~~~).*?\\1"), ""))
             check(raw.size == 1 && stripped.size == 1) { "expected exactly one NFR-PERF-008 row, found ${raw.size} raw and ${stripped.size} visible" }
             val cell = stripped[0].getOrNull(column) ?: error("row has no column $column: ${stripped[0]}")
+            // Markup or look-alike characters in the target cell could make the rendered number differ from the parsed one.
+            check(cell.none { it == '&' || it == '<' || it == '"' || it == '\'' || it == '`' || it.code > 127 } && !cell.contains("](")) {
+                "target cell has markup, quotes or non-ASCII characters: $cell"
+            }
             val matches = Regex("""at most (\d+) MB""").findAll(cell).toList()
             check(matches.size == 1) { "expected exactly one 'at most N MB' in: $cell" }
             return matches[0].groupValues[1].toLong()
@@ -382,13 +392,17 @@ class ApkSizeCheckTest {
             return log.readText()
         }
 
-        val run: Run by lazy {
-            val dir = Files.createTempDirectory("apksize-main").toFile()
-            try {
-                runGradle(dir, writeBuild(dir))
-            } finally {
-                dir.deleteRecursively()
+        // A failure (a timeout, say) is kept and rethrown, so one broken nested build is not restarted for every test.
+        private val runResult: Result<Run> by lazy {
+            runCatching {
+                val dir = Files.createTempDirectory("apksize-main").toFile()
+                try {
+                    runGradle(dir, writeBuild(dir))
+                } finally {
+                    dir.deleteRecursively()
+                }
             }
         }
+        val run: Run get() = runResult.getOrThrow()
     }
 }
