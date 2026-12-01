@@ -13,12 +13,19 @@ class LocaleNumberFormatScanTest {
             """|\bString\s*\.\s*format\b|"\s*\.\s*format\s*\(""" +
             """|\.toPlainString\b|\.setScale\b|\.toEngineeringString\b|\bBigDecimal\b|\bformat\s*\(\s*"[^"]*%""",
     )
+    // Numeric format arguments in resource strings (%d, %1$.1f, %,d, %e); %s is not numeric.
+    private val resourceNumeric = Regex("""%(\d+\$)?[-#+ 0,(]*\d*(\.\d+)?[dfeEgGxXoO]""")
     private val own = "com/furgo/launcher/core/signals/units/format/LocaleNumberFormat.kt"
 
     private fun scan(root: File): List<String> = root.walkTopDown()
-        .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
+        .filter { it.isFile && it.extension in setOf("kt", "java", "xml") }
         .filterNot { it.invariantSeparatorsPath.endsWith(own) }
-        .flatMap { f -> f.readLines().mapIndexedNotNull { i, l -> if (formatting.containsMatchIn(l)) "${f.name}:${i + 1}: $l" else null } }
+        .flatMap { f ->
+            val re = if (f.extension == "xml") resourceNumeric else formatting
+            // Only res/**/*.xml carries user-visible format strings; xml elsewhere (manifest) is skipped.
+            if (f.extension == "xml" && !f.invariantSeparatorsPath.contains("/res/")) emptyList()
+            else f.readLines().mapIndexedNotNull { i, l -> if (re.containsMatchIn(l)) "${f.name}:${i + 1}: $l" else null }
+        }
         .toList()
 
     private fun mainRoot() = File(requireNotNull(System.getProperty("coreguard.moduleDir")), "src/main")
@@ -61,9 +68,15 @@ class LocaleNumberFormatScanTest {
             File(tmp, "com/furgo/launcher/ui").mkdirs()
             bad.forEachIndexed { i, line -> File(tmp, "com/furgo/launcher/ui/Bad$i.kt").writeText("$line\n") }
             File(tmp, "com/furgo/launcher/ui/Ok.kt").writeText(clean.joinToString("\n") + "\n")
+            val badXml = listOf("<string name=\"a\">%d km</string>", "<string name=\"b\">%1\$.1f km</string>", "<string name=\"c\">%,d</string>", "<string name=\"d\">%05.2f</string>")
+            File(tmp, "res/values").mkdirs()
+            badXml.forEachIndexed { i, line -> File(tmp, "res/values/bad$i.xml").writeText("$line\n") }
+            File(tmp, "res/values/ok.xml").writeText("<string name=\"ok\">%s of %2\$s, 50%</string>\n")
+            File(tmp, "AndroidManifest.xml").writeText("<a b=\"%d\"/>\n")
             val hits = scan(tmp)
             for (i in bad.indices) assertTrue("not flagged: ${bad[i]}", hits.any { it.startsWith("Bad$i.kt:") })
-            assertEquals(hits.joinToString("\n"), bad.size, hits.size)
+            for (i in badXml.indices) assertTrue("not flagged: ${badXml[i]}", hits.any { it.startsWith("bad$i.xml:") })
+            assertEquals(hits.joinToString("\n"), bad.size + badXml.size, hits.size)
         } finally {
             tmp.deleteRecursively()
         }

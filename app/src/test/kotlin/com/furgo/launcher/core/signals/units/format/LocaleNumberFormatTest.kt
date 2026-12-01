@@ -7,6 +7,7 @@ import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -33,7 +34,36 @@ class LocaleNumberFormatTest {
 
     @Test fun jvmOnlyRecordsTheJdkVersion() {
         println("LocaleNumberFormatTest JVM only: $jdk")
-        assertFalse(jdk, System.getProperty("java.version").isNullOrBlank())
+    }
+
+    // JVM only: UnitFormat groups with the locale's separator; Locale.ROOT stays ungrouped.
+    @Test fun jvmOnlyGroupedDistanceThroughUnitFormat() {
+        assertEquals(jdk, "9,999,999.9 km", shown(9999999.9, DisplayUnit.KM, enUs))
+        assertEquals(jdk, "9.999.999,9 km", shown(9999999.9, DisplayUnit.KM, deDe))
+        assertEquals(jdk, "9 999 999,9 km", shown(9999999.9, DisplayUnit.KM, ruRu))
+        assertEquals(jdk, "9 999 999,9 km", shown(9999999.9, DisplayUnit.KM, frFr))
+        assertEquals(jdk, arabicIndic("9") + "٬" + arabicIndic("999") + "٬" + arabicIndic("999") + "٫" + arabicIndic("9") + " km", shown(9999999.9, DisplayUnit.KM, arEg))
+        assertEquals("9999999.9 km", shown(9999999.9, DisplayUnit.KM, Locale.ROOT))
+        assertEquals("220000 Pa", shown(220.0, DisplayUnit.PA, Locale.ROOT))
+    }
+
+    // JVM only: negative values through UnitFormat in every locale.
+    @Test fun jvmOnlyNegativeThroughUnitFormat() {
+        val minus = mapOf(enUs to "-", deDe to "-", ruRu to "-", frFr to "-", arEg to "؜-")
+        for (l in all) {
+            val digits = if (l == arEg) arabicIndic("12") else "12"
+            assertEquals("$jdk $l", minus.getValue(l) + digits + " °C", shown(-12.0, DisplayUnit.CELSIUS, l))
+        }
+    }
+
+    // Only BigDecimal(value).setScale(HALF_UP) gives these: the doubles 2.675 and 0.15 are both just below their ties.
+    @Test fun roundingUsesTheExactDoubleValue() {
+        for (l in all) {
+            assertEquals("$l", LocaleNumberFormat.format(2.67, 2, l), LocaleNumberFormat.format(2.675, 2, l))
+            assertEquals("$l", LocaleNumberFormat.format(0.1, 1, l), LocaleNumberFormat.format(0.15, 1, l))
+            assertEquals("$l", LocaleNumberFormat.format(0.0, 0, l), LocaleNumberFormat.format(-0.4, 0, l))
+            assertFalse("$l", LocaleNumberFormat.format(-0.4, 0, l).contains(Regex("[-−؜]")))
+        }
     }
 
     // JVM only (JDK 21 CLDR): decimal separator for 1234.5 with one decimal, no grouping.
@@ -76,6 +106,12 @@ class LocaleNumberFormatTest {
         for (l in all) assertFalse("$l", LocaleNumberFormat.format(220000.0, 0, l).contains(Regex("[^\\p{Nd}]")))
     }
 
+    // UnitFormat turns grouping on for every locale except ROOT (REQ-UX-224).
+    @Test fun unitFormatGroupsForEveryRealLocale() {
+        for (l in all) assertTrue("$l", UnitFormat.format(220.0, SampleQuality.LIVE, DisplayUnit.PA, l).number.contains(Regex("[^\\p{Nd}]")))
+        assertEquals("220000", UnitFormat.format(220.0, SampleQuality.LIVE, DisplayUnit.PA, Locale.ROOT).number)
+    }
+
     // REQ-UX-222 in each locale: whole numbers for speed and temperature, one decimal for distance and consumption.
     // JVM only: the expected strings carry each locale's separator and digits.
     @Test fun jvmOnlyRoundingRulesInEveryLocale() {
@@ -95,12 +131,11 @@ class LocaleNumberFormatTest {
 
     // Half-up on the exact decimal value, not on the locale's rounding or on the printed double.
     @Test fun roundingIsHalfUpInEveryLocale() {
+        assertEquals("0", LocaleNumberFormat.format(0.0, 0, Locale.ROOT))
         for (l in all) {
-            val zero = LocaleNumberFormat.format(0.0, 0, Locale.ROOT)
             assertEquals("$l", LocaleNumberFormat.format(3.0, 0, l), LocaleNumberFormat.format(2.5, 0, l))
             assertEquals("$l", LocaleNumberFormat.format(-3.0, 0, l), LocaleNumberFormat.format(-2.5, 0, l))
             assertEquals("$l", LocaleNumberFormat.format(0.3, 1, l), LocaleNumberFormat.format(0.25, 1, l))
-            assertEquals("0", zero)
         }
     }
 

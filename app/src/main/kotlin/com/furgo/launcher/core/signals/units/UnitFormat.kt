@@ -68,7 +68,10 @@ object UnitFormat {
     /**
      * Converts [canonical] (the canonical unit of [unit]'s quantity) and rounds it for display.
      * Returns "--" with the unit when the sample is not live, missing, NaN, infinite or not convertible (REQ-UX-222).
-     * The number uses [locale]'s separators and digits (REQ-UX-224); the placeholder is the same in every locale.
+     * The number uses [locale]'s separators, grouping and digits (REQ-UX-224); the placeholder is the same in every locale.
+     * [Locale.ROOT] (the default) keeps the plain legacy text without grouping. UI callers must pass the configuration locale.
+     * Grouping can be misread across locales (de-DE "1.234" is one thousand two hundred thirty-four, en-US "1.234" is about one),
+     * so the reading rule stays in the glance checklist T-083.
      */
     fun format(canonical: Double?, quality: SampleQuality, unit: DisplayUnit, locale: Locale = Locale.ROOT): FormattedValue {
         val missing = FormattedValue(PLACEHOLDER, unit.symbol, quality)
@@ -79,7 +82,7 @@ object UnitFormat {
         val shown = unit.fromCanonical(canonical)
         if (!shown.isFinite()) return missing
         if (unit.isInverseConsumption && shown > PlausibleRanges.MAX_INVERSE_CONSUMPTION_SHOWN) return missing
-        return FormattedValue(LocaleNumberFormat.format(shown, decimals(unit), locale), unit.symbol, quality)
+        return FormattedValue(LocaleNumberFormat.format(shown, decimals(unit), locale, grouping = locale != Locale.ROOT), unit.symbol, quality)
     }
 
     // Pressure precision is not fixed by REQ-UX-222: one decimal, except whole Pa.

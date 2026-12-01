@@ -27,10 +27,10 @@ Run the checks the sources require and automation cannot do, and record results 
 - [ ] It records touch accuracy problems seen on each unit.
 - [ ] It has a number-format row per reference unit (REQ-UX-224, T-258): the unit's text for the values below in en-US, de-DE, ru-RU, fr-FR and ar-EG, next to the JVM values pinned by the "JVM only" tests in `LocaleNumberFormatTest` (JDK version recorded in the test output). A difference is recorded, not fixed here.
 
-| Value (1 decimal) | en-US | de-DE | ru-RU | fr-FR | ar-EG |
+| Value | en-US | de-DE | ru-RU | fr-FR | ar-EG |
 |---|---|---|---|---|---|
 | 1234.5, no grouping | `1234.5` | `1234,5` | `1234,5` | `1234,5` | `١٢٣٤٫٥` |
-| 1234567.5, grouped | `1,234,567.5` | `1.234.567,5` | `1 234 567,5` (U+00A0) | `1 234 567,5` (U+202F) | `١٬٢٣٤٬٥٦٧٫٥` |
+| 1234567.5, grouped (spaces shown as labelled) | `1,234,567.5` | `1.234.567,5` | `1 234 567,5` (U+00A0) | `1 234 567,5` (U+202F) | `١٬٢٣٤٬٥٦٧٫٥` |
 | -12 (whole) | `-12` | `-12` | `-12` | `-12` | U+061C `-` `١٢` |
 
 ## Out of scope

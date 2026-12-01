@@ -8,6 +8,8 @@ import java.util.Locale
 /**
  * The only number-formatting call site (REQ-UX-224). Separators and digits come from the locale's
  * default numerals; rounding is half up on the exact decimal value of the double (REQ-UX-222).
+ * UI callers must pass the configuration locale. The scan test covers Kotlin and Java sources and numeric
+ * format arguments in res XML; it cannot see strings built from templates or a plain toString().
  */
 object LocaleNumberFormat {
     fun format(value: Double, decimals: Int, locale: Locale, grouping: Boolean = false): String {
