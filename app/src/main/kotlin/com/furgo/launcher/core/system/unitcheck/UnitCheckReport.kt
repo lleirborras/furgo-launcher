@@ -38,7 +38,6 @@ data class UnitCheckLine(
     val label: String,
     val value: String,
     val reported: Boolean = false,
-    val allowPackageNames: Boolean = false,
 )
 
 data class WindowSize(val widthPx: Int, val heightPx: Int)
@@ -79,7 +78,7 @@ data class UnitCapabilityReport(
         UnitCheckLine("Notification access", text(notificationAccess, ::granted)),
         UnitCheckLine("Overlay permission", text(overlayPermission, ::granted)),
         UnitCheckLine("Multi-window supported", text(multiWindowSupported, ::yesNo), reported = true),
-        UnitCheckLine("Multi-window usable", text(multiWindowUsable, ::yesNo)),
+        UnitCheckLine("Multi-window usable (derived from reported values)",text(multiWindowUsable, ::yesNo)),
         UnitCheckLine("Window size", text(windowSize) { "${it.widthPx}x${it.heightPx} px" }, reported = true),
         UnitCheckLine("Density", text(densityDpi) { "$it dpi" }, reported = true),
         UnitCheckLine("Default home", text(defaultHome, ::yesNo)),

@@ -4,7 +4,6 @@ import com.furgo.launcher.core.common.ProbeField
 import com.furgo.launcher.core.common.UnitProbeFixture
 import com.furgo.launcher.core.system.start.StartPath
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -110,7 +109,8 @@ class UnitCheckReportTest {
         assertEquals(
             listOf(
                 "Android API level", "Low-RAM flag", "Total memory", "App widgets", "Notification access",
-                "Overlay permission", "Multi-window supported", "Multi-window usable", "Window size", "Density",
+                "Overlay permission", "Multi-window supported", "Multi-window usable (derived from reported values)",
+                "Window size", "Density",
                 "Default home", "Last start", "Brightness write",
             ),
             report().lines().map { it.label },
@@ -120,7 +120,12 @@ class UnitCheckReportTest {
     @Test
     fun totalMemoryIsShownInWholeMegabytes() {
         assertEquals("1536 MB", lineMap(report(UnitProbeFixture().totalMemBytes(1536L * 1024 * 1024)))["Total memory"]?.value)
-        assertFalse(report().lines().any { it.allowPackageNames })
         assertTrue(report().lines().all { it.value.isNotBlank() })
+    }
+
+    @Test
+    fun multiWindowUsableIsFalseWhenUnsupportedEvenWithLowRamUnknown() {
+        val r = report(UnitProbeFixture().unavailable(ProbeField.LOW_RAM_FLAG), state(multiWindow = false))
+        assertEquals(Reading.Known(false), r.multiWindowUsable)
     }
 }
