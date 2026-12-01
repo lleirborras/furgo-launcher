@@ -129,3 +129,25 @@ tasks.withType<Test>().configureEach {
         },
     ).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("fixtureProvenanceScan")
 }
+
+// BEGIN T-005 dependency denylist (ADR-0012 point 4). Own block: keep edits from other slices outside it.
+extra["dependencyDenylistFile"] = rootProject.file("build-logic/dependency-denylist.txt")
+apply(from = rootProject.file("build-logic/dependency-denylist.gradle.kts"))
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn("checkDependencyDenylist") }
+// DependencyDenylistTest runs the script above in nested Gradle builds from this Gradle distribution.
+val denylistFileForTests = rootProject.file("build-logic/dependency-denylist.txt")
+val denylistScriptForTests = rootProject.file("build-logic/dependency-denylist.gradle.kts")
+val denylistGradleHome = gradle.gradleHomeDir
+tasks.withType<Test>().configureEach {
+    inputs.files(denylistFileForTests, denylistScriptForTests).withPropertyName("denylistBuildLogic").withPathSensitivity(PathSensitivity.NONE)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Ddenylist.file=${denylistFileForTests.absolutePath}",
+                "-Ddenylist.script=${denylistScriptForTests.absolutePath}",
+                "-Ddenylist.gradleHome=${denylistGradleHome?.absolutePath}",
+            )
+        },
+    )
+}
+// END T-005 dependency denylist

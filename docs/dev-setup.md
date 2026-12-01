@@ -100,6 +100,24 @@ $ ./gradlew lint testDebugUnitTest assembleDebug
 BUILD SUCCESSFUL
 ```
 
+## Dependency denylist (T-005)
+
+`./gradlew :app:checkDependencyDenylist` fails when a denied group:artifact (ADR-0012 point 4) is declared or resolved. `preBuild` depends on it, so `assembleDebug`, `lint` and the unit tests fail too. The task, defined in `build-logic/dependency-denylist.gradle.kts` and applied from a delimited block at the end of `app/build.gradle.kts`, checks:
+
+- every dependency and dependency constraint declared on any configuration (so an `exclude`, `isTransitive = false`, a substitution or a BOM-supplied version cannot hide it);
+- the resolved graph of every resolvable configuration (compile, runtime, test and androidTest of every variant): each component, each requested selector (so a substitution that replaces a denied request still fails) and each capability a component provides.
+
+The list is `build-logic/dependency-denylist.txt`, the only place to edit: one `group` (matches that group and subgroups) or `group:artifact` (trailing `*` allowed) per line, case-insensitive. A missing file, no entries or a malformed line fails the build. Not covered: `files(...)` dependencies, the Gradle plugin classpath, and a transitive denied artifact that is excluded (it is then not on any classpath; the exclude is the remedy). The task resolves configurations at execution time, so it is not configuration-cache compatible.
+
+`DependencyDenylistTest` (`app/src/test/kotlin/com/furgo/launcher/denylist/`) starts Gradle from the running distribution as a process, with no TestKit, over generated projects that use a local file repository of generated POMs and one Gradle module file. It applies the real script and the real denylist. Read the count from `app/build/test-results/testDebugUnitTest/TEST-com.furgo.launcher.denylist.DependencyDenylistTest.xml`.
+
+```
+$ ./gradlew :app:checkDependencyDenylist
+BUILD SUCCESSFUL
+$ ./gradlew :app:testDebugUnitTest --tests '*DependencyDenylistTest*'
+BUILD SUCCESSFUL   (22 tests, 0 failures, 0 skipped)
+```
+
 ## Updating dependencies
 
 Follow ADR-0012 point 1: check the exact version against OSV or the GitHub advisory database, then regenerate the metadata with the command above (empty `GRADLE_USER_HOME`, `clean`, `--rerun-tasks`) and keep the linux and windows `aapt2` entries in step with the AGP version. A human reviews every change to `gradle/verification-metadata.xml`.
