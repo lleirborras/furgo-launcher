@@ -170,3 +170,54 @@ tasks.withType<Test>().configureEach {
     )
 }
 // END T-005 dependency denylist
+
+// BEGIN T-007 release APK size check (REQ-ENG-028). Own block: keep edits from other slices outside it.
+// Measures the APK file AGP packages for each non-debug variant (SingleArtifact.APK, public API), unsigned or signed as built.
+val apkSizeBudgetFile = rootProject.file("build-logic/apk-size-budget.properties")
+val apkSizeScript = rootProject.file("build-logic/apk-size-check.gradle.kts")
+androidComponents {
+    onVariants { variant ->
+        if (variant.buildType == "debug") return@onVariants
+        val cap = variant.name.replaceFirstChar { it.uppercase() }
+        extra["apkSizeBudgetFile"] = apkSizeBudgetFile
+        extra["apkSizeApkDir"] = variant.artifacts.get(SingleArtifact.APK)
+        extra["apkSizeTaskName"] = "check${cap}ApkSize"
+        apply(from = apkSizeScript)
+        tasks.matching { it.name == "assemble$cap" }.configureEach { finalizedBy("check${cap}ApkSize") }
+    }
+}
+// ApkSizeCheckTest runs the script above in a nested Gradle build and reads the wiring from the real task graph.
+val apkSizeGradleHome = gradle.gradleHomeDir
+val apkSizeTmp = layout.buildDirectory.dir("tmp/apk-size")
+val apkSizeNfr = rootProject.file("docs/specs/non-functional.md")
+val apkSizeWiring = provider {
+    val check = tasks.findByName("checkReleaseApkSize") ?: return@provider "missing"
+    val todo = ArrayDeque<Task>().apply { tasks.findByName("assembleRelease")?.let { add(it) } }
+    val seen = mutableSetOf<Task>()
+    var reached = false
+    while (todo.isNotEmpty()) {
+        val t = todo.removeFirst()
+        if (!seen.add(t)) continue
+        if (t === check) reached = true
+        todo.addAll(t.taskDependencies.getDependencies(t))
+        todo.addAll(t.finalizedBy.getDependencies(t))
+    }
+    "reached=$reached;inputs=" + check.inputs.files.files.joinToString("|") { it.absolutePath }
+}
+tasks.withType<Test>().configureEach {
+    inputs.files(apkSizeBudgetFile, apkSizeScript, apkSizeNfr).withPropertyName("apkSizeBuildLogic").withPathSensitivity(PathSensitivity.NONE)
+    inputs.property("apkSizeWiring", apkSizeWiring)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOfNotNull(
+                "-Dapksize.budget=${apkSizeBudgetFile.absolutePath}",
+                "-Dapksize.script=${apkSizeScript.absolutePath}",
+                "-Dapksize.nfr=${apkSizeNfr.absolutePath}",
+                "-Dapksize.tmpDir=${apkSizeTmp.get().asFile.absolutePath}",
+                "-Dapksize.wiring=${apkSizeWiring.get()}",
+                apkSizeGradleHome?.let { "-Dapksize.gradleHome=${it.absolutePath}" },
+            )
+        },
+    )
+}
+// END T-007 release APK size check

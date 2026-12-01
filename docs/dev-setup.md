@@ -142,6 +142,25 @@ Follow ADR-0012 point 1: check the exact version against OSV or the GitHub advis
 - The class scan also covers core-package classes from `src/test` (the fakes); the source scan skips test source sets.
 - Known gaps: a class name assembled at run time and passed to reflection; `JvmPackageName` is banned in source but not detected in bytecode.
 
+## Release APK size check (T-007)
+
+`./gradlew :app:assembleRelease :app:checkReleaseApkSize` builds the release APK and fails when it is larger than the budget (REQ-ENG-028, NFR-PERF-008). `assembleRelease` is finalized by the check, so it also runs on a plain `assembleRelease`; `checkReleaseApkSize` alone builds the APK first.
+
+- Budget: `build-logic/apk-size-budget.properties`, one entry `apk.maxBytes=15000000` (15 MB decimal, stricter than 15 MiB). It is the only place the number lives; `ApkSizeCheckTest` fails if it differs from the "at most N MB" in the NFR-PERF-008 row of `docs/specs/non-functional.md`, so a change shows in review in both files. A missing file, no entry, several entries, another key, a non-digit value or zero fails the task.
+- What is measured: the byte length of the one `.apk` that AGP packages (`SingleArtifact.APK`, public API). Today that is `app-release-unsigned.apk` (no signing material); a signature would add a few KB, far below the margin. Compression and R8 settings are already inside the number, so no test depends on them. A very compressible asset adds little to the file; that is what installs download.
+- Fails closed: no APK directory, no `.apk`, more than one `.apk` (a stale file), a file that is not a zip or has no `AndroidManifest.xml`. The task always runs (never up to date, never cached) and prints `APK size: <bytes> bytes (...) of budget <bytes> bytes (...)`.
+- Defined in `build-logic/apk-size-check.gradle.kts`, applied from a delimited block in `app/build.gradle.kts` for each non-debug variant. `-x checkReleaseApkSize` skips it on a developer machine; only CI blocks that, and adding the step to `ci.yml` is a human task.
+- `ApkSizeCheckTest` (`app/src/test/kotlin/com/furgo/launcher/apksize/`) runs the real script in one nested Gradle build over planted APKs (seeded data, fixed zip times, byte-exact sizes: budget exactly passes, budget + 1 fails, 15.5 MB asset fails with the real budget, missing/empty/duplicate/garbage APKs and bad budget files fail) and checks the real task graph (`assembleRelease` reaches the check; the real budget file and `outputs/apk/release` are its inputs).
+
+```
+$ ./gradlew :app:assembleRelease :app:checkReleaseApkSize
+> Task :app:checkReleaseApkSize
+APK size: 683378 bytes (0.68 MB) of budget 15000000 bytes (4.6%) for app-release-unsigned.apk
+BUILD SUCCESSFUL in 5s
+```
+
+A 16 MB random file in `app/src/main/assets/` (removed afterwards) made `:app:assembleRelease` fail: `APK size: 16688374 bytes (16.69 MB) of budget 15000000 bytes (111.3%) ... over budget by 1688374 bytes`.
+
 ```
 $ ./gradlew --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests '*CorePackageRule*'
 BUILD SUCCESSFUL
