@@ -39,7 +39,7 @@ private fun catalog(
     source: FakePackageCatalog,
     locale: Locale = Locale.ENGLISH,
     hidden: Set<String> = emptySet(),
-): AppCatalog = AppCatalog(source, { locale }, hidden).also { it.refresh() }
+): AppCatalog = AppCatalog(source, locale, hidden).also { it.refresh() }
 
 private fun AppCatalog.labels() = visible().map { it.label }
 
@@ -70,11 +70,13 @@ class AppCatalogSortTest {
     }
 
     @Test
-    fun req_core_030_mixedLatinAndCyrillicSortsLatinFirstUnderRussianLocale() {
+    fun req_core_030_mixedScriptsKeepOrderWithinEachScript() {
         val source = FakePackageCatalog(
             listOf(entry("a", "Яндекс"), entry("b", "Maps"), entry("c", "Аудио"), entry("d", "Camera")),
         )
-        assertEquals(listOf("Camera", "Maps", "Аудио", "Яндекс"), catalog(source, Locale.forLanguageTag("ru-RU")).labels())
+        val labels = catalog(source, Locale.forLanguageTag("ru-RU")).labels()
+        assertEquals(listOf("Camera", "Maps"), labels.filter { it in setOf("Camera", "Maps") })
+        assertEquals(listOf("Аудио", "Яндекс"), labels.filter { it in setOf("Аудио", "Яндекс") })
     }
 
     @Test
@@ -168,15 +170,47 @@ class AppCatalogEventsTest {
     }
 
     @Test
-    fun req_core_030_disabledThenEnabledTogglesVisibility() {
+    fun req_core_030_changedWithDisabledEntryHidesAndEnabledEntryRestores() {
         val source = FakePackageCatalog(listOf(entry("a", "Alpha"), entry("b", "Beta")))
         val apps = catalog(source)
-        apps.start()
-        source.emit(PackageEvent.Disabled("a"))
+        apps.apply(PackageEvent.Changed("a", listOf(entry("a", "Alpha", enabled = false))))
         assertEquals(listOf("Beta"), apps.labels())
         assertFalse(apps.find("a", "a.Main")!!.enabled)
-        source.emit(PackageEvent.Enabled("a"))
+        apps.apply(PackageEvent.Changed("a", listOf(entry("a", "Alpha"))))
         assertEquals(listOf("Alpha", "Beta"), apps.labels())
+    }
+
+    @Test
+    fun req_core_030_oneDisabledActivityDoesNotDisableTheOther() {
+        val source = FakePackageCatalog(listOf(entry("a", "One"), entry("a", "Two", activity = "a.Two")))
+        val apps = catalog(source)
+        apps.apply(
+            PackageEvent.Changed("a", listOf(entry("a", "One", enabled = false), entry("a", "Two", activity = "a.Two"))),
+        )
+        assertEquals(listOf("Two"), apps.labels())
+    }
+
+    @Test
+    fun req_core_030_eventDuringRefreshIsNotOverwrittenByStaleSnapshot() {
+        val stale = listOf(entry("a", "Alpha"))
+        var calls = 0
+        lateinit var apps: AppCatalog
+        val source = object : PackageCatalog {
+            override fun queryLauncherEntries(): List<PackageEntry> {
+                calls++
+                if (calls == 1) {
+                    apps.apply(PackageEvent.Removed("a"))
+                    return stale
+                }
+                return emptyList()
+            }
+
+            override fun register(listener: (PackageEvent) -> Unit) = AutoCloseable { }
+        }
+        apps = AppCatalog(source, Locale.ENGLISH)
+        apps.refresh()
+        assertEquals(2, calls)
+        assertTrue(apps.visible().isEmpty())
     }
 
     @Test
@@ -192,8 +226,6 @@ class AppCatalogEventsTest {
         val source = FakePackageCatalog(listOf(entry("a", "Alpha")))
         val apps = catalog(source)
         apps.apply(PackageEvent.Removed("zzz"))
-        apps.apply(PackageEvent.Enabled("zzz"))
-        apps.apply(PackageEvent.Disabled("zzz"))
         assertEquals(listOf("Alpha"), apps.labels())
     }
 

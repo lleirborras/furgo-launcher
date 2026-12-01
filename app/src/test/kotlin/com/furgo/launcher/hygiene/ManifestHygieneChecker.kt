@@ -11,6 +11,7 @@ enum class Rule {
     RECORD_AUDIO,
     SYSTEM_ALERT_WINDOW,
     RECEIVE_BOOT_COMPLETED,
+    QUERY_ALL_PACKAGES,
     FOREGROUND_SERVICE,
     ALLOW_BACKUP,
     CLEARTEXT_MANIFEST,
@@ -158,6 +159,7 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
                 name == "android.permission.RECORD_AUDIO" -> Rule.RECORD_AUDIO
                 name == "android.permission.SYSTEM_ALERT_WINDOW" -> Rule.SYSTEM_ALERT_WINDOW
                 name == "android.permission.RECEIVE_BOOT_COMPLETED" -> Rule.RECEIVE_BOOT_COMPLETED
+                name == "android.permission.QUERY_ALL_PACKAGES" -> Rule.QUERY_ALL_PACKAGES
                 name.startsWith("android.permission.FOREGROUND_SERVICE") -> Rule.FOREGROUND_SERVICE
                 else -> null
             }

@@ -9,13 +9,15 @@ data class PackageEntry(
     val enabled: Boolean,
 )
 
-/** A change to the installed apps. [entries] always hold the complete launcher activities of the one package. */
+/**
+ * A change to the installed apps. [entries] always hold the complete launcher activities of the one package.
+ * Enabling or disabling an app or one of its activities is a [Changed] event whose entries carry the new
+ * `enabled` flags.
+ */
 sealed interface PackageEvent {
     data class Added(val packageName: String, val entries: List<PackageEntry>) : PackageEvent
     data class Removed(val packageName: String) : PackageEvent
     data class Changed(val packageName: String, val entries: List<PackageEntry>) : PackageEvent
-    data class Enabled(val packageName: String) : PackageEvent
-    data class Disabled(val packageName: String) : PackageEvent
 }
 
 /**

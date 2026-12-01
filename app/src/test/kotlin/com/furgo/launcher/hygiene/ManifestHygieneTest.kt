@@ -44,6 +44,9 @@ class ManifestHygieneTest {
     fun receiveBootCompletedFails() = assertFails("receive_boot_completed", Rule.RECEIVE_BOOT_COMPLETED)
 
     @Test
+    fun queryAllPackagesFails() = assertFails("query_all_packages", Rule.QUERY_ALL_PACKAGES)
+
+    @Test
     fun foregroundServiceFails() = assertFails("foreground_service", Rule.FOREGROUND_SERVICE)
 
     @Test

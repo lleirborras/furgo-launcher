@@ -10,24 +10,36 @@ import java.util.Locale
  * [find] and [entriesOf] still return hidden apps, so a home slot keeps working after the app is hidden.
  * The hidden set is kept by package name, so it survives an uninstall and a reinstall. The owner of the
  * persisted state passes it back as [initialHidden] and reads [hiddenPackages] after each change.
+ * A locale change needs a new instance.
+ *
+ * Call [start] before [refresh], so that no event is missed between the query and the registration.
  */
 class AppCatalog(
     private val source: PackageCatalog,
-    locale: () -> Locale,
+    locale: Locale,
     initialHidden: Set<String> = emptySet(),
 ) {
-    private val collator: Collator = Collator.getInstance(locale())
+    private val collator: Collator = Collator.getInstance(locale)
     private val lock = Any()
     private val byKey = HashMap<String, PackageEntry>()
     private val hidden = LinkedHashSet(initialHidden)
     private var registration: AutoCloseable? = null
+    private var generation = 0L
 
-    /** Replaces the content with a fresh query. Call off the main thread. */
+    /**
+     * Replaces the content with a fresh query. Call off the main thread. When an event arrives during the
+     * query, the snapshot may be stale, so the query runs again.
+     */
     fun refresh() {
-        val entries = source.queryLauncherEntries()
-        synchronized(lock) {
-            byKey.clear()
-            entries.forEach { byKey[keyOf(it)] = it }
+        while (true) {
+            val before = synchronized(lock) { generation }
+            val entries = source.queryLauncherEntries()
+            synchronized(lock) {
+                if (generation != before) return@synchronized false
+                byKey.clear()
+                entries.forEach { byKey[keyOf(it)] = it }
+                true
+            }.let { if (it) return }
         }
     }
 
@@ -45,25 +57,24 @@ class AppCatalog(
 
     fun apply(event: PackageEvent) {
         synchronized(lock) {
+            generation++
             when (event) {
                 is PackageEvent.Added -> replace(event.packageName, event.entries)
                 is PackageEvent.Changed -> replace(event.packageName, event.entries)
                 is PackageEvent.Removed -> removePackage(event.packageName)
-                is PackageEvent.Enabled -> setEnabled(event.packageName, true)
-                is PackageEvent.Disabled -> setEnabled(event.packageName, false)
             }
         }
     }
 
     /** Enabled apps that are not hidden, sorted by label. */
     fun visible(): List<PackageEntry> = synchronized(lock) {
-        byKey.values.filter { it.enabled && it.packageName !in hidden }
-    }.sortedWith(order())
+        sorted(byKey.values.filter { it.enabled && it.packageName !in hidden })
+    }
 
     /** Hidden apps that are still installed and enabled, sorted by label. */
     fun hiddenApps(): List<PackageEntry> = synchronized(lock) {
-        byKey.values.filter { it.enabled && it.packageName in hidden }
-    }.sortedWith(order())
+        sorted(byKey.values.filter { it.enabled && it.packageName in hidden })
+    }
 
     fun hiddenPackages(): Set<String> = synchronized(lock) { LinkedHashSet(hidden) }
 
@@ -82,13 +93,16 @@ class AppCatalog(
 
     /** Every launcher activity of the package whether hidden or not, sorted by label. */
     fun entriesOf(packageName: String): List<PackageEntry> = synchronized(lock) {
-        byKey.values.filter { it.packageName == packageName }
-    }.sortedWith(order())
+        sorted(byKey.values.filter { it.packageName == packageName })
+    }
 
-    private fun order(): Comparator<PackageEntry> =
-        Comparator<PackageEntry> { a, b -> collator.compare(a.label, b.label) }
-            .thenBy { it.packageName }
-            .thenBy { it.activity }
+    // A Collator is not thread safe: callers hold [lock].
+    private fun sorted(entries: List<PackageEntry>): List<PackageEntry> =
+        entries.sortedWith(
+            Comparator<PackageEntry> { a, b -> collator.compare(a.label, b.label) }
+                .thenBy { it.packageName }
+                .thenBy { it.activity },
+        )
 
     private fun keyOf(entry: PackageEntry) = "${entry.packageName}/${entry.activity}"
 
@@ -99,10 +113,5 @@ class AppCatalog(
     private fun replace(packageName: String, entries: List<PackageEntry>) {
         removePackage(packageName)
         entries.filter { it.packageName == packageName }.forEach { byKey[keyOf(it)] = it }
-    }
-
-    private fun setEnabled(packageName: String, enabled: Boolean) {
-        val updated = byKey.values.filter { it.packageName == packageName }.map { it.copy(enabled = enabled) }
-        updated.forEach { byKey[keyOf(it)] = it }
     }
 }

@@ -1,9 +1,11 @@
 package com.furgo.launcher.platform.packages
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
@@ -13,6 +15,7 @@ import android.os.HandlerThread
 import com.furgo.launcher.core.state.apps.PackageCatalog
 import com.furgo.launcher.core.state.apps.PackageEntry
 import com.furgo.launcher.core.state.apps.PackageEvent
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Package manager backed [PackageCatalog]. Needs the `MAIN`/`LAUNCHER` `<queries>` entry of the manifest for
@@ -25,9 +28,11 @@ class AndroidPackageCatalog(context: Context) : PackageCatalog {
     override fun queryLauncherEntries(): List<PackageEntry> = query(packageName = null)
 
     override fun register(listener: (PackageEvent) -> Unit): AutoCloseable {
+        val closed = AtomicBoolean(false)
         val thread = HandlerThread("package-events").also { it.start() }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                if (closed.get()) return
                 val pkg = intent.data?.schemeSpecificPart ?: return
                 val replacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
                 when (intent.action) {
@@ -47,10 +52,22 @@ class AndroidPackageCatalog(context: Context) : PackageCatalog {
             addAction(Intent.ACTION_PACKAGE_CHANGED)
             addDataScheme("package")
         }
-        appContext.registerReceiver(receiver, filter, null, Handler(thread.looper))
-        return AutoCloseable {
-            appContext.unregisterReceiver(receiver)
+        try {
+            val handler = Handler(thread.looper)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(receiver, filter, null, handler, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appContext.registerReceiver(receiver, filter, null, handler)
+            }
+        } catch (e: RuntimeException) {
             thread.quitSafely()
+            throw e
+        }
+        return AutoCloseable {
+            if (closed.compareAndSet(false, true)) {
+                appContext.unregisterReceiver(receiver)
+                thread.quitSafely()
+            }
         }
     }
 
@@ -76,9 +93,17 @@ class AndroidPackageCatalog(context: Context) : PackageCatalog {
             activity = activity.name,
             label = info.loadLabel(pm).toString(),
             isSystem = app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0,
-            enabled = activity.enabled && app.enabled,
+            enabled = app.enabled && componentEnabled(activity),
         )
     }
+
+    // ComponentInfo.enabled is the manifest value; the runtime state, such as a disabled launcher alias, is in the package manager.
+    private fun componentEnabled(activity: ActivityInfo): Boolean =
+        when (pm.getComponentEnabledSetting(ComponentName(activity.packageName, activity.name))) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> activity.enabled
+            else -> false
+        }
 
     private companion object {
         const val FLAGS = PackageManager.MATCH_DISABLED_COMPONENTS
