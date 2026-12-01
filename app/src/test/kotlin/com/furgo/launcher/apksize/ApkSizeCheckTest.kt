@@ -22,7 +22,8 @@ import org.junit.Test
  * to the file, which is what installs download, so it is correctly cheap.
  */
 class ApkSizeCheckTest {
-    class Run(val output: String, val reports: Map<String, String>) {
+    /** [reports] is keyed "project/task"; [again] is the output of running `:small:checkApkSize` a second time on the same tree. */
+    class Run(val output: String, val reports: Map<String, String>, val again: String) {
         private val failures: Map<String, String> = Regex("""(?:Execution failed for|problem was found with the configuration of) task ':(\w+):checkApkSize'""")
             .findAll(output).associate { m ->
                 val next = output.indexOf("\n* ", m.range.first + 1).let { if (it < 0) output.length else it }
@@ -31,7 +32,7 @@ class ApkSizeCheckTest {
         fun failed(name: String) = failures.containsKey(name)
         fun message(name: String) = failures[name].orEmpty()
         fun passed(name: String) = !failed(name) && output.contains("> Task :$name:checkApkSize")
-        fun report(name: String) = reports[name]
+        fun report(name: String, task: String = "checkApkSize") = reports["$name/$task"]
     }
 
     private fun assertFails(name: String, vararg parts: String) {
@@ -93,10 +94,34 @@ class ApkSizeCheckTest {
     }
 
     @Test fun budgetFileMatchesNfrPerf008() {
-        val nfr = File(System.getProperty("apksize.nfr")).readText()
-        val row = nfr.lines().single { it.startsWith("| NFR-PERF-008 ") }
-        val mb = Regex("""at most (\d+) MB""").find(row)?.groupValues?.get(1)?.toLong() ?: error("no 'at most N MB' in: $row")
-        assertEquals("apk-size-budget.properties and NFR-PERF-008 must change together", mb * 1_000_000, realBudget)
+        // property to the index of the Target column in its table row
+        listOf("apksize.nfr" to 2, "apksize.arch" to 1).forEach { (prop, column) ->
+            val rows = File(System.getProperty(prop)).readLines().filter { it.startsWith("|") }
+                .map { line -> line.trim().trim('|').split("|").map { it.trim() } }
+                .filter { it[0].startsWith("NFR-PERF-008") }
+            assertEquals("$prop must have exactly one NFR-PERF-008 table row", 1, rows.size)
+            val matches = Regex("""at most (\d+) MB""").findAll(rows[0][column]).toList()
+            assertEquals("$prop: exactly one 'at most N MB' in the target cell: ${rows[0][column]}", 1, matches.size)
+            assertEquals(
+                "apk-size-budget.properties and NFR-PERF-008 ($prop) must change together",
+                matches[0].groupValues[1].toLong() * 1_000_000, realBudget,
+            )
+        }
+    }
+
+    @Test fun eachScriptApplicationMeasuresItsOwnApk() {
+        val a = assertPasses("multi")
+        val b = run.report("multi", "checkSecondApkSize") ?: error("second task wrote no report")
+        assertTrue(a, a.startsWith("APK size: $firstSize bytes") && a.endsWith("for first.apk\n"))
+        assertTrue(b, b.startsWith("APK size: $secondSize bytes") && b.endsWith("for second.apk\n"))
+        assertTrue("sizes must differ for this test to mean anything", firstSize != secondSize)
+    }
+
+    @Test fun taskAlwaysRunsAndPrintsOnASecondInvocation() {
+        assertPasses("small")
+        val again = run.again
+        assertTrue(again, again.contains("> Task :small:checkApkSize") && !again.contains(":small:checkApkSize UP-TO-DATE") && !again.contains(":small:checkApkSize FROM-CACHE"))
+        assertTrue(again, again.contains("APK size: $smallSize bytes"))
     }
 
     @Test fun budgetFileHasOneEntry() {
@@ -104,12 +129,35 @@ class ApkSizeCheckTest {
         assertEquals(listOf("apk.maxBytes=$realBudget"), entries)
     }
 
-    @Test fun realTaskIsFinalizerOfAssembleReleaseAndReadsRealBudget() {
+    @Test fun everyRealCheckTaskIsWiredAndReadsItsOwnVariantApkAndTheRealBudget() {
         val wiring = System.getProperty("apksize.wiring").orEmpty()
-        assertTrue(wiring, wiring.startsWith("reached=true;"))
-        val inputs = wiring.substringAfter("inputs=").split("|")
-        assertTrue(wiring, inputs.any { File(it).canonicalFile == File(System.getProperty("apksize.budget")).canonicalFile })
-        assertTrue(wiring, inputs.any { it.replace('\\', '/').endsWith("outputs/apk/release") })
+        val tasks = wiring.split(";").filter { it.isNotBlank() }.map { entry ->
+            val f = entry.split(",", limit = 8)
+            assertTrue(entry, f.size == 8)
+            object {
+                val name = f[0]
+                val flags = f.subList(1, 7).toSet()
+                val inputs = f[7].removePrefix("inputs=").split("|")
+            }
+        }
+        assertTrue(wiring, tasks.any { it.name == "checkReleaseApkSize" })
+        val budget = File(System.getProperty("apksize.budget")).canonicalFile
+        tasks.forEach { t ->
+            val variant = t.name.removePrefix("check").removeSuffix("ApkSize")
+            // Not skippable from the build script: enabled, no false onlyIf, only its own @TaskAction (no doFirst/doLast added).
+            assertEquals(
+                t.name,
+                setOf("assemble=true", "package=true", "check=true", "enabled=true", "runs=true", "actions=1"),
+                t.flags,
+            )
+            val dirs = t.inputs.map { it.replace('\\', '/') }.filter { "/outputs/apk/" in it }
+            assertEquals("${t.name} must have exactly one APK dir: ${t.inputs}", 1, dirs.size)
+            val others = t.inputs.filter { it.replace('\\', '/') !in dirs }
+            assertEquals("${t.name} must read exactly the real budget file and nothing else: $others", listOf(budget), others.map { File(it).canonicalFile })
+            // outputs/apk/<flavor...>/<buildType> concatenated is the variant name: the task reads its own variant's directory.
+            val segments = dirs[0].substringAfter("/outputs/apk/").split("/").filter { it.isNotEmpty() }
+            assertEquals(dirs[0], variant.lowercase(), segments.joinToString("").lowercase())
+        }
     }
 
     companion object {
@@ -121,6 +169,8 @@ class ApkSizeCheckTest {
         private const val FIXED_TIME = 315532800000L // 1980-01-01 UTC, the zip epoch: no machine-dependent bytes
 
         private var smallSize = 0L
+        private var firstSize = 0L
+        private var secondSize = 0L
 
         private fun path(f: File) = f.path.replace('\\', '/')
 
@@ -195,7 +245,7 @@ class ApkSizeCheckTest {
         private fun writeBuild(dir: File): File {
             val root = File(dir, "build").also { it.mkdirs() }
             File(root, "settings.gradle.kts").writeText(
-                "rootProject.name = \"fx\"\ninclude(${projects.joinToString { "\":${it.name}\"" }})\n",
+                "rootProject.name = \"fx\"\ninclude(${(projects.map { it.name } + "multi").joinToString { "\":$it\"" }})\n",
             )
             File(root, "build.gradle.kts").writeText("")
             val lists = File(dir, "lists").also { it.mkdirs() }
@@ -218,7 +268,24 @@ class ApkSizeCheckTest {
                     """.trimIndent(),
                 )
             }
+            // One project applies the script twice with different APK directories, as the real build does per variant.
+            val first = File(dir, "apks/multi/a").also { zip(File(it, "first.apk"), 100) }
+            val second = File(dir, "apks/multi/b").also { zip(File(it, "second.apk"), 5000) }
+            val small = File(lists, "multi.properties").also { it.writeText(budget(BUDGET.toString())) }
+            File(root, "multi").mkdirs()
+            File(root, "multi/build.gradle.kts").writeText(
+                listOf("checkApkSize" to first, "checkSecondApkSize" to second).joinToString("\n") { (task, apk) ->
+                    """
+                    extra["apkSizeBudgetFile"] = file("${path(small)}")
+                    extra["apkSizeApkDir"] = file("${path(apk)}")
+                    extra["apkSizeTaskName"] = "$task"
+                    apply(from = file("${path(File(script))}"))
+                    """.trimIndent()
+                },
+            )
             smallSize = File(dir, "apks/small/app-release-unsigned.apk").length()
+            firstSize = File(first, "first.apk").length()
+            secondSize = File(second, "second.apk").length()
             return root
         }
 
@@ -229,6 +296,26 @@ class ApkSizeCheckTest {
         }
 
         private fun runGradle(scratch: File, root: File): Run {
+            val first = gradle(scratch, root, "first", "checkApkSize", "checkSecondApkSize")
+            val again = gradle(scratch, root, "again", ":small:checkApkSize")
+            val reports = (projects.map { it.name } + "multi").flatMap { pr ->
+                listOf("checkApkSize", "checkSecondApkSize").mapNotNull { task ->
+                    File(root, "$pr/build/reports/apk-size/$task.txt").takeIf { it.isFile }?.let { "$pr/$task" to it.readText() }
+                }
+            }.toMap()
+            return Run(first, reports, again)
+        }
+
+        /** Unit tests compile against the Android API view, which lacks ProcessHandle, so it is reached by reflection (JDK 21 at run time). */
+        private fun killTree(p: Process) {
+            val handle = Process::class.java.getMethod("toHandle").invoke(p)
+            val handleClass = Class.forName("java.lang.ProcessHandle")
+            val descendants = handleClass.getMethod("descendants").invoke(handle) as java.util.stream.Stream<*>
+            descendants.forEach { handleClass.getMethod("destroyForcibly").invoke(it) }
+            p.destroyForcibly()
+        }
+
+        private fun gradle(scratch: File, root: File, label: String, vararg tasks: String): String {
             val windows = System.getProperty("os.name").lowercase().startsWith("windows")
             val launcher = File(gradleHome(), if (windows) "bin/gradle.bat" else "bin/gradle")
             check(launcher.isFile) { "Gradle launcher not found: $launcher" }
@@ -236,24 +323,22 @@ class ApkSizeCheckTest {
             val pb = ProcessBuilder(
                 launcher.path, "--no-daemon", "--offline", "--console=plain", "--continue", "--no-build-cache",
                 "--gradle-user-home", File(tmp, "gradle-user-home").path,
-                "-p", root.path, "checkApkSize",
+                "-p", root.path, *tasks,
             ).redirectErrorStream(true)
             // Minimal environment: nothing from the developer's or CI's shell leaks into the nested build.
             pb.environment().clear()
             pb.environment()["JAVA_HOME"] = System.getProperty("java.home")
             System.getenv("PATH")?.let { pb.environment()["PATH"] = it }
             System.getenv("SystemRoot")?.let { pb.environment()["SystemRoot"] = it }
-            val log = File(scratch, "nested.log")
+            val log = File(scratch, "nested-$label.log")
             pb.redirectOutput(log)
             val p = pb.start()
             if (!p.waitFor(10, TimeUnit.MINUTES)) {
-                p.destroyForcibly()
+                // The Gradle launcher forks a daemon; killing only the launcher would orphan it.
+                killTree(p)
                 error("nested Gradle timed out:\n${log.readText()}")
             }
-            val reports = projects.mapNotNull { pr ->
-                File(root, "${pr.name}/build/reports/apk-size/checkApkSize.txt").takeIf { it.isFile }?.let { pr.name to it.readText() }
-            }.toMap()
-            return Run(log.readText(), reports)
+            return log.readText()
         }
 
         val run: Run by lazy {

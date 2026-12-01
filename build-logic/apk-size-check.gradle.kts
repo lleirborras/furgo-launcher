@@ -26,7 +26,7 @@ abstract class ApkSizeCheck : DefaultTask() {
         }
         val apks = dirs[0].walkTopDown().filter { it.isFile && it.name.endsWith(".apk", ignoreCase = true) }.toList()
         if (apks.size != 1) {
-            throw GradleException("Expected exactly one .apk under ${dirs[0]}, found ${apks.size}: $apks; refusing to pass")
+            throw GradleException("Expected exactly one .apk under ${dirs[0]}, found ${apks.size}: $apks (a stale file, or ABI/density splits, which are not supported); refusing to pass")
         }
         val apk = apks[0]
         // A truncated or empty file is small, not valid: it must open as a zip that has a manifest.
@@ -58,14 +58,17 @@ abstract class ApkSizeCheck : DefaultTask() {
     }
 }
 
+// Read every extra now, at apply time: the caller overwrites them for the next variant, and a lazy read
+// inside the task configuration would see the last variant's values.
 val sizeTaskName = project.extra["apkSizeTaskName"] as String
+val sizeApkDir = project.extra["apkSizeApkDir"]
+val sizeBudgetFile = project.extra["apkSizeBudgetFile"] as File
 tasks.register<ApkSizeCheck>(sizeTaskName) {
     group = "verification"
     description = "Fails when the built APK exceeds the size budget (REQ-ENG-028)."
-    apkDir.from(project.extra["apkSizeApkDir"])
-    budgetFile.set(project.extra["apkSizeBudgetFile"] as File)
+    apkDir.from(sizeApkDir)
+    budgetFile.set(sizeBudgetFile)
     report.set(layout.buildDirectory.file("reports/apk-size/$sizeTaskName.txt"))
-    // Always measure and print: a cached or up-to-date result must never stand in for the current APK.
+    // Always measure and print: an up-to-date result must never stand in for the current APK.
     outputs.upToDateWhen { false }
-    outputs.doNotCacheIf("size check always runs") { true }
 }

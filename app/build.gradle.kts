@@ -184,28 +184,41 @@ androidComponents {
         extra["apkSizeTaskName"] = "check${cap}ApkSize"
         apply(from = apkSizeScript)
         tasks.matching { it.name == "assemble$cap" }.configureEach { finalizedBy("check${cap}ApkSize") }
+        // package<Variant> alone builds the APK without assemble<Variant>.
+        tasks.matching { it.name == "package$cap" }.configureEach { finalizedBy("check${cap}ApkSize") }
+        tasks.matching { it.name == "check" }.configureEach { dependsOn("check${cap}ApkSize") }
     }
 }
 // ApkSizeCheckTest runs the script above in a nested Gradle build and reads the wiring from the real task graph.
 val apkSizeGradleHome = gradle.gradleHomeDir
 val apkSizeTmp = layout.buildDirectory.dir("tmp/apk-size")
 val apkSizeNfr = rootProject.file("docs/specs/non-functional.md")
+val apkSizeArch = rootProject.file("docs/specs/architecture.md")
+// One entry per check<Variant>ApkSize task: name, whether assemble<Variant> and `check` reach it, and its input paths.
 val apkSizeWiring = provider {
-    val check = tasks.findByName("checkReleaseApkSize") ?: return@provider "missing"
-    val todo = ArrayDeque<Task>().apply { tasks.findByName("assembleRelease")?.let { add(it) } }
-    val seen = mutableSetOf<Task>()
-    var reached = false
-    while (todo.isNotEmpty()) {
-        val t = todo.removeFirst()
-        if (!seen.add(t)) continue
-        if (t === check) reached = true
-        todo.addAll(t.taskDependencies.getDependencies(t))
-        todo.addAll(t.finalizedBy.getDependencies(t))
+    fun reaches(start: String, target: Task): Boolean {
+        val todo = ArrayDeque<Task>().apply { tasks.findByName(start)?.let { add(it) } }
+        val seen = mutableSetOf<Task>()
+        while (todo.isNotEmpty()) {
+            val t = todo.removeFirst()
+            if (!seen.add(t)) continue
+            if (t === target) return true
+            todo.addAll(t.taskDependencies.getDependencies(t))
+            todo.addAll(t.finalizedBy.getDependencies(t))
+        }
+        return false
     }
-    "reached=$reached;inputs=" + check.inputs.files.files.joinToString("|") { it.absolutePath }
+    tasks.matching { Regex("check.+ApkSize").matches(it.name) }.sortedBy { it.name }.joinToString(";") { t ->
+        val cap = t.name.removePrefix("check").removeSuffix("ApkSize")
+        // onlyIf has no public getter: TaskInternal is Gradle-internal, recheck on every Gradle upgrade. A cast failure reports "unknown", which the test rejects.
+        val runs = (t as? org.gradle.api.internal.TaskInternal)?.onlyIf?.isSatisfiedBy(t)?.toString() ?: "unknown"
+        "${t.name},assemble=${reaches("assemble$cap", t)},package=${reaches("package$cap", t)},check=${reaches("check", t)}," +
+            "enabled=${t.enabled},runs=$runs,actions=${t.actions.size},inputs=" + t.inputs.files.files.joinToString("|") { it.absolutePath }
+    }
 }
-tasks.withType<Test>().configureEach {
-    inputs.files(apkSizeBudgetFile, apkSizeScript, apkSizeNfr).withPropertyName("apkSizeBuildLogic").withPathSensitivity(PathSensitivity.NONE)
+// Only the unit-test tasks: other Test tasks (a later harness-free check, for one) must not be invalidated by these inputs.
+tasks.withType<Test>().matching { it.name.matches(Regex("test.+UnitTest")) }.configureEach {
+    inputs.files(apkSizeBudgetFile, apkSizeScript, apkSizeNfr, apkSizeArch).withPropertyName("apkSizeBuildLogic").withPathSensitivity(PathSensitivity.NONE)
     inputs.property("apkSizeWiring", apkSizeWiring)
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
@@ -213,6 +226,7 @@ tasks.withType<Test>().configureEach {
                 "-Dapksize.budget=${apkSizeBudgetFile.absolutePath}",
                 "-Dapksize.script=${apkSizeScript.absolutePath}",
                 "-Dapksize.nfr=${apkSizeNfr.absolutePath}",
+                "-Dapksize.arch=${apkSizeArch.absolutePath}",
                 "-Dapksize.tmpDir=${apkSizeTmp.get().asFile.absolutePath}",
                 "-Dapksize.wiring=${apkSizeWiring.get()}",
                 apkSizeGradleHome?.let { "-Dapksize.gradleHome=${it.absolutePath}" },
