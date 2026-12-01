@@ -4,3 +4,8 @@
 /docs/workflow/      @lleirborras
 /.claude/            @lleirborras
 /scripts/            @lleirborras
+# Build gates and their rule lists: a change here can weaken a guard.
+/build-logic/        @lleirborras
+*.gradle.kts         @lleirborras
+/gradle/             @lleirborras
+/renovate.json       @lleirborras
