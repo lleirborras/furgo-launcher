@@ -106,8 +106,9 @@ BUILD SUCCESSFUL
 
 - every dependency and dependency constraint declared on any configuration (so an `exclude`, `isTransitive = false`, a substitution or a BOM-supplied version cannot hide it);
 - the resolved graph of every resolvable configuration: each component, each requested selector (so a substitution that replaces a denied request still fails) and each capability a component provides. This covers compile, runtime, test and androidTest of every variant, AGP and Kotlin tool classpaths, and the buildscript (plugin) classpaths of `:app` and the root project;
-- on every configuration except the exempt set `androidApis` and `androidJdkImage` (AGP 9.5.3 creates both, resolvable, with an SDK file dependency: `android.jar` and the JDK image): any `files()`, `fileTree()` or flat-directory dependency, and any resolved artifact that is neither a module nor a project artifact. That includes `coreLibraryDesugaring` and `lintChecks`, whose contents ship in or run against the APK. The set is in `exemptConfigurations` in the script; there is no other allow mechanism;
-- the settings: the `buildscript` classpath of `settings.gradle.kts` is checked like the project ones, and a `flatDir` repository in `pluginManagement`, `dependencyResolutionManagement` or the settings `buildscript` fails. `settings.gradle.kts` publishes itself as `gradle.extra["dependencyDenylistSettings"]`; without that line the task fails.
+- on every configuration except the exempt set `androidApis` and `androidJdkImage` (AGP 9.5.3 creates both, resolvable, with an SDK file dependency: `android.jar` and the JDK image): any `files()`, `fileTree()` or flat-directory dependency (including ones inherited through `extendsFrom`), and any resolved artifact that is neither a module nor a project artifact. That includes `coreLibraryDesugaring` and `lintChecks`, whose contents ship in or run against the APK. The exemption applies only to project configurations (never buildscript or settings ones), and every file in an exempt configuration must lie under the Android SDK (`sdk.dir` in `local.properties`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`) or the JDK home running Gradle, else the task fails. The set is in `exemptConfigurations` in the script; there is no other allow mechanism;
+- repositories: a `flatDir` repository in `pluginManagement`, `dependencyResolutionManagement`, the settings `buildscript`, the project, the project `buildscript` or the root `buildscript` fails; a `file:` URL repository (maven, ivy, `mavenLocal()`) fails in the project and the two `buildscript` repository lists. Settings repositories may use `file:` URLs;
+- the settings: the `buildscript` classpath of `settings.gradle.kts` is checked like the project ones. `settings.gradle.kts` publishes itself as `gradle.extra["dependencyDenylistSettings"]`; without that line the task fails.
 
 The list is `build-logic/dependency-denylist.txt`, the only place to edit: one `group` (matches that group and subgroups) or `group:artifact` (trailing `*` allowed) per line, case-insensitive. Each line must match `^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+\*?)?$` after trimming spaces and tabs, the group must not start or end with a dot or contain `..`; a BOM, non-ASCII character, inline comment or wildcard in the group fails the build. A missing file, no entries or a malformed line also fails it.
 
@@ -117,6 +118,10 @@ What the gate cannot see (human review still needed):
 - Source or vendored code copied into the repository, a jar renamed or added outside Gradle, and code downloaded at run time.
 - A denied artifact that is excluded: it is then on no classpath, so the exclude is the remedy. A declared denied dependency fails even if it carries an exclude.
 - New SDKs whose group is not in the list: the list needs a human to extend it. Entries for groups that could not be confirmed on Maven Central or Google Maven (see the T-005 report) are kept on purpose.
+- `buildSrc` and `includeBuild` builds: their classpaths are not covered unless the same script is applied there.
+- Any flatDir or `file:` repository path that is not reached by the lists above (for example a `file:` URL in a settings repository, or a repository added by an init script); what such a repository serves has no checkable coordinates.
+- The `Settings` object is passed as `gradle.extra["dependencyDenylistSettings"]` and cast by the script; a different object, or removing the line, fails the task, but a wrong-but-valid `Settings` would be trusted.
+- The CI by-name check of the guard task greps the hard-coded `:app:` task line; extend it when a module is added (every subproject now has its own `checkDependencyDenylist`).
 - Init scripts, and the `plugins {}` block of `settings.gradle.kts` beyond what lands on the settings buildscript classpath. Plugin classpaths resolved by `pluginManagement` for project `plugins {}` blocks are covered through each project's and the root buildscript classpath.
 - `-x checkDependencyDenylist` on a developer machine: only CI blocks it, and adding that step to `ci.yml` is a human task.
 
@@ -130,7 +135,7 @@ The wiring test also reads the task state when the task graph is ready (`denylis
 $ ./gradlew :app:checkDependencyDenylist
 BUILD SUCCESSFUL
 $ ./gradlew --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests '*DependencyDenylist*'
-BUILD SUCCESSFUL   (33 tests, 0 failures, 0 skipped)
+BUILD SUCCESSFUL   (35 tests, 0 failures, 0 skipped)
 ```
 
 ## Updating dependencies

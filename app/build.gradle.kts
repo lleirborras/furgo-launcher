@@ -210,15 +210,17 @@ val denylistWiring = lazy {
     listOf("assembleDebug", "assembleRelease", "lint", "testDebugUnitTest").filter(::reachesCheck).joinToString(",")
 }.let { l -> provider { l.value } }
 // State of the check task itself, read when the task graph is ready: a disabled task, an onlyIf or a missing action keeps the edges above green.
+val denylistOnlyIfBaseline = tasks.register("denylistOnlyIfBaseline") { description = "No-op reference for DependencyDenylistTest; never runs." }.also { it.get() }
 val denylistTaskState = lazy {
     val t = tasks.getByName("checkDependencyDenylist")
-    // Gradle adds its own specs to every task's onlyIf, so compare with an ordinary lifecycle task instead of testing for an empty spec.
+    // Gradle adds its own specs to every task's onlyIf, so compare with a freshly registered no-op task instead of testing for an empty spec.
+    // This reads Gradle internals by reflection (CompositeSpec.getSpecs): a Gradle upgrade must re-verify it (the mutation checks in docs/dev-setup.md).
     fun onlyIfSpecs(task: Task): Int {
         val spec = (task as org.gradle.api.internal.TaskInternal).onlyIf
         val getSpecs = org.gradle.api.specs.CompositeSpec::class.java.getDeclaredMethod("getSpecs").apply { isAccessible = true }
         return (getSpecs.invoke(spec) as Collection<*>).size
     }
-    val hasOnlyIf = onlyIfSpecs(t) != onlyIfSpecs(tasks.getByName("preBuild"))
+    val hasOnlyIf = onlyIfSpecs(t) != onlyIfSpecs(denylistOnlyIfBaseline.get())
     "enabled=${t.enabled},onlyIf=$hasOnlyIf,actions=${t.actions.size},inGraph=${gradle.taskGraph.hasTask(t)}," +
         "list=${t.inputs.files.files.joinToString("|") { it.canonicalPath }}"
 }.let { l -> provider { l.value } }

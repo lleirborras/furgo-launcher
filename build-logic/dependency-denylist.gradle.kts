@@ -6,6 +6,7 @@ import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ModuleComponentSelector
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.repositories.FlatDirectoryArtifactRepository
+import org.gradle.api.artifacts.repositories.UrlArtifactRepository
 import org.gradle.api.initialization.Settings
 
 class DenyRule(val group: String, val artifact: String?) {
@@ -37,6 +38,7 @@ fun readDenylist(file: File): List<DenyRule> {
 }
 
 // File dependencies and non-module artifacts are refused on every configuration except this explicit set (AGP 9.5.3 creates both with an SDK file dependency: android.jar and the JDK image).
+// The exemption holds only for project configurations (not buildscript or settings ones) and only for files under the Android SDK or the JDK home.
 val exemptConfigurations = setOf("androidApis", "androidJdkImage")
 
 val denylistFile = project.extra["dependencyDenylistFile"] as File
@@ -45,6 +47,10 @@ val denylistFile = project.extra["dependencyDenylistFile"] as File
 val projectConfigurations = project.configurations
 val buildscriptConfigurations = project.buildscript.configurations
 val rootBuildscriptConfigurations = project.rootProject.buildscript.configurations
+val projectRepositories = project.repositories
+val buildscriptRepositories = project.buildscript.repositories
+val rootBuildscriptRepositories = project.rootProject.buildscript.repositories
+val denylistRootDir = project.rootProject.projectDir
 val settingsObject = gradle.extra.let { if (it.has("dependencyDenylistSettings")) it["dependencyDenylistSettings"] as Settings else null }
 val projectPath = project.path
 
@@ -53,6 +59,7 @@ tasks.register("checkDependencyDenylist") {
     description = "Fails when a denylisted group:artifact is declared or resolved in any configuration (ADR-0012 point 4)."
     inputs.files(denylistFile).withPropertyName("denylist").withPathSensitivity(PathSensitivity.NONE)
     outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
     notCompatibleWithConfigurationCache("resolves every configuration of the project at execution time")
     doLast {
         val rules = readDenylist(denylistFile)
@@ -66,14 +73,33 @@ tasks.register("checkDependencyDenylist") {
                     settings.buildscript.configurations.map { "buildscript settings: ${it.name}" to it }
                 ).distinctBy { System.identityHashCode(it.second) }
         val violations = sortedSetOf<String>()
-        // A flat directory repository has no coordinates, so nothing it serves can be checked.
+        // A flat directory repository has no coordinates, so nothing it serves can be checked. Project and buildscript repositories
+        // also refuse file: URLs (maven, ivy, mavenLocal): local files bypass the checksum and metadata rules. Settings repositories may use file: URLs.
         mapOf(
-            "settings pluginManagement" to settings.pluginManagement.repositories,
-            "settings dependencyResolutionManagement" to settings.dependencyResolutionManagement.repositories,
-            "settings buildscript" to settings.buildscript.repositories,
-        ).forEach { (where, repos) ->
-            repos.filterIsInstance<FlatDirectoryArtifactRepository>().forEach { violations += "$where: declares flatDir repository '${it.name}', which cannot be checked" }
+            "settings pluginManagement" to (settings.pluginManagement.repositories to false),
+            "settings dependencyResolutionManagement" to (settings.dependencyResolutionManagement.repositories to false),
+            "settings buildscript" to (settings.buildscript.repositories to false),
+            "project $projectPath" to (projectRepositories to true),
+            "buildscript $projectPath" to (buildscriptRepositories to true),
+            "buildscript root" to (rootBuildscriptRepositories to true),
+        ).forEach { (where, entry) ->
+            val (repos, refuseFileUrls) = entry
+            repos.forEach { r ->
+                if (r is FlatDirectoryArtifactRepository) violations += "$where: declares flatDir repository '${r.name}', which cannot be checked"
+                if (refuseFileUrls && r is UrlArtifactRepository && r.url.scheme.equals("file", ignoreCase = true)) {
+                    violations += "$where: declares file: repository '${r.name}' (${r.url}), which cannot be checked"
+                }
+            }
         }
+        val trustedRoots: List<java.nio.file.Path> = run {
+            val props = java.util.Properties()
+            File(denylistRootDir, "local.properties").takeIf { it.isFile }?.inputStream()?.use { props.load(it) }
+            listOfNotNull(props.getProperty("sdk.dir"), System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT"), System.getProperty("java.home"))
+                .filter { it.isNotBlank() }.map { File(it).canonicalFile.toPath() }
+        }
+        fun outsideTrustedRoots(f: File) = trustedRoots.none { f.canonicalFile.toPath().startsWith(it) }
+        // Only a project configuration with an exempt name is exempt; same-named buildscript or settings configurations are not.
+        fun isExempt(c: Configuration) = c.name in exemptConfigurations && projectConfigurations.any { it === c }
         fun check(where: String, how: String, group: String?, name: String?) {
             val rule = rules.firstOrNull { it.matches(group, name) } ?: return
             violations += "$where: $how $group:$name (denylist entry '$rule')"
@@ -83,8 +109,15 @@ tasks.register("checkDependencyDenylist") {
             c.dependencies.forEach { check(label, "declares", it.group, it.name) }
             c.dependencyConstraints.forEach { check(label, "constrains", it.group, it.name) }
             // files(), fileTree() and flat directories carry no coordinates, so they cannot be checked: refuse them.
-            if (c.name !in exemptConfigurations) c.dependencies.filterIsInstance<FileCollectionDependency>().forEach {
-                violations += "$label: declares a file dependency (files/fileTree), which cannot be checked against the denylist"
+            // allDependencies includes what the configuration inherits through extendsFrom, so extending an exempt configuration is not a way around the check.
+            c.allDependencies.filterIsInstance<FileCollectionDependency>().forEach { fd ->
+                if (!isExempt(c)) {
+                    violations += "$label: declares a file dependency (files/fileTree), which cannot be checked against the denylist"
+                } else {
+                    fd.files.files.filter(::outsideTrustedRoots).forEach {
+                        violations += "$label: exempt configuration declares file $it outside the Android SDK and the JDK home"
+                    }
+                }
             }
         }
         // The resolved graph of every resolvable configuration: variants, compile, runtime, test, platform/BOM, substitution.
@@ -109,11 +142,15 @@ tasks.register("checkDependencyDenylist") {
                 }
             }
             // Artifacts that belong to neither a module nor a project (file collections, other opaque components).
-            if (c.name !in exemptConfigurations) c.incoming.artifactView {
+            c.incoming.artifactView {
                 isLenient = true
                 componentFilter { it !is ModuleComponentIdentifier && it !is ProjectComponentIdentifier }
             }.artifacts.artifacts.forEach {
-                violations += "$label: resolves artifact ${it.file.name} that is neither a module nor a project artifact"
+                if (!isExempt(c)) {
+                    violations += "$label: resolves artifact ${it.file.name} that is neither a module nor a project artifact"
+                } else if (outsideTrustedRoots(it.file)) {
+                    violations += "$label: exempt configuration resolves ${it.file} outside the Android SDK and the JDK home"
+                }
             }
         }
         if (violations.isNotEmpty()) {

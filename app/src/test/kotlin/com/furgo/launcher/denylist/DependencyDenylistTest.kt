@@ -123,6 +123,26 @@ class DependencyDenylistTest {
         assertClean("exempt_android_apis")
     }
 
+    @Test fun exemptConfigurationsAcceptOnlySdkAndJdkFilesOnProjectConfigurations() {
+        assertDenied("exempt_outside_sdk", "androidApis: exempt configuration declares file", "outside the Android SDK")
+        assertDenied("exempt_extended", "viaApis: declares a file dependency")
+        assertDenied("exempt_buildscript_classpath", "buildscript :exempt_buildscript_classpath: classpath: declares a file dependency")
+    }
+
+    @Test fun flatDirAndFileRepositoriesFailOnProjectAndBuildscriptRepositories() {
+        assertDenied("project_flat_repo", "project :project_flat_repo: declares flatDir repository")
+        assertDenied("project_file_repo", "project :project_file_repo: declares file: repository")
+        assertDenied("buildscript_flat_repo", "buildscript :buildscript_flat_repo: declares flatDir repository")
+        val r = rootRepositoriesRun
+        val m = r.message("root_repo_user")
+        assertTrue(r.output, r.failed("root_repo_user"))
+        assertTrue(m, m.contains("buildscript root: declares flatDir repository"))
+        assertTrue(m, m.contains("buildscript root: declares file: repository"))
+        val s = settingsBuildscriptFlatDirRun
+        assertTrue(s.output, s.failed("settings_flat_user"))
+        assertTrue(s.message("settings_flat_user"), s.message("settings_flat_user").contains("settings buildscript: declares flatDir repository"))
+    }
+
     @Test fun flatDirectoryModulesFail() = assertDenied("flat_dir", "without a group")
 
     @Test fun artifactsThatAreNeitherModuleNorProjectFail() =
@@ -217,6 +237,9 @@ class DependencyDenylistTest {
         private val denylistFile: String = System.getProperty("denylist.file").orEmpty()
         private val script: String = System.getProperty("denylist.script").orEmpty()
 
+        /** A file that exists inside the JDK home, which is a trusted root of the exemption (the nested build runs on the same JDK). */
+        private val jdkFile: String = File(System.getProperty("java.home"), "release").path.replace('\\', '/')
+
         private const val DEFAULT = "\u0000default"
         private const val MISSING = "\u0000missing"
 
@@ -307,8 +330,24 @@ class DependencyDenylistTest {
                 "custom_config_files", """"customTool"(files("libs/local.jar"))""",
                 """configurations.create("customTool") { isCanBeResolved = true; isCanBeConsumed = false }""",
             ),
-            P("exempt_android_apis", """"androidApis"(files("libs/android.jar"))""", """configurations.create("androidApis")"""),
-            P("exempt_jdk_image", """"androidJdkImage"(files("libs/image.jar"))""", """configurations.create("androidJdkImage")"""),
+            P("exempt_android_apis", """"androidApis"(files("$jdkFile"))""", """configurations.create("androidApis")"""),
+            P("exempt_jdk_image", """"androidJdkImage"(files("$jdkFile"))""", """configurations.create("androidJdkImage")"""),
+            P("exempt_outside_sdk", """"androidApis"(files("libs/local.jar"))""", """configurations.create("androidApis")"""),
+            P(
+                "exempt_extended", """"androidApis"(files("$jdkFile"))""",
+                """configurations.create("androidApis")
+                configurations.create("viaApis") { extendsFrom(configurations["androidApis"]) }""",
+            ),
+            P(
+                "exempt_buildscript_classpath", "",
+                head = """buildscript { dependencies { classpath(files("$jdkFile")) } }""",
+            ),
+            P("project_flat_repo", "", """repositories { flatDir { dirs("../flat") } }"""),
+            P(
+                "project_file_repo", "",
+                """repositories { maven { url = uri("file:///nonexistent/m2") }; ivy { url = uri("file:///nonexistent/ivy") } }""",
+            ),
+            P("buildscript_flat_repo", "", head = """buildscript { repositories { flatDir { dirs("../flat") } } }"""),
             P(
                 "flat_dir", """implementation(":flatlib:1.0")""",
                 """repositories { flatDir { dirs("../flat") } }""",
@@ -534,6 +573,20 @@ class DependencyDenylistTest {
                     extra = """dependencyResolutionManagement { repositories { flatDir { dirs("flat") } } }""",
                 ),
             )
+        }
+
+        val settingsBuildscriptFlatDirRun: Run by lazy {
+            settingsRun("denylist-settings-flat", "settings_flat_user", head = """buildscript { repositories { flatDir { dirs("flat") } } }""")
+        }
+
+        val rootRepositoriesRun: Run by lazy {
+            nested("denylist-root-repos") {
+                writeBuild(
+                    it, listOf(P("root_repo_user", """implementation("org.example:clean-lib:1.0")""")),
+                    rootScript = """buildscript { repositories { flatDir { dirs("flat") }; maven { url = uri("file:///nonexistent/m2") } } }""",
+                    withLibDenied = false,
+                )
+            }
         }
 
         val noSettingsRun: Run by lazy { settingsRun("denylist-nosettings", "no_settings_user", register = false) }
