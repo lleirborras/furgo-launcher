@@ -6,7 +6,7 @@
   "timezone": "UTC",
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
-  "minimumReleaseAge": "3 days",
+  "minimumReleaseAge": "7 days",
   "automerge": false,
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
