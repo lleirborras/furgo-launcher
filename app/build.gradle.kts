@@ -35,11 +35,13 @@ dependencies {
 }
 
 // The hygiene test reads what ships: each current variant's merged manifest and linked resources.
+// The linked_resources_binary_format path below is AGP-internal and tied to the AGP version: recheck it on every AGP upgrade.
 androidComponents {
     onVariants { variant ->
         val name = variant.name
         val cap = name.replaceFirstChar { it.uppercase() }
-        val debuggable = android.buildTypes.getByName(checkNotNull(variant.buildType)).isDebuggable
+        // Every build type except debug is a release build, whatever its isDebuggable flag says.
+        val release = variant.buildType != "debug"
         val manifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
         val resources = layout.buildDirectory.file(
             "intermediates/linked_resources_binary_format/$name/process${cap}Resources/linked-resources-binary-format-$name.ap_",
@@ -51,7 +53,7 @@ androidComponents {
             jvmArgumentProviders.add(
                 CommandLineArgumentProvider {
                     listOf(
-                        "-Dhygiene.variant.$name=$debuggable|${manifest.get().asFile.absolutePath}|${resources.get().asFile.absolutePath}",
+                        "-Dhygiene.variant.$name=$release|${manifest.get().asFile.absolutePath}|${resources.get().asFile.absolutePath}",
                     )
                 },
             )
@@ -59,13 +61,17 @@ androidComponents {
     }
 }
 
+// AGP's own aapt2 (Maven artifact, already in verification-metadata.xml), not one from the SDK.
+val aapt2 = androidComponents.sdkComponents.aapt2.flatMap { it.executable }
+
 tasks.withType<Test>().configureEach {
     systemProperty("hygiene.moduleDir", projectDir.absolutePath)
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
-            listOf("-Dhygiene.sdkDir=${androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath}")
+            listOf("-Dhygiene.aapt2=${aapt2.get().asFile.absolutePath}")
         },
     )
+    inputs.file(aapt2).withPropertyName("hygieneAapt2").withPathSensitivity(PathSensitivity.NONE)
     // The hygiene test also scans source-set resources, so edits there must rerun it.
     inputs.files(
         fileTree(layout.projectDirectory.dir("src")) { include("*/res/xml*/**", "*/res/values*/**") },

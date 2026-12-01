@@ -45,15 +45,34 @@ data class Violation(val rule: Rule, val detail: String)
 class ManifestHygieneChecker(private val resources: XmlResources, private val srcRoot: File? = null) {
     constructor(xmlDirs: List<File>, srcRoot: File? = null) : this(DirResources(xmlDirs), srcRoot)
 
-
+    /** Checks a merged manifest given as text, then scans the source sets. */
     fun check(manifest: File, release: Boolean): List<Violation> {
         val out = mutableListOf<Violation>()
         val root = parse(manifest, out)?.documentElement ?: return out
+        checkRoot(root, release, out)?.let { checkShadows(it, out) }
+        return out
+    }
+
+    /** Checks the `AndroidManifest.xml` decoded from the packaged `.ap_` (what the APK carries). */
+    fun checkPackaged(decode: () -> Element, release: Boolean): List<Violation> {
+        val out = mutableListOf<Violation>()
+        val root = try {
+            decode()
+        } catch (e: Exception) {
+            out += Violation(Rule.XML_REJECTED, "packaged AndroidManifest.xml: ${e.javaClass.simpleName}: ${e.message}")
+            return out
+        }
+        checkRoot(root, release, out)
+        return out
+    }
+
+    /** Returns the referenced resource names, or null when there is no `<application>`. */
+    private fun checkRoot(root: Element, release: Boolean, out: MutableList<Violation>): Set<String>? {
         checkPermissions(root, out)
         val app = children(root, "application").singleOrNull()
         if (app == null) {
             out += Violation(Rule.ALLOW_BACKUP, "no <application> element")
-            return out
+            return null
         }
         if (attr(app, "allowBackup") != "false") {
             out += Violation(Rule.ALLOW_BACKUP, "android:allowBackup is ${attr(app, "allowBackup")}")
@@ -74,8 +93,7 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
             .forEach { checkExtraction(it, out) }
         resolve(app, "fullBackupContent", Rule.BACKUP_FILE_MISSING, names, out)
             .forEach { checkFullBackup(it, out) }
-        checkShadows(names, out)
-        return out
+        return names
     }
 
     private fun checkPermissions(root: Element, out: MutableList<Violation>) {
@@ -100,16 +118,17 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
         out: MutableList<Violation>,
     ): List<Element> {
         val ref = attr(app, attrName)
-        val name = ref?.takeIf { it.startsWith("@xml/") }?.removePrefix("@xml/")
-        if (name == null) {
-            out += Violation(missing, "android:$attrName is not an @xml reference ($ref)")
+        if (ref == null || !(ref.startsWith("@xml/") || ref.startsWith("@0x"))) {
+            out += Violation(missing, "android:$attrName is not an xml resource reference ($ref)")
             return emptyList()
         }
-        names += name
-        val docs = resources.resolve(name, out)
-        if (docs == null) out += Violation(missing, "android:$attrName -> $ref has no file")
-        docs.orEmpty().forEach { checkNamespaces(it, out) }
-        return docs.orEmpty()
+        val resolution = resources.resolve(ref, out)
+        if (resolution == null) out += Violation(missing, "android:$attrName -> $ref has no file")
+        ref.takeIf { it.startsWith("@xml/") }?.let { names += it.removePrefix("@xml/") }
+        resolution?.let { names += it.name }
+        val docs = resolution?.docs.orEmpty()
+        docs.forEach { checkNamespaces(it, out) }
+        return docs
     }
 
     private fun checkShadows(names: Set<String>, out: MutableList<Violation>) {
@@ -151,7 +170,11 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
             for (i in 0 until el.attributes.length) {
                 val a = el.attributes.item(i)
                 val ns = a.namespaceURI
-                if (ns != null && ns != ANDROID_NS && ns != XMLNS_NS) {
+                if (ns == XMLNS_NS) {
+                    if (a.nodeValue != ANDROID_NS && a.nodeValue != TOOLS_NS) {
+                        out += Violation(Rule.XML_FOREIGN_NAMESPACE, "declaration ${a.nodeName}=${a.nodeValue}")
+                    }
+                } else if (ns != null && ns != ANDROID_NS) {
                     out += Violation(Rule.XML_FOREIGN_NAMESPACE, "attribute ${a.nodeName} in $ns")
                 }
             }
@@ -242,6 +265,7 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
 
     companion object {
         const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+        const val TOOLS_NS = "http://schemas.android.com/tools"
         const val XMLNS_NS = "http://www.w3.org/2000/xmlns/"
         val DOMAINS = listOf(
             "root", "file", "database", "sharedpref", "external",

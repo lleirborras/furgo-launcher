@@ -80,14 +80,16 @@ output-metadata.json  402B
 
 `ManifestHygieneTest` (`app/src/test/kotlin/com/furgo/launcher/hygiene/`) checks what ships, for every variant that `androidComponents.onVariants` reports:
 
-- The merged manifest (`SingleArtifact.MERGED_MANIFEST`) is read for permissions and attributes.
-- The xml resources it references are read from the variant's linked resources (`processXxxResources` output, `.ap_`) with `aapt2 dump resources` and `aapt2 dump xmltree`. Each must have exactly one configuration of type file (no alias, no qualifier variants). The decoded XML then gets the network, data-extraction and backup rule checks.
-- A variant is checked as release unless its build type is debuggable. Gradle passes the flag and both paths to the test as `-Dhygiene.variant.<name>=...`, and the SDK directory as `-Dhygiene.sdkDir`.
-- `aapt2` is the highest `build-tools/<version>/aapt2` under the SDK. If there is none the test fails (it does not skip), so SDK build-tools must be installed.
+- The merged manifest (`SingleArtifact.MERGED_MANIFEST`, text) is read for permissions and attributes.
+- The variant's linked resources (`.ap_`, from `process<Variant>Resources`) are converted with `aapt2 convert --output-format proto`. A small protobuf wire reader in the test (no dependency) decodes `AndroidManifest.xml`, `resources.pb` and `res/xml/*.xml` into a DOM. Booleans are read from the compiled item, not from the source string. Malformed protobuf, duplicate attributes and unknown wire types fail closed (`XML_REJECTED`).
+- The packaged manifest gets the same manifest checks as the merged text, so a flag added at link time (for example `--debug-mode`) is seen.
+- The three referenced xml resources are resolved through `resources.pb` and must each have exactly one unqualified configuration of type file (no alias, no qualifier variants, no library or extra-directory copy). The decoded XML gets the network, data-extraction and backup rule checks. Namespace declarations other than android and tools are rejected.
+- A variant is checked as release unless its build type is named `debug`, whatever its `isDebuggable` flag says. Gradle passes `-Dhygiene.variant.<name>=<release>|<merged manifest>|<linked .ap_>` and `-Dhygiene.aapt2`. The `.ap_` path (`intermediates/linked_resources_binary_format/<variant>/process<Variant>Resources/`) is AGP-internal and tied to the AGP version; recheck it on every AGP upgrade.
+- `aapt2` is AGP's own (`androidComponents.sdkComponents.aapt2`, the Maven artifact already in the verification metadata). If the property is absent, or the `.ap_` is missing, the test fails; it does not skip. No SDK build-tools are needed.
 - A second, cheap layer scans `app/src/*/res/xml*` and `app/src/*/res/values*` (except `main/res/xml`, `test` and `androidTest`) for a file or an xml item with a referenced name.
-- XML is parsed with DOCTYPE, external entities and XInclude disabled.
+- Source xml in fixtures is parsed with DOCTYPE, external entities and XInclude disabled.
 
-Planted failures live in `app/src/test/resources/hygiene/<case>/`; the `clean` case supplies the xml files that other cases do not override. Captured `aapt2` dump text is in `hygiene/aapt2/`. The `Test` tasks depend on each variant's `process<Variant>Resources` and take the manifests, linked resources and `src/*/res/xml*` and `values*` as inputs. The expected count is the number of `@Test` methods in `ManifestHygieneTest`; read it from `app/build/test-results/testDebugUnitTest/TEST-com.furgo.launcher.hygiene.ManifestHygieneTest.xml`.
+Planted failures live in `app/src/test/resources/hygiene/<case>/`; the `clean` case supplies the xml files that other cases do not override. `hygiene/proto/clean-debug.pb.ap_` and `clean-release.pb.ap_` are real aapt2 output, made with `aapt2 convert --output-format proto -o <out> app/build/intermediates/linked_resources_binary_format/<variant>/process<Variant>Resources/linked-resources-binary-format-<variant>.ap_`; the tests plant structures on top of them with the writer in `ProtoBuilder.kt`. The `Test` tasks depend on each variant's `process<Variant>Resources` and take the manifests, linked resources and `src/*/res/xml*` and `values*` as inputs. The expected count is the number of `@Test` methods in `ManifestHygieneTest`; read it from `app/build/test-results/testDebugUnitTest/TEST-com.furgo.launcher.hygiene.ManifestHygieneTest.xml`.
 
 ```
 $ ./gradlew --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests '*ManifestHygiene*'
