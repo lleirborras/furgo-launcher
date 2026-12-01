@@ -187,9 +187,7 @@ tasks.withType<Test>().configureEach {
 }
 
 // BEGIN T-005 dependency denylist (ADR-0012 point 4). Own block: keep edits from other slices outside it.
-extra["dependencyDenylistFile"] = rootProject.file("build-logic/dependency-denylist.txt")
-apply(from = rootProject.file("build-logic/dependency-denylist.gradle.kts"))
-tasks.matching { it.name == "preBuild" }.configureEach { dependsOn("checkDependencyDenylist") }
+// The check task is applied and wired by the root build.gradle.kts (T-005 block) for every subproject.
 // DependencyDenylistTest runs the script above in nested Gradle builds from this Gradle distribution.
 val denylistFileForTests = rootProject.file("build-logic/dependency-denylist.txt")
 val denylistScriptForTests = rootProject.file("build-logic/dependency-denylist.gradle.kts")
@@ -211,9 +209,25 @@ val denylistWiring = lazy {
     }
     listOf("assembleDebug", "assembleRelease", "lint", "testDebugUnitTest").filter(::reachesCheck).joinToString(",")
 }.let { l -> provider { l.value } }
+// State of the check task itself, read when the task graph is ready: a disabled task, an onlyIf or a missing action keeps the edges above green.
+val denylistOnlyIfBaseline = tasks.register("denylistOnlyIfBaseline") { description = "No-op reference for DependencyDenylistTest; never runs." }.also { it.get() }
+val denylistTaskState = lazy {
+    val t = tasks.getByName("checkDependencyDenylist")
+    // Gradle adds its own specs to every task's onlyIf, so compare with a freshly registered no-op task instead of testing for an empty spec.
+    // This reads Gradle internals by reflection (CompositeSpec.getSpecs): a Gradle upgrade must re-verify it (the mutation checks in docs/dev-setup.md).
+    fun onlyIfSpecs(task: Task): Int {
+        val spec = (task as org.gradle.api.internal.TaskInternal).onlyIf
+        val getSpecs = org.gradle.api.specs.CompositeSpec::class.java.getDeclaredMethod("getSpecs").apply { isAccessible = true }
+        return (getSpecs.invoke(spec) as Collection<*>).size
+    }
+    val hasOnlyIf = onlyIfSpecs(t) != onlyIfSpecs(denylistOnlyIfBaseline.get())
+    "enabled=${t.enabled},onlyIf=$hasOnlyIf,actions=${t.actions.size},inGraph=${gradle.taskGraph.hasTask(t)}," +
+        "list=${t.inputs.files.files.joinToString("|") { it.canonicalPath }}"
+}.let { l -> provider { l.value } }
 tasks.withType<Test>().configureEach {
     inputs.files(denylistFileForTests, denylistScriptForTests).withPropertyName("denylistBuildLogic").withPathSensitivity(PathSensitivity.NONE)
     inputs.property("denylistWiring", denylistWiring)
+    inputs.property("denylistTaskState", denylistTaskState)
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
             listOfNotNull(
@@ -221,6 +235,7 @@ tasks.withType<Test>().configureEach {
                 "-Ddenylist.script=${denylistScriptForTests.absolutePath}",
                 "-Ddenylist.tmpDir=${denylistTmp.get().asFile.absolutePath}",
                 "-Ddenylist.wiring=${denylistWiring.get()}",
+                "-Ddenylist.taskState=${denylistTaskState.get()}",
                 denylistGradleHome?.let { "-Ddenylist.gradleHome=${it.absolutePath}" },
             )
         },
@@ -564,6 +579,7 @@ androidComponents {
 // once the APK artifact has been read in the same build (order-dependent), so it is done here, before any task runs, and cached.
 gradle.taskGraph.whenReady {
     denylistWiring.get()
+    denylistTaskState.get()
     apkSizeWiring.get()
     harnessWiring.get()
 }
