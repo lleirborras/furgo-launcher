@@ -15,36 +15,74 @@ sealed interface PolicyDecision {
 
     data class Blocked(val reason: BlockReason) : PolicyDecision
 
-    val isAllowed: Boolean get() = this !is Blocked
+    val isAllowed: Boolean get() = this === Allowed || this === AllowedByOverride
 }
 
-/** Where the policy reads the raw driving state (UNKNOWN included). Production: the state machine's `state()`. */
-fun interface DrivingStateSource {
+/**
+ * Where the policy reads the driving state. Production: a thin adapter over [DrivingStateMachine]
+ * (`state()` and `parkedEpoch()`).
+ */
+interface DrivingStateSource {
+    /** The raw state, UNKNOWN included. */
     fun state(): DrivingState
+
+    /** Changes every time the state enters PARKED, whether or not anyone polled (see `DrivingStateMachine.parkedEpoch`). */
+    fun parkedEpoch(): Long
+}
+
+/** One look at the driving state. [parkedEpoch] is -1 when the source failed. */
+data class DrivingReading(val raw: DrivingState, val effective: DrivingState, val parkedEpoch: Long)
+
+/**
+ * The one state source and the one [UnknownPolicy] that [DrivingPolicy] and [PassengerOverride] share,
+ * so they cannot drift apart.
+ *
+ * Fail closed: a source that throws reads as MOVING, whatever [unknownPolicy] says; AS_PARKED applies
+ * only to a real UNKNOWN reading.
+ */
+class DrivingInputs(
+    private val source: DrivingStateSource,
+    val unknownPolicy: UnknownPolicy = UnknownPolicy.AS_MOVING,
+) {
+    /** Takes no lock of its own. Callers read before taking their own lock (lock order: source, then override). */
+    fun read(): DrivingReading = try {
+        val raw = source.state()
+        val epoch = source.parkedEpoch()
+        val effective = when {
+            raw != DrivingState.UNKNOWN -> raw
+            unknownPolicy == UnknownPolicy.AS_PARKED -> DrivingState.PARKED
+            else -> DrivingState.UNKNOWN
+        }
+        DrivingReading(raw, effective, epoch)
+    } catch (_: Exception) {
+        DrivingReading(DrivingState.MOVING, DrivingState.MOVING, -1L)
+    }
 }
 
 /**
  * The setup-action table. Every setup surface registers its action with [register] and asks [decide]
  * before it opens (REQ-SYS-123). It can read the passenger override but never grants it.
  *
- * Fail closed: an unregistered action is blocked in every state; a source that throws counts as UNKNOWN;
- * UNKNOWN follows [unknownPolicy], whose restricted default is [UnknownPolicy.AS_MOVING] (REQ-SYS-121).
+ * Fail closed: an unregistered action is blocked in every state; UNKNOWN blocks unless the shared
+ * [DrivingInputs] says AS_PARKED (REQ-SYS-121, default AS_MOVING).
  *
  * Row for STOPPED: blocked, the same as MOVING, until the T-023 decision (HD-10) says otherwise.
  *
  * Thread-safe.
  */
 class DrivingPolicy(
-    private val source: DrivingStateSource,
+    private val inputs: DrivingInputs,
     private val override: OverrideStatus,
-    private val unknownPolicy: UnknownPolicy = UnknownPolicy.AS_MOVING,
 ) {
     private val lock = Any()
     private val registered = LinkedHashSet<SetupAction>(SetupActions.ALL)
 
-    /** Adds [action] to the table. Registering the same action again changes nothing. */
-    fun register(action: SetupAction) {
-        synchronized(lock) { registered.add(action) }
+    /**
+     * Adds [action] to the table. Registering the same action again changes nothing. Returns false, and
+     * leaves the action unregistered (so blocked), when the table already holds [MAX_ACTIONS].
+     */
+    fun register(action: SetupAction): Boolean = synchronized(lock) {
+        action in registered || (registered.size < MAX_ACTIONS && registered.add(action))
     }
 
     fun isRegistered(action: SetupAction): Boolean = synchronized(lock) { action in registered }
@@ -52,28 +90,24 @@ class DrivingPolicy(
     fun registeredActions(): Set<SetupAction> = synchronized(lock) { registered.toSet() }
 
     /**
-     * Allowed in PARKED (and in UNKNOWN only when [unknownPolicy] is AS_PARKED); blocked otherwise unless
-     * the override is active.
+     * Allowed when the effective state is PARKED; blocked otherwise unless the override is active.
      */
     fun decide(action: SetupAction): PolicyDecision {
         if (!isRegistered(action)) return PolicyDecision.Blocked(BlockReason.UNREGISTERED)
-        val raw = sample()
-        val overridden = override.activeFor(raw)
-        val reason = reasonFor(raw) ?: return PolicyDecision.Allowed
+        val reading = inputs.read()
+        val overridden = override.activeFor(reading)
+        val reason = reasonFor(reading) ?: return PolicyDecision.Allowed
         return if (overridden) PolicyDecision.AllowedByOverride else PolicyDecision.Blocked(reason)
     }
 
-    private fun sample(): DrivingState = try {
-        source.state()
-    } catch (_: Exception) {
-        DrivingState.UNKNOWN
+    companion object {
+        const val MAX_ACTIONS = 128
     }
 
-    private fun reasonFor(state: DrivingState): BlockReason? = when (state) {
+    private fun reasonFor(reading: DrivingReading): BlockReason? = when (reading.effective) {
         DrivingState.PARKED -> null
         DrivingState.MOVING -> BlockReason.MOVING
         DrivingState.STOPPED -> BlockReason.STOPPED
-        DrivingState.UNKNOWN ->
-            if (unknownPolicy == UnknownPolicy.AS_PARKED) null else BlockReason.UNKNOWN
+        DrivingState.UNKNOWN -> BlockReason.UNKNOWN
     }
 }

@@ -6,11 +6,12 @@ package com.furgo.launcher.core.driving.policy
  */
 data class SetupAction(val id: String) {
     init {
-        require(id.isNotBlank() && id.length <= MAX_ID_LENGTH) { "setup action id" }
+        require(ID_PATTERN.matches(id)) { "setup action id" }
     }
 
     companion object {
         const val MAX_ID_LENGTH = 64
+        private val ID_PATTERN = Regex("[a-z0-9._-]{1,$MAX_ID_LENGTH}")
     }
 }
 

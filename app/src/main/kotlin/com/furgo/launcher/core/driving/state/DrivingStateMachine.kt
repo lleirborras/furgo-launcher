@@ -55,6 +55,11 @@ class DrivingStateMachine(
     fun updateSpeed(kmh: Double?) = synchronized(lock) {
         val now = clock.monotonicNanos()
         expire(now)
+        applySpeed(kmh, now)
+        trackParked(now)
+    }
+
+    private fun applySpeed(kmh: Double?, now: Long) {
         if (kmh == null || !kmh.isFinite() || kmh < 0.0) {
             if (committedMoving == true) {
                 pendingMoving = null
@@ -62,7 +67,7 @@ class DrivingStateMachine(
                 speedKmh = null
                 resetSpeedSide()
             }
-            return@synchronized
+            return
         }
         speedKmh = kmh
         speedAt = now
@@ -74,6 +79,7 @@ class DrivingStateMachine(
         expire(now)
         gearPark = set
         gearParkAt = now
+        trackParked(now)
     }
 
     fun updateParkBrake(set: Boolean?) = synchronized(lock) {
@@ -81,13 +87,40 @@ class DrivingStateMachine(
         expire(now)
         parkBrake = set
         parkBrakeAt = now
+        trackParked(now)
     }
 
     /** The state now, [DrivingState.UNKNOWN] included. */
     fun state(): DrivingState = synchronized(lock) {
         val now = clock.monotonicNanos()
         expire(now)
-        compute(now)
+        trackParked(now)
+    }
+
+    /**
+     * Counts every transition into PARKED, checked inside each `update*` call and each [state] call, so a
+     * Parked moment is counted even if nobody polls (inputs re-report). A reader that saw epoch N and
+     * later sees another value knows the machine was Parked in between. Starts at 0.
+     */
+    fun parkedEpoch(): Long = synchronized(lock) {
+        val now = clock.monotonicNanos()
+        expire(now)
+        trackParked(now)
+        parkedEpoch
+    }
+
+    private var parkedEpoch = 0L
+    private var wasParked = false
+
+    private fun trackParked(now: Long): DrivingState {
+        val s = compute(now)
+        if (s == DrivingState.PARKED) {
+            if (!wasParked) parkedEpoch++
+            wasParked = true
+        } else {
+            wasParked = false
+        }
+        return s
     }
 
     /** The state with UNKNOWN mapped by [unknownPolicy]; never UNKNOWN. */
