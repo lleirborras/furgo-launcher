@@ -3,6 +3,7 @@ package com.furgo.launcher.core.common
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,7 +23,9 @@ class CoreSeamsNoAndroidImportTest {
     // this one reads the compiled main classes, so any real Android reference fails it after a recompile.
     @Test
     fun coreCommonMainClassesReferenceNoAndroidType() {
-        val location = File(Clock::class.java.protectionDomain.codeSource.location.toURI())
+        val url = Clock::class.java.protectionDomain?.codeSource?.location
+        assertNotNull("Clock has no code source", url)
+        val location = File(url!!.toURI())
         val entries: Map<String, ByteArray> = if (location.isDirectory) {
             location.walkTopDown().filter { it.isFile && it.extension == "class" }
                 .associate { it.relativeTo(location).invariantSeparatorsPath to it.readBytes() }

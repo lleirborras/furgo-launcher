@@ -11,12 +11,17 @@ class FakeClock(
     /** Moves both clocks forward by [millis]. */
     fun advanceMillis(millis: Long) {
         require(millis >= 0) { "monotonic clock cannot go back" }
-        monotonicNanos += millis * 1_000_000L
-        wallMillis += millis
+        monotonicNanos = Math.addExact(monotonicNanos, Math.multiplyExact(millis, 1_000_000L))
+        wallMillis = Math.addExact(wallMillis, millis)
     }
 
     /** Moves only the wall clock, forward or back, as a user or network time change would. */
     fun jumpWallMillis(delta: Long) {
         wallMillis += delta
+    }
+
+    /** A reboot: the monotonic clock restarts at [monotonicNanos]; the wall clock keeps its value. */
+    fun reboot(monotonicNanos: Long = 0L) {
+        this.monotonicNanos = monotonicNanos
     }
 }

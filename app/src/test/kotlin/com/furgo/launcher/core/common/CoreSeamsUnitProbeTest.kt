@@ -8,6 +8,7 @@ class CoreSeamsUnitProbeTest {
     private fun nullFields(v: UnitProbeValues): Set<ProbeField> = buildSet {
         if (v.apiLevel == null) add(ProbeField.API_LEVEL)
         if (v.lowRamFlag == null) add(ProbeField.LOW_RAM_FLAG)
+        if (v.totalMemBytes == null) add(ProbeField.TOTAL_MEM)
         if (v.features == null) add(ProbeField.FEATURES)
         if (v.windowWidthPx == null) add(ProbeField.WINDOW_WIDTH)
         if (v.windowHeightPx == null) add(ProbeField.WINDOW_HEIGHT)
@@ -23,8 +24,18 @@ class CoreSeamsUnitProbeTest {
 
     @Test
     fun setValuesAreReturned() {
-        val v = UnitProbeFixture().apiLevel(26).lowRam(true).features("a", "b").window(800, 480, 120).build().read()
-        assertEquals(UnitProbeValues(26, true, setOf("a", "b"), 800, 480, 120), v)
+        val v = UnitProbeFixture().apiLevel(value = 26).lowRam(value = true).totalMemBytes(value = 1024L)
+            .features("a", "b").window(widthPx = 800, heightPx = 480, densityDpi = 120).build().read()
+        val expected = UnitProbeValues(
+            apiLevel = 26,
+            lowRamFlag = true,
+            totalMemBytes = 1024L,
+            features = setOf("a", "b"),
+            windowWidthPx = 800,
+            windowHeightPx = 480,
+            densityDpi = 120,
+        )
+        assertEquals(expected, v)
     }
 
     @Test
@@ -37,6 +48,15 @@ class CoreSeamsUnitProbeTest {
     @Test
     fun allFieldsCanBeUnavailable() {
         val v = UnitProbeFixture().unavailable(*ProbeField.values()).values()
-        assertEquals(UnitProbeValues(null, null, null, null, null, null), v)
+        val expected = UnitProbeValues(
+            apiLevel = null,
+            lowRamFlag = null,
+            totalMemBytes = null,
+            features = null,
+            windowWidthPx = null,
+            windowHeightPx = null,
+            densityDpi = null,
+        )
+        assertEquals(expected, v)
     }
 }
