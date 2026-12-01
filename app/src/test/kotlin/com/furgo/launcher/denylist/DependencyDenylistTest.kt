@@ -3,6 +3,7 @@ package com.furgo.launcher.denylist
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,16 +31,16 @@ class DependencyDenylistTest {
     }
 
     private fun assertDenied(name: String, vararg coords: String) {
-        val r = mainRun
+        val r = sharedRun
         assertTrue("$name must fail.\n${r.output}", r.failed(name))
         coords.forEach { assertTrue("$name message lacks $it:\n${r.message(name)}", r.message(name).contains(it)) }
     }
 
     private fun assertClean(name: String) {
-        assertTrue("$name must pass.\n${mainRun.output}", mainRun.passed(name))
+        assertTrue("$name must pass.\n${sharedRun.output}", sharedRun.passed(name))
     }
 
-    private val mainRun get() = sharedRun
+    private fun assertInvalidList(name: String) = assertDenied(name, "Invalid denylist entry")
 
     @Test fun cleanProjectPasses() = assertClean("clean_project")
 
@@ -108,45 +109,90 @@ class DependencyDenylistTest {
 
     @Test fun unresolvableDeniedDependencyFails() = assertDenied("unresolved", "com.google.firebase:firebase-analytics")
 
-    @Test fun denylistIsReadFromTheFileOnly() {
-        val before = custom("""org.example:clean-lib""", "clean_project")
-        assertTrue(before.output, before.failed("clean_project"))
-        assertTrue(before.message("clean_project"), before.message("clean_project").contains("org.example:clean-lib"))
-        val glob = custom("""org.example:clean-*""", "clean_project")
-        assertTrue(glob.output, glob.failed("clean_project"))
-        val other = custom("""org.other""", "clean_project")
-        assertTrue(other.output, other.passed("clean_project"))
+    @Test fun fileDependenciesFail() {
+        assertDenied("files_dependency", "file dependency")
+        assertDenied("file_tree_dependency", "file dependency")
+        assertDenied("files_runtime_only", "file dependency")
     }
 
-    @Test fun missingEmptyOrMalformedDenylistFailsClosed() {
-        custom(null, "clean_project").let { assertTrue(it.output, it.message("clean_project").contains("not found")) }
-        custom("# only a comment\n", "clean_project").let { assertTrue(it.output, it.message("clean_project").contains("no entries")) }
-        custom("a:b:c\n", "clean_project").let { assertTrue(it.output, it.message("clean_project").contains("Invalid denylist entry")) }
+    @Test fun flatDirectoryModulesFail() = assertDenied("flat_dir", "without a group")
+
+    @Test fun artifactsThatAreNeitherModuleNorProjectFail() =
+        assertDenied("files_dependency", "neither a module nor a project artifact")
+
+    @Test fun denylistIsReadFromTheFile() {
+        assertDenied("list_exact", "org.example:clean-lib")
+        assertDenied("list_glob", "org.example:clean-lib")
+        assertClean("list_other")
+        assertDenied("list_upper_case_entry", "org.example:clean-lib")
     }
 
-    @Test fun realDenylistNamesTheAdrGroups() {
-        val entries = File(Companion.denylistFile).readLines().map { it.trim().lowercase() }
-        listOf("com.google.android.gms", "com.google.firebase").forEach { assertTrue(it, it in entries) }
-        assertFalse(entries.isEmpty())
+    @Test fun artifactRuleSparesASiblingArtifact() {
+        assertClean("list_sibling")
+        assertDenied("list_exact", "org.example:clean-lib")
     }
 
-    private fun custom(list: String?, project: String): Run {
-        val dir = Files.createTempDirectory("denylist-custom").toFile()
-        try {
-            val file = File(dir, "denylist.txt")
-            if (list != null) file.writeText(list)
-            return Companion.runGradle(dir, Companion.writeProjects(dir, only = listOf(project)), file.path)
-        } finally {
-            dir.deleteRecursively()
-        }
+    @Test fun missingOrEmptyDenylistFailsClosed() {
+        assertDenied("list_missing", "not found")
+        assertDenied("list_empty", "no entries")
+    }
+
+    @Test fun malformedDenylistEntriesFail() {
+        assertInvalidList("list_three_parts")
+        assertInvalidList("list_inline_comment")
+        assertInvalidList("list_group_wildcard")
+        assertInvalidList("list_trailing_dot")
+        assertInvalidList("list_leading_dot")
+        assertInvalidList("list_double_dot")
+        assertInvalidList("list_bom")
+        assertInvalidList("list_non_ascii")
+        assertInvalidList("list_kelvin_sign")
+        assertInvalidList("list_embedded_space")
+        assertInvalidList("list_artifact_wildcard_inside")
+        assertInvalidList("list_empty_artifact")
+    }
+
+    @Test fun buildscriptClasspathOfProjectAndRootIsChecked() {
+        assertDenied("buildscript_classpath", "buildscript :buildscript_classpath: classpath", "com.google.firebase:firebase-analytics")
+        val r = rootBuildscriptRun
+        assertTrue(r.output, r.failed("root_buildscript_user"))
+        assertTrue(r.message("root_buildscript_user"), r.message("root_buildscript_user").contains("buildscript root: classpath"))
+    }
+
+    @Test fun checkIsWiredIntoEveryBuildPath() {
+        val wired = System.getProperty("denylist.wiring").orEmpty().split(",").toSet()
+        assertEquals(setOf("assembleDebug", "assembleRelease", "lint", "testDebugUnitTest"), wired)
+    }
+
+    @Test fun realDenylistIsStrictlyFormattedAndNamesTheAdrGroups() {
+        val lines = File(denylistFile).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        val strict = Regex("^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+\\*?)?$")
+        lines.forEach { assertTrue(it, strict.matches(it)) }
+        val entries = lines.map { it.lowercase() }
+        listOf(
+            "com.google.android.gms", "com.google.firebase", "com.google.gms", "io.appmetrica", "com.yandex.android:mobmetricalib*",
+            "com.microsoft.clarity", "io.sentry", "com.bytedance.sdk", "net.hockeyapp.android",
+        ).forEach { assertTrue(it, it in entries) }
+        assertEquals(entries.size, entries.toSet().size)
     }
 
     companion object {
-        private val denylistFile: String = requireNotNull(System.getProperty("denylist.file")) { "denylist.file not set" }
-        private val script: String = requireNotNull(System.getProperty("denylist.script")) { "denylist.script not set" }
-        private val gradleHome: String = requireNotNull(System.getProperty("denylist.gradleHome")) { "denylist.gradleHome not set" }
+        private val denylistFile: String = System.getProperty("denylist.file").orEmpty()
+        private val script: String = System.getProperty("denylist.script").orEmpty()
 
-        private class P(val name: String, val deps: String, val extra: String = "")
+        private const val DEFAULT = "\u0000default"
+        private const val MISSING = "\u0000missing"
+
+        /** [list] is the denylist text for this project: [DEFAULT] is the real file, [MISSING] a file that does not exist. */
+        private class P(
+            val name: String,
+            val deps: String,
+            val extra: String = "",
+            val head: String = "",
+            val list: String = DEFAULT,
+        )
+
+        private fun cleanWith(name: String, list: String) = P(name, """implementation("org.example:clean-lib:1.0")""", list = list)
 
         private val projects = listOf(
             P("clean_project", """implementation("org.example:clean-lib:1.0")"""),
@@ -160,8 +206,11 @@ class DependencyDenylistTest {
             P("analytics_sdk", """implementation("com.appsflyer:af-android-sdk:1.0")"""),
             P("crash_reporting", """runtimeOnly("io.sentry:sentry-android:1.0")"""),
             P("advertising", """implementation("com.applovin:applovin-sdk:1.0")"""),
-            P("lookalike", """implementation("com.google.firebasefoo:thing:1.0")
-                implementation("com.google.android.gmsfoo:thing:1.0")"""),
+            P(
+                "lookalike",
+                """implementation("com.google.firebasefoo:thing:1.0")
+                implementation("com.google.android.gmsfoo:thing:1.0")""",
+            ),
             P(
                 "custom_variant_runtime", "",
                 """val debug by sourceSets.creating
@@ -177,11 +226,17 @@ class DependencyDenylistTest {
                 "constraint", """implementation("org.example:clean-lib:1.0")""",
                 """dependencies { constraints { implementation("com.google.firebase:firebase-analytics:1.0") } }""",
             ),
-            P("platform_versioned", """implementation(platform("org.example:bom:1.0"))
-                implementation("com.google.firebase:firebase-analytics")"""),
+            P(
+                "platform_versioned",
+                """implementation(platform("org.example:bom:1.0"))
+                implementation("com.google.firebase:firebase-analytics")""",
+            ),
             P("bom_dependencies", """implementation("org.example:bom-deps:1.0")"""),
-            P("platform_only_manages", """implementation(platform("org.example:bom:1.0"))
-                implementation("org.example:clean-lib")"""),
+            P(
+                "platform_only_manages",
+                """implementation(platform("org.example:bom:1.0"))
+                implementation("org.example:clean-lib")""",
+            ),
             P(
                 "substituted_declared", """implementation("com.google.firebase:firebase-analytics:1.0")""",
                 """configurations.all { resolutionStrategy.dependencySubstitution {
@@ -206,7 +261,46 @@ class DependencyDenylistTest {
                 """implementation("org.example:uses-gms:1.0") { exclude(group = "com.google.android.gms") }""",
             ),
             P("unresolved", """implementation("com.google.firebase:firebase-analytics:9.9.9")"""),
+            P("files_dependency", """implementation(files("libs/local.jar"))"""),
+            P("file_tree_dependency", """implementation(fileTree("libs"))"""),
+            P("files_runtime_only", """runtimeOnly(files("libs/local.jar"))"""),
+            P(
+                "flat_dir", """implementation(":flatlib:1.0")""",
+                """repositories { flatDir { dirs("../flat") } }""",
+            ),
+            P(
+                "buildscript_classpath", "",
+                head = """buildscript {
+                    repositories { maven { url = uri("REPO") } }
+                    dependencies { classpath("com.google.firebase:firebase-analytics:1.0") }
+                }""",
+            ),
+            cleanWith("list_exact", "org.example:clean-lib"),
+            cleanWith("list_glob", "org.example:clean-*"),
+            cleanWith("list_other", "org.other"),
+            cleanWith("list_upper_case_entry", "ORG.EXAMPLE:CLEAN-LIB"),
+            P("list_sibling", """implementation("org.example:sibling-lib:1.0")""", list = "org.example:clean-lib"),
+            cleanWith("list_missing", MISSING),
+            cleanWith("list_empty", "# only a comment\n\n"),
+            cleanWith("list_three_parts", "a:b:c"),
+            cleanWith("list_inline_comment", "org.other#note"),
+            cleanWith("list_group_wildcard", "org.ex*"),
+            cleanWith("list_trailing_dot", "org.other."),
+            cleanWith("list_leading_dot", ".org.other"),
+            cleanWith("list_double_dot", "org..other"),
+            cleanWith("list_bom", "﻿org.other"),
+            cleanWith("list_non_ascii", "org.äther"),
+            cleanWith("list_kelvin_sign", "org.Kochava"),
+            cleanWith("list_embedded_space", "org.other :x"),
+            cleanWith("list_artifact_wildcard_inside", "org.other:a*b"),
+            cleanWith("list_empty_artifact", "org.other:"),
         )
+
+        private lateinit var repo: File
+
+        private fun jar(file: File) {
+            ZipOutputStream(file.outputStream()).use { }
+        }
 
         private fun pom(group: String, artifact: String, version: String = "1.0", body: String = "", packaging: String = "jar") {
             val dir = File(repo, "${group.replace('.', '/')}/$artifact/$version").also { it.mkdirs() }
@@ -214,6 +308,7 @@ class DependencyDenylistTest {
                 """<project><modelVersion>4.0.0</modelVersion><groupId>$group</groupId><artifactId>$artifact</artifactId>
                 <version>$version</version><packaging>$packaging</packaging>$body</project>""",
             )
+            if (packaging == "jar") jar(File(dir, "$artifact-$version.jar"))
         }
 
         private fun dep(g: String, a: String, v: String = "1.0") =
@@ -236,12 +331,10 @@ class DependencyDenylistTest {
             )
         }
 
-        private lateinit var repo: File
-        private lateinit var mainDir: File
-
         private fun writeRepo(dir: File) {
             repo = File(dir, "repo")
             pom("org.example", "clean-lib")
+            pom("org.example", "sibling-lib")
             pom("com.google.android.gms", "play-services-base")
             pom("com.google.android.gms.ads", "ads-lite")
             pom("com.google.firebase", "firebase-analytics")
@@ -263,10 +356,15 @@ class DependencyDenylistTest {
             pom("org.example", "bom-deps", packaging = "pom", body = "<dependencies>${dep("com.google.firebase", "firebase-analytics")}</dependencies>")
         }
 
-        fun writeProjects(dir: File, only: List<String>? = null): File {
+        private fun path(f: File) = f.path.replace('\\', '/')
+
+        private fun writeBuild(dir: File, chosen: List<P>, rootScript: String = "", withLibDenied: Boolean = true): File {
             val root = File(dir, "build").also { it.mkdirs() }
             writeRepo(dir)
-            val chosen = projects.filter { only == null || it.name in only }
+            File(dir, "flat").mkdirs()
+            File(root, "flat").mkdirs()
+            File(root, "flat/flatlib-1.0.jar").also { jar(it) }
+            val lists = File(dir, "lists").also { it.mkdirs() }
             File(root, "settings.gradle.kts").writeText(
                 """
                 rootProject.name = "fx"
@@ -274,24 +372,33 @@ class DependencyDenylistTest {
                     repositories { maven { url = uri("${repo.toURI()}"); metadataSources { mavenPom(); gradleMetadata() } } }
                     versionCatalogs { create("libs") { library("fb", "com.google.firebase", "firebase-analytics").version("1.0") } }
                 }
-                include(":libdenied", ${chosen.joinToString { "\":${it.name}\"" }})
+                ${if (withLibDenied) "include(\":libdenied\")" else ""}
+                include(${chosen.joinToString { "\":${it.name}\"" }})
                 """.trimIndent(),
             )
-            File(root, "build.gradle.kts").writeText("")
-            File(root, "libdenied").mkdirs()
-            File(root, "libdenied/build.gradle.kts").writeText(
-                """
-                plugins { `java-library` }
-                dependencies { api("com.google.android.gms:play-services-base:1.0") }
-                """.trimIndent(),
-            )
+            File(root, "build.gradle.kts").writeText(rootScript.replace("REPO", path(repo)))
+            if (withLibDenied) {
+                File(root, "libdenied").mkdirs()
+                File(root, "libdenied/build.gradle.kts").writeText(
+                    """
+                    plugins { `java-library` }
+                    dependencies { api("com.google.android.gms:play-services-base:1.0") }
+                    """.trimIndent(),
+                )
+            }
             chosen.forEach { p ->
+                val list = when (p.list) {
+                    DEFAULT -> File(denylistFile)
+                    MISSING -> File(lists, "${p.name}-does-not-exist.txt")
+                    else -> File(lists, "${p.name}.txt").also { it.writeText(p.list, Charsets.UTF_8) }
+                }
                 File(root, p.name).mkdirs()
                 File(root, "${p.name}/build.gradle.kts").writeText(
                     """
+                    ${p.head.replace("REPO", path(repo))}
                     plugins { `java-library` }
-                    extra["dependencyDenylistFile"] = file(property("denylist.file") as String)
-                    apply(from = file(property("denylist.script") as String))
+                    extra["dependencyDenylistFile"] = file("${path(list)}")
+                    apply(from = file("${path(File(script))}"))
                     ${p.extra}
                     dependencies {
                         ${p.deps}
@@ -302,13 +409,27 @@ class DependencyDenylistTest {
             return root
         }
 
-        fun runGradle(scratch: File, root: File, denylist: String): Run {
+        private fun gradleHome(): File {
+            val home = System.getProperty("denylist.gradleHome")
+            check(!home.isNullOrBlank()) { "Gradle distribution directory is unknown (gradle.gradleHomeDir is null); the nested builds cannot start" }
+            return File(home)
+        }
+
+        private fun runGradle(scratch: File, root: File): Run {
+            val windows = System.getProperty("os.name").lowercase().startsWith("windows")
+            val launcher = File(gradleHome(), if (windows) "bin/gradle.bat" else "bin/gradle")
+            check(launcher.isFile) { "Gradle launcher not found: $launcher" }
+            val tmp = File(System.getProperty("denylist.tmpDir").orEmpty().ifBlank { scratch.path }).also { it.mkdirs() }
             val pb = ProcessBuilder(
-                "$gradleHome/bin/gradle", "--no-daemon", "--offline", "--console=plain", "--continue",
-                "-p", root.path, "-Pdenylist.file=$denylist", "-Pdenylist.script=$script", "checkDependencyDenylist",
+                launcher.path, "--no-daemon", "--offline", "--console=plain", "--continue",
+                "--gradle-user-home", File(tmp, "gradle-user-home").path,
+                "-p", root.path, "checkDependencyDenylist",
             ).redirectErrorStream(true)
+            // Minimal environment: nothing from the developer's or CI's shell leaks into the nested build.
+            pb.environment().clear()
             pb.environment()["JAVA_HOME"] = System.getProperty("java.home")
-            pb.environment().remove("GRADLE_OPTS")
+            System.getenv("PATH")?.let { pb.environment()["PATH"] = it }
+            System.getenv("SystemRoot")?.let { pb.environment()["SystemRoot"] = it }
             val log = File(scratch, "nested.log")
             pb.redirectOutput(log)
             val p = pb.start()
@@ -319,12 +440,28 @@ class DependencyDenylistTest {
             return Run(log.readText())
         }
 
-        val sharedRun: Run by lazy {
-            val dir = Files.createTempDirectory("denylist-main").toFile()
+        private fun nested(prefix: String, build: (File) -> File): Run {
+            val dir = Files.createTempDirectory(prefix).toFile()
             try {
-                runGradle(dir, writeProjects(dir), denylistFile)
+                return runGradle(dir, build(dir))
             } finally {
                 dir.deleteRecursively()
+            }
+        }
+
+        val sharedRun: Run by lazy { nested("denylist-main") { writeBuild(it, projects) } }
+
+        /** A denied artifact on the root project's buildscript classpath, seen from an unrelated sub-project. */
+        val rootBuildscriptRun: Run by lazy {
+            nested("denylist-root") {
+                writeBuild(
+                    it, listOf(P("root_buildscript_user", """implementation("org.example:clean-lib:1.0")""")),
+                    rootScript = """buildscript {
+                        repositories { maven { url = uri("REPO") } }
+                        dependencies { classpath("com.google.firebase:firebase-analytics:1.0") }
+                    }""",
+                    withLibDenied = false,
+                )
             }
         }
     }

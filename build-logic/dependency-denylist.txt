@@ -1,31 +1,46 @@
 # Dependency denylist (ADR-0012 point 4, REQ-SYS-200, REQ-SYS-220). One entry per line; the only place to edit.
 # Entry: `group` (matches that group and every subgroup) or `group:artifact` (artifact may end in `*`).
-# Case-insensitive. Read by build-logic/dependency-denylist.gradle.kts (task :app:checkDependencyDenylist).
+# Case-insensitive. Strict format: ^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+\*?)?$ after trimming spaces and tabs; no inline comments.
+# Read by build-logic/dependency-denylist.gradle.kts (task :app:checkDependencyDenylist).
 
-# Google Play services and Play libraries
+# Google Play services, Play libraries and Google services plugin
 com.google.android.gms
 com.google.android.play
 com.google.android.datatransport
 com.google.mlkit
 com.google.android.ump
+com.google.gms
 com.huawei.hms
+com.huawei.agconnect
 
 # Firebase and Crashlytics
 com.google.firebase
 com.crashlytics.sdk.android
 io.fabric.sdk.android
 
-# Advertising
+# Advertising and mediation
 com.google.ads
 com.applovin
 com.unity3d.ads
+com.unity3d.ads-mediation
 com.ironsource
 com.mopub
 com.vungle
 com.chartboost
 com.inmobi
+com.pangle.global
+com.bytedance.sdk
+com.mbridge.msdk
+com.adcolony
+com.tapjoy
+com.my.target
+com.startapp
+com.criteo
+com.smaato
+com.fyber
+com.yandex.android:mobileads*
 
-# Analytics, attribution and engagement
+# Analytics, attribution, session replay and engagement
 com.facebook.android
 com.appsflyer
 com.adjust.sdk
@@ -33,6 +48,7 @@ com.flurry
 com.amplitude
 com.mixpanel
 com.segment.analytics.android
+com.segment.analytics.kotlin
 com.onesignal
 com.kochava
 io.branch.sdk.android
@@ -44,13 +60,41 @@ com.appboy
 com.urbanairship
 com.leanplum
 com.yandex.metrica
-com.yandex.android:mobmetricalib
+io.appmetrica
+com.yandex.android:mobmetricalib*
+com.yandex.android:appmetrica*
 com.microsoft.appcenter
+com.microsoft.clarity
 com.datadoghq
 com.newrelic.agent.android
+com.appsee
+com.uxcam
+org.matomo.sdk
+org.piwik.sdk
+ly.count.android
+io.heap
+com.smartlook
+com.fullstory
+com.logrocket
+com.snowplowanalytics
+com.adobe.marketing.mobile
+com.localytics
+sdk.pendo.io
+com.singular.sdk
+com.tenjin
+io.airbridge
+com.moengage
+com.iterable
+com.pushwoosh
 
-# Remote crash and error reporting
+# Remote crash, error and performance reporting
 io.sentry
 com.bugsnag
 org.acra
 com.instabug
+io.embrace
+com.rollbar
+com.raygun
+com.dynatrace
+com.appdynamics
+net.hockeyapp.android
