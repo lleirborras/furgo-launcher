@@ -9,3 +9,10 @@
 *.gradle.kts         @lleirborras
 /gradle/             @lleirborras
 /renovate.json       @lleirborras
+# The tests that implement the build gates and their rule engines.
+/app/src/test/kotlin/com/furgo/launcher/harness/   @lleirborras
+/app/src/test/kotlin/com/furgo/launcher/denylist/  @lleirborras
+/app/src/test/kotlin/com/furgo/launcher/apksize/   @lleirborras
+/app/src/test/kotlin/com/furgo/launcher/arch/      @lleirborras
+/app/src/test/kotlin/com/furgo/launcher/hygiene/   @lleirborras
+/app/src/test/kotlin/com/furgo/launcher/provenance/ @lleirborras

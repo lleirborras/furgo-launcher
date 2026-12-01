@@ -46,16 +46,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Lint, unit tests, debug build
         run: ./gradlew lint testDebugUnitTest assembleDebug --stacktrace
-      - name: Release build with the dependency denylist
-        # Runs the guard by name and fails when it was skipped or excluded, so a build-script edit
-        # (-x, enabled = false, onlyIf) cannot silently turn it off.
+      - name: Release build with the build guards
+        # Runs the release build and fails unless every guard actually ran: a build-script edit
+        # (-x, enabled = false, onlyIf) must not silently turn one off. Fixed command: no -x, no --tests.
         run: |
           set -o pipefail
-          ./gradlew :app:checkDependencyDenylist :app:assembleRelease --console=plain --stacktrace | tee release-build.log
-          grep -E '^> Task :app:checkDependencyDenylist *$' release-build.log
-          if grep -E '^> Task :app:checkDependencyDenylist .*(SKIPPED|UP-TO-DATE|FROM-CACHE)' release-build.log; then
-            echo "checkDependencyDenylist did not run"; exit 1
-          fi
+          ./gradlew :app:assembleRelease --console=plain --stacktrace | tee release-build.log
+          for task in checkDependencyDenylist checkReleaseApkSize checkReleaseHarnessFree verifyHarnessResults; do
+            if ! grep -qE "^> Task :app:${task} *$" release-build.log; then
+              echo "guard ${task} did not run (skipped, up to date, cached or missing)"; exit 1
+            fi
+          done
       - name: Release APK size, measured independently of Gradle
         # Does not trust the Gradle-written report: stat the single release APK and compare it with
         # the budget read from the same reviewed file the build uses (NFR-PERF-008).
