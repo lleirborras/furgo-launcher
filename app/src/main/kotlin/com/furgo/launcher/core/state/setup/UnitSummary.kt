@@ -10,6 +10,7 @@ import com.furgo.launcher.core.state.features.FeatureStatusInputs
 import com.furgo.launcher.core.state.features.FeatureStatusResolver
 import com.furgo.launcher.core.state.features.LAST_LOW_RAM_BLOCKED_API
 import com.furgo.launcher.core.state.features.PermissionFix
+import com.furgo.launcher.core.state.features.isForbiddenInPluginText
 import com.furgo.launcher.core.state.features.UnsupportedReason
 import com.furgo.launcher.core.system.unitcheck.Reading
 import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
@@ -56,7 +57,9 @@ sealed interface FeatureLabel {
     /**
      * Text chosen by a plugin, for [FeatureSource.PLUGIN] rows only. [featureId] is the plugin's own id, kept for
      * attribution: the UI must show the plugin's name next to any PLUGIN row, so the text cannot pass as launcher
-     * status. Built only by [UnitSummary.of] after [accepts] passed.
+     * status. The constructor is internal; by convention only [UnitSummary.of] builds rows, after [accepts] passed.
+     * The UI MUST show the plugin's name next to the text (T-068 needs a UI acceptance test for it): the checks in
+     * [accepts] are defence in depth only, not a guarantee that the text cannot imitate launcher wording.
      */
     class Plugin internal constructor(val text: String, val featureId: String) : FeatureLabel {
         override fun equals(other: Any?) = other is Plugin && other.text == text && other.featureId == featureId
@@ -68,13 +71,17 @@ sealed interface FeatureLabel {
         internal companion object {
             const val MAX_TEXT_LENGTH = 40
 
+            /** Characters that render as nothing; a text made of them looks blank. */
+            private val FILLERS = setOf('\u2800', '\u3164', '\u115F', '\u1160', '\uFFA0')
+
             /**
-             * Rejects blank, over-long or control-character text, and text that equals the raw id, a launcher
+             * Rejects blank, over-long text, text with control, format, line or paragraph separator characters
+             * (same rule as feature reasons) or invisible filler characters, and text that equals the raw id, a launcher
              * feature id or a launcher-owned string name, so it cannot imitate launcher wording.
              */
             fun accepts(text: String, featureId: String, launcherIds: Set<String>): Boolean {
                 val t = text.trim()
-                if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || t.any { it.isISOControl() }) return false
+                if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || t.any { isForbiddenInPluginText(it) || it in FILLERS }) return false
                 val key = t.lowercase()
                 return key != featureId.lowercase() &&
                     key !in launcherIds &&
@@ -176,9 +183,21 @@ data class UnitSummary(
             return UnitSummary(items, shortcutsAvailable?.let { Reading.Known(it) } ?: Reading.Unknown)
         }
 
+        /** Injective: '.' becomes "_p", '-' becomes "_m", '_' becomes "__", so two ids never share a string name. */
+        private fun launcherStringSuffix(id: String): String = buildString {
+            for (c in id) {
+                when (c) {
+                    '.' -> append("_p")
+                    '-' -> append("_m")
+                    '_' -> append("__")
+                    else -> append(c)
+                }
+            }
+        }
+
         private fun labelOf(feature: FeatureDeclaration, launcherIds: Set<String>, labeler: FeatureLabeler): FeatureLabel? =
             if (feature.source == FeatureSource.LAUNCHER) {
-                FeatureLabel.Launcher("feature_" + feature.id.replace(Regex("[^a-z0-9]"), "_"))
+                FeatureLabel.Launcher("feature_" + launcherStringSuffix(feature.id))
             } else {
                 labeler.labelFor(feature.id)?.takeIf { FeatureLabel.Plugin.accepts(it, feature.id, launcherIds) }
                     ?.let { FeatureLabel.Plugin(it.trim(), feature.id) }

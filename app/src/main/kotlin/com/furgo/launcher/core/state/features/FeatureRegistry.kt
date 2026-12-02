@@ -78,15 +78,17 @@ data class FeatureDeclaration(
     init {
         require(FeatureRegistry.ID_PATTERN.matches(id)) { "feature id" }
         require(reason.isNotBlank() && reason.length <= FeatureRegistry.MAX_REASON_LENGTH) { "reason length" }
-        require(reason.none(::isForbiddenInReason)) { "reason characters" }
+        require(reason.none(::isForbiddenInPluginText)) { "reason characters" }
         require(permissions.size <= FeatureRegistry.MAX_ITEMS_PER_FEATURE) { "too many permissions" }
         require(capabilities.size <= FeatureRegistry.MAX_ITEMS_PER_FEATURE) { "too many capabilities" }
     }
 
-    private fun isForbiddenInReason(c: Char): Boolean = when (Character.getType(c).toByte()) {
-        Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true
-        else -> false
-    }
+}
+
+/** Control, format (bidi, zero width, soft hyphen), line and paragraph separator characters. Shared by reasons and plugin text. */
+internal fun isForbiddenInPluginText(c: Char): Boolean = when (Character.getType(c).toByte()) {
+    Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true
+    else -> false
 }
 
 /**

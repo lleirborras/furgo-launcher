@@ -2,6 +2,7 @@ package com.furgo.launcher.core.state.setup
 
 import com.furgo.launcher.core.common.ProbeField
 import com.furgo.launcher.core.common.UnitProbeFixture
+import com.furgo.launcher.core.common.u
 import com.furgo.launcher.core.state.features.FeatureCapabilities
 import com.furgo.launcher.core.state.features.FeatureDeclaration
 import com.furgo.launcher.core.state.features.FeaturePermissions
@@ -149,7 +150,7 @@ class UnitSummaryTest {
     fun launcherRowsGetALauncherLabelAndPluginRowsNoneByDefault() {
         val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), registry, true)
         assertEquals(null, s.features.single { it.source == FeatureSource.PLUGIN }.label)
-        assertEquals(FeatureLabel.Launcher("feature_media_now_playing"), s.features.single { it.featureId == media.id }.label)
+        assertEquals(FeatureLabel.Launcher("feature_media_pnow__playing"), s.features.single { it.featureId == media.id }.label)
     }
 
     // REQ-CORE-046
@@ -170,6 +171,28 @@ class UnitSummaryTest {
         assertEquals(null, pluginLabel("x".repeat(FeatureLabel.Plugin.MAX_TEXT_LENGTH + 1)))
         assertEquals(null, pluginLabel("   "))
         assertEquals(null, pluginLabel("Line\nbreak"))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun pluginTextWithFormatSeparatorOrFillerCharactersGivesNoLabel() {
+        assertEquals(null, pluginLabel("Trip" + u(0x202E) + "Notes"))
+        assertEquals(null, pluginLabel(media.id + u(0x200B)))
+        assertEquals(null, pluginLabel("a" + u(0x2028) + "b"))
+        assertEquals(null, pluginLabel("a" + u(0x00AD) + "b"))
+        assertEquals(null, pluginLabel("a" + u(0xFEFF)))
+        assertEquals(null, pluginLabel(u(0x2800, 0x3164, 0x115F, 0x1160, 0xFFA0)))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun launcherLabelNamesAreUniqueAcrossTheRegistry() {
+        val a = launcherDeclaration("a.b", reason = "One.")
+        val b = launcherDeclaration("a_b", reason = "Two.")
+        val c = launcherDeclaration("a-b", reason = "Three.")
+        val s = UnitSummary.of(report(), FeatureRegistry.of(listOf(a, b, c)), true)
+        val names = s.features.map { (it.label as FeatureLabel.Launcher).stringName }
+        assertEquals(3, names.toSet().size)
     }
 
     @Test
