@@ -43,8 +43,8 @@ class UnitCheckRegistry {
  *
  * Redaction here is a backstop only. The real control is that producers pass typed values (numbers,
  * enums, booleans) and never free text from the vehicle, the user or an account. REQ-SYS-221 covers
- * stored location (best-effort heuristic, see [LocationRedactor]); no requirement yet covers
- * identifier redaction in exports (spec follow-up).
+ * stored location (best-effort heuristic, see [LocationRedactor]); REQ-SYS-223 covers identifier
+ * redaction in diagnostics exports. The local log export shares this pass through [redactFreeText].
  */
 object UnitCheckExport {
     const val HEADER = "Unit check"
@@ -67,11 +67,7 @@ object UnitCheckExport {
         for (line in coreLines) {
             out.append(line.label)
             if (line.reported) out.append(UnitCapabilityReport.REPORTED_SUFFIX)
-            val value = try {
-                clean(line.value, allowPackageNames = false)
-            } catch (e: StackOverflowError) {
-                REDACTED
-            }
+            val value = redactFreeText(line.value, allowPackageNames = false)
             out.append(": ").append(value).append('\n')
         }
         if (includedLocation != null) out.append(LOCATION_LABEL).append(": ").append(includedLocation.text()).append('\n')
@@ -177,15 +173,26 @@ object UnitCheckExport {
     private val packageName = Regex("(?<![\\p{L}\\p{N}_.])\\p{L}[\\p{L}\\p{N}_]*(?:\\.\\p{L}[\\p{L}\\p{N}_]*)+")
 
     /**
+     * The REQ-SYS-223 pass for any export: [clean] cut to [maxChars], with the whole value redacted if
+     * the regex engine overflows the stack.
+     */
+    internal fun redactFreeText(text: String, allowPackageNames: Boolean, maxChars: Int = MAX_FIELD_CHARS): String =
+        try {
+            clean(text, allowPackageNames, maxChars)
+        } catch (e: StackOverflowError) {
+            REDACTED
+        }
+
+    /**
      * Scans a bounded window (SCAN_CHARS), normalises it (NFKC, no format or control characters),
      * removes email, VIN, DMS, phone, decimal-coordinate and package-name patterns, and only then cuts
-     * the result to MAX_FIELD_CHARS, so an identifier straddling the cut leaves no prefix. The window
+     * the result to [maxChars], so an identifier straddling the cut leaves no prefix. The window
      * bound keeps the repeating groups of the phone and package patterns shallow, which makes a
      * StackOverflowError unlikely on a normal stack but not impossible on a tiny one (the JVM regex
      * recurses per group); callers therefore catch it and redact the whole value. Phone runs before the decimal rule so "123.456.789" leaves no
      * tail. Only explicit classes and lookarounds are used, so the JVM and Android regex engines agree.
      */
-    internal fun clean(text: String, allowPackageNames: Boolean): String {
+    internal fun clean(text: String, allowPackageNames: Boolean, maxChars: Int = MAX_FIELD_CHARS): String {
         val window = try {
             redactIdentifiers(text.take(SCAN_CHARS))
         } catch (e: RuntimeException) {
@@ -198,7 +205,7 @@ object UnitCheckExport {
         s = phone.replace(s) { if (isBenign(s, it)) it.value else REDACTED }
         s = LocationRedactor.decimals(s)
         if (!allowPackageNames) s = packageName.replace(s, REDACTED)
-        return s.take(MAX_FIELD_CHARS).trim()
+        return s.take(maxChars).trim()
     }
 
     /**

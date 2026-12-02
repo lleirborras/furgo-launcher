@@ -1,8 +1,8 @@
 package com.furgo.launcher.core.system.log
 
 import com.furgo.launcher.core.common.Clock
-import com.furgo.launcher.core.system.privacy.LocationRedactor
 import com.furgo.launcher.core.system.start.StartClassification
+import com.furgo.launcher.core.system.unitcheck.UnitCheckExport
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -46,7 +46,9 @@ data class LocalLogConfig(
 /**
  * Local diagnostics log (REQ-SYS-052). Kept in [file], bounded in bytes, entries and entry length;
  * the oldest entries go first. Leaves the unit only through [export] to a stream the caller chose
- * (REQ-SYS-222); [export] also runs [LocationRedactor] over each message: defence in depth for typed messages, best effort. Only [LocationRedactor] runs, not the unit check's identifier pass, because messages come from LogMessages with a strict grammar (no '@', typed counters); if free text ever reaches the log, add the identifier pass at that call. The module has no network code and no Android code.
+ * (REQ-SYS-222); [export] also runs the REQ-SYS-223 pass over each message (identifiers and coordinates, the same
+ * pass as the unit check export, best effort). Messages come from LogMessages with a strict grammar, so this is
+ * defence in depth; package names stay because crash frames carry launcher and platform class names. The module has no network code and no Android code.
  *
  * Privacy (REQ-SYS-221): the recorders take typed values only. A crash entry holds the exception class
  * and stack frames only when they belong to the launcher or the platform; the exception message and
@@ -118,12 +120,16 @@ class LocalLog(
         val body = StringBuilder(EXPORT_HEADER).append('\n').append("entries=").append(snapshot.size).append('\n')
         for (entry in snapshot) {
             body.append(entry.wallMillis).append('\t').append(entry.type.name).append('\t')
-                .append(LocationRedactor.redact(entry.message)).append('\n')
+                .append(exportMessage(entry.message)).append('\n')
         }
         out.write(body.toString().toByteArray(Charsets.US_ASCII))
         out.flush()
         return snapshot.size
     }
+
+    /** The REQ-SYS-223 pass for one message; package names stay because crash frames hold launcher and platform class names. */
+    internal fun exportMessage(message: String): String =
+        UnitCheckExport.redactFreeText(message, allowPackageNames = true, maxChars = config.maxEntryChars)
 
     private fun add(type: LogEntryType, message: String) {
         val entry = LogEntry(clock.wallMillis(), type, sanitize(message))
