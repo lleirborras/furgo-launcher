@@ -15,18 +15,28 @@ import java.util.zip.ZipFile
  * An allowed root is trusted by origin, not by package name:
  * - a class that this module compiles outside core is first-party whatever its package (`kotlinx.zz.Bridge` included), and a
  *   core reference to it fails; the module's classes are the non-core classes in the class directories handed over;
- * - a `javax`, `kotlin`, `kotlinx` or annotations class that core references must be a JDK runtime class or come from
- *   `kotlin-stdlib`; any other jar class (the real `kotlinx-coroutines-android` included) is scanned for platform
- *   references and what it references is followed, a class found nowhere fails as unresolved, and a class in a jar that
- *   holds `android.os.Build` (a platform jar) fails;
+ * - a `java`, `javax`, `kotlin`, `kotlinx` or annotations class that core references is looked up in the runtime jars first,
+ *   then in the host JDK. A JDK class is trusted; so is a class in the jar that Gradle identified by component id as
+ *   `org.jetbrains.kotlin:kotlin-stdlib` (the `stdlibJars` argument; never a jar file name). Every other class, whatever its
+ *   package, is read and what it references is checked the same way (a chain through a non-allowed package is followed to
+ *   the end); a class found nowhere fails as unresolved, and a class only in a jar that holds `android.os.Build` (a platform
+ *   jar) fails. A jar class in a package owned by a JDK module of the running VM (`java.*` included) shadows a JDK name and
+ *   fails, a class that two jars define fails (the module's `R` classes, in `classes.jar` and `R.jar` of the unit-test
+ *   classpath, excepted), and a classpath entry that is not a directory, `.jar` or `.zip` fails. A platform jar on the
+ *   classpath fails too; only the caller of the unit-test classpath (`allowPlatformJars`, for the mockable android.jar that
+ *   re-declares JDK names) leaves it out of the shadow and duplicate checks, never a variant's runtime jars. A core class in `META-INF/versions/<n>/com/furgo/launcher/core/` of a
+ *   jar is scanned as core. Not covered: other multi-release entries when a dependency class is followed, jars nested in jars;
  * - `android`, `androidx`, `dalvik`, `com.android`, `org.json`, `org.xmlpull`, `org.apache.http`, `javax.microedition` and
  *   `kotlinx.coroutines.android` are denied by name in sources, class references, descriptors, signatures and string constants.
  *
  * Source scan, `.kt` and `.java` in `src/main/kotlin`, `src/main/java`, every other source set except `test*` and
  * `androidTest*`, and every Kotlin or Java source directory a variant compiles (a custom `srcDir`; Gradle hands these
  * over and the guard test fails if one is not read). Comments and literals are masked, the package line is found by
- * tokenising past file annotations (balanced parentheses, backticked names kept), imports are tokenised, and both run in
- * linear time. For core files the scan flags platform and denied names (imports, wildcard, fully qualified, typealias,
+ * tokenising past file annotations (balanced parentheses, brackets and type arguments, a name or target split over lines or
+ * spaced, backticked names and package segments kept, a leading `#!` line blanked), imports are tokenised, and both run in
+ * linear time. `org.jetbrains.annotations` is allowed in class files only: in core source an import and a fully qualified use
+ * both fail. Sources under `<module>/build/generated/` are scanned but their location is not a violation. [checkCoreClassSources]
+ * cross-checks the source scan against the classes: a top-level core class from a source the scan did not treat as core fails. For core files the scan flags platform and denied names (imports, wildcard, fully qualified, typealias,
  * backticks, spaced dots), `com.furgo.launcher.<not core>`, every package the module declares outside core, imports outside
  * the allowed roots, string literals that are whole platform class names (array form `[Landroid.os.Build;` included),
  * `forName`/`loadClass` with a platform-prefixed string, and core sources outside `src/main`. `JvmPackageName` and
@@ -53,8 +63,9 @@ import java.util.zip.ZipFile
  * classes as `classes.jar`) are scanned as a dependency, not recognised as first-party, so the variant scans (directories)
  * are the authority; `INVISIBLE_` written so that the text never appears (a name built at run time by a plugin) is not
  * seen in source, the relocation check on `pn` is the backstop; Type annotations are not read; a dependency class's own
- * string constants are not checked; dependency classes are checked against the named platform packages only, not against
- * "any non-allowed package" (transitively); classes from other first-party modules (`:vehicle-obd`, `:plugin-sdk`) arrive
+ * string constants are not checked; every class that core reaches through a dependency is followed whatever its package and checked for the named platform
+ * packages, and one found nowhere fails (so a bridge chain is caught), but a dependency class that merely uses a non-allowed package
+ * that is itself clean is not a violation; classes from other first-party modules (`:vehicle-obd`, `:plugin-sdk`) arrive
  * as jars and are treated as dependencies, so a `kotlinx.*` bridge class there is not caught as first-party.
  */
 object CorePackageRule {
@@ -86,6 +97,9 @@ object CorePackageRule {
 
     /** Jars of every variant's runtime classpath, keyed by variant name; Gradle passes a file that lists them. */
     fun variantJars(): Map<String, List<File>> = variantLists(".jars")
+
+    /** Jars of every variant's runtime classpath that Gradle identified as `org.jetbrains.kotlin:kotlin-stdlib` by component id. */
+    fun variantStdlibJars(): Map<String, List<File>> = variantLists(".stdlib")
 
     /** Kotlin and Java source directories every variant compiles, keyed by variant name; Gradle passes a file that lists them. */
     fun variantSourceDirs(): Map<String, List<File>> = variantLists(".sources")
@@ -143,7 +157,11 @@ object CorePackageRule {
             val roots = if (name == "main") listOf(File(set, "kotlin"), File(set, "java")) else listOf(set)
             for (root in roots.filter { it.isDirectory }) walk(root, name)
         }
-        for (root in extraRoots.filter { it.isDirectory }) walk(root, "outside:" + root.path)
+        val generated = File(moduleDir, "build/generated").canonicalPath + File.separator
+        for (root in extraRoots.filter { it.isDirectory }) {
+            // Generated sources (KSP, AIDL) are scanned like any other; only their location is not a violation.
+            walk(root, (if ((root.canonicalPath + File.separator).startsWith(generated)) "generated:" else "outside:") + root.path)
+        }
         // Packages that the module declares outside core, so that a first-party package of any name is recognised as non-core.
         val firstParty = sources.mapNotNull { declaredPackage(maskedCode(it.text, it.file.extension == "kt")) }
             .filter { !isCorePackage(it) && !CORE_PACKAGE.startsWith("$it.") }
@@ -153,7 +171,7 @@ object CorePackageRule {
             val result = analyse(s.path, s.text, s.file.extension == "kt", firstParty)
             if (result.core) scanned += s.path
             violations += result.violations
-            if (result.core && s.set != "main") {
+            if (result.core && s.set != "main" && !s.set.startsWith("generated:")) {
                 val where = if (s.set.startsWith("outside:")) s.set.removePrefix("outside:") else "src/${s.set}"
                 violations += Violation(s.path, 1, "core sources must live under src/main, not $where")
             }
@@ -191,8 +209,16 @@ object CorePackageRule {
 
     private class Analysis(val core: Boolean, val violations: List<Violation>)
 
+    /** A Kotlin file may start with a `#!` line; it is blanked first, so an opening comment or quote on it hides nothing. */
+    private fun withoutShebang(kotlin: Boolean, text: String): String {
+        val start = if (text.startsWith("﻿")) 1 else 0
+        if (!kotlin || !text.startsWith("#!", start)) return text
+        val e = (start until text.length).firstOrNull { text[it] == '\n' || text[it] == '\r' } ?: text.length
+        return text.substring(0, start) + " ".repeat(e - start) + text.substring(e)
+    }
+
     private fun maskedCode(rawText: String, kotlin: Boolean): String {
-        val bomless = rawText.removePrefix("﻿")
+        val bomless = withoutShebang(kotlin, rawText).removePrefix("﻿")
         val text = if (kotlin) bomless else decodeUnicodeEscapes(bomless)
         return Masker(text, kotlin, keepStrings = false).run()
     }
@@ -212,7 +238,7 @@ object CorePackageRule {
     }
 
     private fun analyse(path: String, rawText: String, kotlin: Boolean, firstParty: Set<String>): Analysis {
-        val bomless = rawText.removePrefix("﻿")
+        val bomless = withoutShebang(kotlin, rawText).removePrefix("﻿")
         val text = if (kotlin) bomless else decodeUnicodeEscapes(bomless)
         val plain = Masker(text, kotlin, keepStrings = false)
         val masked = plain.run()
@@ -241,6 +267,12 @@ object CorePackageRule {
                     prefix.append(segments[k])
                     if (prefix.toString() in firstParty && freeStandingAt(code, start)) { at(start, "Reference outside core", code); break }
                 }
+            }
+        }
+        // org.jetbrains.annotations is allowed in class files only (Kotlin writes it): an import is a violation, so a fully qualified use is too.
+        for ((start, segments) in dottedNames(code)) {
+            if (segments.size >= 3 && segments[0] == "org" && segments[1] == "jetbrains" && segments[2] == "annotations" && freeStandingAt(code, start)) {
+                at(start, "Reference to org.jetbrains.annotations in source", code)
             }
         }
         for ((index, name) in imports(code)) {
@@ -291,9 +323,18 @@ object CorePackageRule {
             if (i >= n) return null
             if (code[i] == '@') {
                 i++
-                while (i < n && (isIdent(code[i]) || code[i] == '.' || code[i] == ':' || code[i] == '`')) {
-                    if (code[i] == '`') skipTicks() else i++
+                // Use-site target and annotation name: segments joined by `:` or `.`, white space (also a newline) allowed around them.
+                while (true) {
+                    skipWs()
+                    if (i >= n || code[i] == '[') break
+                    val before = i
+                    if (code[i] == '`') skipTicks() else while (i < n && isIdent(code[i])) i++
+                    if (i == before) break
+                    skipWs()
+                    if (i < n && (code[i] == ':' || code[i] == '.')) i++ else break
                 }
+                skipWs()
+                if (i < n && code[i] == '<') skipBalanced('<', '>')
                 skipWs()
                 if (i < n && code[i] == '[') skipBalanced('[', ']')
                 skipWs()
@@ -307,9 +348,14 @@ object CorePackageRule {
             while (true) {
                 skipWs()
                 val s0 = i
-                while (i < n && isIdent(code[i])) i++
-                if (i == s0) break
-                name.append(code, s0, i)
+                if (i < n && code[i] == '`') {
+                    skipTicks()
+                    name.append(code, s0 + 1, maxOf(s0 + 1, i - 1))
+                } else {
+                    while (i < n && isIdent(code[i])) i++
+                    if (i == s0) break
+                    name.append(code, s0, i)
+                }
                 val save = i
                 skipWs()
                 if (i < n && code[i] == '.') { i++; name.append('.') } else { i = save; break }
@@ -487,8 +533,40 @@ object CorePackageRule {
      * its package) and jars (dependencies; only core-path entries are read by name). [testEntries]: directories whose
      * core classes may use [TEST_FRAMEWORK_PATHS].
      */
-    fun scanClasspath(entries: List<File>, testEntries: Collection<File> = emptyList()): Report =
-        ClassScan(existing(entries), testEntries).use { it.run() }
+    fun scanClasspath(
+        entries: List<File>,
+        testEntries: Collection<File> = emptyList(),
+        stdlibJars: Collection<File> = emptyList(),
+        allowPlatformJars: Boolean = false,
+    ): Report = ClassScan(existing(entries), testEntries, stdlibJars, allowPlatformJars).use { it.run() }
+
+    /**
+     * Cross-check of the source scan: every class under `com/furgo/launcher/core/` in the class directories [classDirs] must come
+     * from a source file (by its `SourceFile` attribute) that the source scan treated as core ([coreSources], the `scanned` list of
+     * [scanSources]). A core class from a file that the source scan took for non-core means the package line was misread. Top-level
+     * classes only, and the match is by file name, so a non-core file named like a real core file is not caught by this check.
+     */
+    fun checkCoreClassSources(classDirs: List<File>, coreSources: Collection<String>): List<Violation> {
+        val names = coreSources.map { it.substringAfterLast('/') }.toSet()
+        val out = mutableListOf<Violation>()
+        for (dir in existing(classDirs).filter { it.isDirectory }) {
+            dir.walkTopDown().filter { it.isFile && it.extension == "class" }.sortedBy { it.path }.forEach { f ->
+                val name = f.relativeTo(dir).invariantSeparatorsPath
+                if (!name.startsWith(CORE_PATH)) return@forEach
+                require(f.length() <= MAX_CLASS_BYTES) { "$name is larger than $MAX_CLASS_BYTES bytes" }
+                val cf = parse(name, f.readBytes())
+                // A `$` class is skipped only if it carries an InnerClasses attribute: inlined stdlib lambdas (`$$inlined$sortedBy$1`) carry the
+                // stdlib's SourceFile (`Comparisons.kt`). Edge: a nested class of a non-core file is skipped too; its top-level class is checked.
+                if (name.substringAfterLast('/').contains('$') && cf.hasInnerClasses) return@forEach
+                val source = cf.sourceFile
+                when {
+                    source == null -> out += Violation(name, 0, "core class has no SourceFile attribute, so its source cannot be matched")
+                    source !in names -> out += Violation(name, 0, "core class comes from $source, which the source scan did not treat as core")
+                }
+            }
+        }
+        return out
+    }
 
     private fun readCapped(input: java.io.InputStream, what: String): ByteArray {
         val bytes = input.use { it.readNBytes(MAX_CLASS_BYTES + 1) }
@@ -496,11 +574,39 @@ object CorePackageRule {
         return bytes
     }
 
-    private class ClassScan(val entries: List<File>, val testEntries: Collection<File>) : AutoCloseable {
+    /** A core class inside a multi-release jar (`META-INF/versions/N/com/furgo/launcher/core/...`) is core too. */
+    private fun isCoreEntry(name: String): Boolean {
+        if (name.startsWith(CORE_PATH)) return true
+        val v = "META-INF/versions/"
+        if (!name.startsWith(v)) return false
+        val slash = name.indexOf('/', v.length)
+        return slash > v.length && name.substring(v.length, slash).all { it.isDigit() } && name.startsWith(CORE_PATH, slash + 1)
+    }
+
+    /** Packages that the JDK modules of the running VM own (`java.*` too): a jar class in one of them shadows a JDK name. */
+    private val JDK_PACKAGES: Set<String> by lazy {
+        ModuleLayer.boot().modules().flatMap { it.packages }.map { it.replace('.', '/') }.toSet()
+    }
+
+    /** AGP puts the module's `R` classes into both `classes.jar` and `R.jar` of the unit-test classpath; that overlap is not a duplicate. */
+    private val AGP_R_CLASS = Regex("""com/furgo/launcher/R(?:[$][A-Za-z0-9_]+)*""")
+
+    private fun packageOf(name: String) = name.substringBeforeLast('/', "")
+
+    private fun jdkOwned(name: String) = name.startsWith("java/") || packageOf(name) in JDK_PACKAGES
+
+    private class ClassScan(
+        val entries: List<File>,
+        val testEntries: Collection<File>,
+        stdlibJars: Collection<File>,
+        val allowPlatformJars: Boolean,
+    ) : AutoCloseable {
         val violations = mutableListOf<Violation>()
         val scanned = mutableListOf<String>()
         private val ownPackages = mutableSetOf<String>()
-        private val jars = entries.filter { it.isFile && (it.extension == "jar" || it.extension == "zip") }
+        private val jars = entries.filter { it.isFile }
+        private val dirs = entries.filter { it.isDirectory }
+        private val stdlib = stdlibJars.map { it.canonicalFile }.toSet()
         private val zips = mutableMapOf<File, ZipFile>()
         private val platformJars = mutableMapOf<File, Boolean>()
         private val resolved = mutableMapOf<String, String?>()
@@ -508,6 +614,9 @@ object CorePackageRule {
         private val queued = mutableSetOf<String>()
 
         init {
+            // A file the guard cannot read as a jar would be skipped silently otherwise.
+            val unreadable = jars.filter { it.extension != "jar" && it.extension != "zip" }
+            require(unreadable.isEmpty()) { "classpath entries that are neither a directory nor a .jar/.zip file: $unreadable" }
             for (e in entries.filter { it.isDirectory }) {
                 e.walkTopDown().filter { it.isFile && it.extension == "class" }.forEach {
                     val name = it.relativeTo(e).invariantSeparatorsPath
@@ -520,7 +629,32 @@ object CorePackageRule {
 
         private fun zip(f: File) = zips.getOrPut(f) { ZipFile(f) }
 
+        /**
+         * One pass over the jar entries: a class that shadows a JDK name, or that two jars define, is a violation. A platform jar (it holds
+         * `android/os/Build`) is a violation too, unless [allowPlatformJars]: the unit-test classpath carries the mockable android.jar, which
+         * re-declares JDK names, and only then is it left out of these checks. A runtime jar of a variant is never allowed to be one, so a
+         * dependency cannot use the exemption to hide a shadow.
+         */
+        private fun checkJarNames() {
+            val owner = mutableMapOf<String, File>()
+            for (jar in jars) {
+                if (isPlatformJar(jar)) {
+                    if (allowPlatformJars) continue
+                    violations += Violation(jar.name, 0, "platform jar on the classpath (it holds android/os/Build)")
+                }
+                for (entry in zip(jar).entries()) {
+                    val n = entry.name
+                    if (!n.endsWith(".class") || n.startsWith("META-INF/") || n == "module-info.class" || entry.isDirectory) continue
+                    val cls = n.removeSuffix(".class")
+                    if (jdkOwned(cls)) violations += Violation("$n (${jar.name})", 0, "jar class $cls shadows a JDK name (package ${packageOf(cls)})")
+                    val first = owner.putIfAbsent(cls, jar)
+                    if (first != null && first != jar && !AGP_R_CLASS.matches(cls)) violations += Violation("$n (${jar.name})", 0, "class $cls is defined in more than one jar (${first.name}, ${jar.name})")
+                }
+            }
+        }
+
         fun run(): Report {
+            checkJarNames()
             for (e in entries) {
                 when {
                     e.isDirectory -> e.walkTopDown().filter { it.isFile && it.extension == "class" }.sortedBy { it.path }.forEach { f ->
@@ -528,28 +662,31 @@ object CorePackageRule {
                         require(f.length() <= MAX_CLASS_BYTES) { "$name is larger than $MAX_CLASS_BYTES bytes" }
                         take(e, name, f.readBytes(), fromDir = true)
                     }
-                    e in jars -> zip(e).let { zip ->
-                        zip.entries().asSequence().filter { it.name.startsWith(CORE_PATH) && it.name.endsWith(".class") }.forEach { entry ->
+                    else -> zip(e).let { zip ->
+                        zip.entries().asSequence().filter { isCoreEntry(it.name) && it.name.endsWith(".class") }.forEach { entry ->
                             take(e, entry.name, readCapped(zip.getInputStream(entry), entry.name), fromDir = false)
                         }
                     }
                 }
             }
+            // Every class that core reaches, whatever its package, is read: what it references is checked the same way.
             while (pending.isNotEmpty()) {
-                val (name, jar) = pending.removeFirst()
-                val cf = parse(name, readCapped(zip(jar).let { it.getInputStream(it.getEntry("$name.class")) }, name))
+                val (name, origin) = pending.removeFirst()
+                val bytes = if (origin.isDirectory) readCapped(File(origin, "$name.class").inputStream(), name)
+                else readCapped(zip(origin).let { it.getInputStream(it.getEntry("$name.class")) }, name)
+                val cf = parse(name, bytes)
                 val found = linkedSetOf<String>()
                 for (ref in references(cf)) {
                     PLATFORM_PATHS.firstOrNull { ref.startsWith(it) }?.let { found += "platform type $ref" }
-                    resolveAllowed(ref)?.let { found += it }
+                    resolveClass(ref)?.let { found += it }
                 }
-                found.forEach { violations += Violation("$name (${jar.name})", 0, "dependency of core references $it") }
+                found.forEach { violations += Violation("$name (${origin.name})", 0, "dependency of core references $it") }
             }
             return Report(violations, scanned)
         }
 
         private fun take(origin: File, name: String, bytes: ByteArray, fromDir: Boolean) {
-            val inCore = name.startsWith(CORE_PATH)
+            val inCore = isCoreEntry(name)
             // Only Kotlin classes can carry a package override; skip the rest without parsing them.
             if (!inCore && !String(bytes, Charsets.ISO_8859_1).contains("kotlin/Metadata")) return
             val cf = parse(name, bytes)
@@ -579,25 +716,29 @@ object CorePackageRule {
         private fun isPlatformJar(f: File) = platformJars.getOrPut(f) { zip(f).getEntry("android/os/Build.class") != null }
 
         /**
-         * For a class in an allowed root: null if it is a JDK class or trusted stdlib, a violation text if it is not
-         * found anywhere or comes from a platform jar; any other jar class is queued so that its own references are scanned.
+         * Looks [name] up in the runtime jars first, then in the JDK, whatever its package: null for a core class, the JDK and the
+         * stdlib jar given by component id; a violation text for a class found nowhere or only in a platform jar. Any other class
+         * (jar, or a class directory) is queued so that what it references is checked too. Shadowing and duplicates: [checkJarNames].
          */
-        private fun resolveAllowed(name: String): String? {
-            if (ALLOWED_PATHS.none { name.startsWith(it) } || name.startsWith("java/") || name.startsWith(CORE_PATH)) return null
+        private fun resolveClass(name: String): String? {
+            if (isCoreEntry("$name.class")) return null
             return resolved.getOrPut(name) {
+                val inJars = jars.filter { zip(it).getEntry("$name.class") != null }
+                val plain = inJars.filter { !isPlatformJar(it) }
                 when {
+                    plain.isNotEmpty() -> follow(name, plain.first())
                     jdkHas(name) -> null
-                    else -> {
-                        val jar = jars.firstOrNull { zip(it).getEntry("$name.class") != null }
-                        when {
-                            jar == null -> "unresolved class $name (not in the JDK and in no classpath jar)"
-                            isPlatformJar(jar) -> "platform class $name (from ${jar.name})"
-                            jar.name.startsWith("kotlin-stdlib") -> null
-                            else -> { if (queued.add(name)) pending += name to jar; null }
-                        }
-                    }
+                    inJars.isNotEmpty() -> "platform class $name (from ${inJars.first().name})"
+                    else -> dirs.firstOrNull { File(it, "$name.class").isFile }?.let { follow(name, it) }
+                        ?: "unresolved class $name (not in the runtime jars and not in the JDK)"
                 }
             }
+        }
+
+        private fun follow(name: String, origin: File): String? {
+            if (origin.canonicalFile in stdlib) return null
+            if (queued.add(name)) pending += name to origin
+            return null
         }
 
         private fun forbidden(name: String, extraAllowed: List<String>): String? = when {
@@ -606,8 +747,7 @@ object CorePackageRule {
             name.startsWith(CORE_PATH) -> null
             name.substringBeforeLast('/', "") in ownPackages -> "first-party class outside core $name"
             extraAllowed.any { name.startsWith(it) } -> null
-            name.startsWith("java/") -> null
-            ALLOWED_PATHS.any { name.startsWith(it) } -> resolveAllowed(name)
+            ALLOWED_PATHS.any { name.startsWith(it) } -> resolveClass(name)
             else -> "type outside core $name"
         }
 
@@ -685,6 +825,8 @@ object CorePackageRule {
         /** Utf8 indices that hold a descriptor or a generic signature. */
         val descriptors: Set<Int>,
         val pn: String?,
+        val sourceFile: String?,
+        val hasInnerClasses: Boolean,
     )
 
     private fun parse(entry: String, bytes: ByteArray): ClassFile {
@@ -716,15 +858,17 @@ object CorePackageRule {
             d.skipNBytes(6)
             d.skipNBytes(2L * d.readUnsignedShort())
             var pn: String? = null
+            var sourceFile: String? = null
+            var inner = false
             repeat(2) { // fields, then methods
                 repeat(d.readUnsignedShort()) {
                     d.skipNBytes(4)
                     descriptors += d.readUnsignedShort()
-                    readAttributes(d, stream, utf8, descriptors) { }
+                    readAttributes(d, stream, utf8, descriptors, { }, { }) { }
                 }
             }
-            readAttributes(d, stream, utf8, descriptors) { found -> if (pn == null) pn = found }
-            return ClassFile(utf8, classRefs, stringRefs, descriptors, pn?.takeIf { it.isNotEmpty() })
+            readAttributes(d, stream, utf8, descriptors, { sourceFile = it }, { inner = true }) { found -> if (pn == null) pn = found }
+            return ClassFile(utf8, classRefs, stringRefs, descriptors, pn?.takeIf { it.isNotEmpty() }, sourceFile, inner)
         }
     }
 
@@ -734,6 +878,8 @@ object CorePackageRule {
         stream: java.io.ByteArrayInputStream,
         utf8: Array<String?>,
         descriptors: MutableSet<Int>,
+        onSourceFile: (String) -> Unit,
+        onInnerClasses: () -> Unit,
         onPn: (String) -> Unit,
     ) {
         repeat(d.readUnsignedShort()) {
@@ -742,6 +888,8 @@ object CorePackageRule {
             val start = stream.available()
             when (name) {
                 "Signature" -> descriptors += d.readUnsignedShort()
+                "SourceFile" -> utf8[d.readUnsignedShort()]?.let(onSourceFile)
+                "InnerClasses" -> onInnerClasses()
                 "RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations" ->
                     repeat(d.readUnsignedShort()) { readAnnotation(d, utf8, descriptors)?.let(onPn) }
                 "RuntimeVisibleParameterAnnotations", "RuntimeInvisibleParameterAnnotations" ->

@@ -85,7 +85,9 @@ tasks.withType<Test>().configureEach {
 
 // CorePackageRule reads every source set except test* and androidTest* and every compiled output on the test classpath; the paths come from here, not the working directory.
 // Classpath entries that Gradle lists but no compiler created (no Java test sources) are dropped here, so the guard never sees a missing path; the tests' non-vacuity assertions fail instead.
-tasks.withType<Test>().configureEach {
+// Only the AGP unit-test tasks get the guard's arguments and inputs; checkReleaseHarnessFree is a Test task too and does not need them.
+val coreGuardTestName = Regex("test.+UnitTest")
+tasks.withType<Test>().matching { it.name.matches(coreGuardTestName) }.configureEach {
     val moduleDir = projectDir.absolutePath
     jvmArgumentProviders.add(
         CommandLineArgumentProvider { listOf("-Dcoreguard.moduleDir=$moduleDir", "-Dcoreguard.classpath=${classpath.files.filter { it.exists() }.joinToString(File.pathSeparator)}", "-Dcoreguard.testClasses=${testClassesDirs.files.filter { it.exists() }.joinToString(File.pathSeparator)}") },
@@ -104,12 +106,16 @@ abstract class CoreGuardClasses : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val jars: ListProperty<RegularFile>
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sourceDirs: ListProperty<Directory>
     @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) abstract val dependencyJars: ConfigurableFileCollection
+    // The jars of the Gradle component org.jetbrains.kotlin:kotlin-stdlib (by component id, never by file name); a subset of dependencyJars.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) abstract val stdlibJars: ConfigurableFileCollection
     @get:OutputFile abstract val jarList: RegularFileProperty
+    @get:OutputFile abstract val stdlibList: RegularFileProperty
     @get:OutputFile abstract val sourceList: RegularFileProperty
 
     @TaskAction fun write() {
         val all = jars.get().map { it.asFile } + dependencyJars.files.filter { it.isFile }
         jarList.get().asFile.writeText(all.joinToString("\n") { it.absolutePath } + "\n")
+        stdlibList.get().asFile.writeText(stdlibJars.files.filter { it.isFile }.joinToString("\n") { it.absolutePath } + "\n")
         sourceList.get().asFile.writeText(sourceDirs.get().map { it.asFile }.filter { it.isDirectory }.joinToString("\n") { it.absolutePath } + "\n")
     }
 }
@@ -123,23 +129,39 @@ androidComponents {
                     attributes { attribute(Attribute.of("artifactType", String::class.java), "android-classes-jar") }
                 }.files,
             )
+            stdlibJars.from(
+                variant.runtimeConfiguration.incoming.artifactView {
+                    attributes { attribute(Attribute.of("artifactType", String::class.java), "android-classes-jar") }
+                    componentFilter { id ->
+                        id is org.gradle.api.artifacts.component.ModuleComponentIdentifier && id.group == "org.jetbrains.kotlin" && id.module == "kotlin-stdlib"
+                    }
+                }.files,
+            )
             listOfNotNull(variant.sources.kotlin, variant.sources.java).forEach { sourceDirs.addAll(it.all) }
             jarList.set(layout.buildDirectory.file("coreguard/$name-jars.txt"))
+            stdlibList.set(layout.buildDirectory.file("coreguard/$name-stdlib.txt"))
             sourceList.set(layout.buildDirectory.file("coreguard/$name-sources.txt"))
         }
         variant.artifacts.forScope(com.android.build.api.variant.ScopedArtifacts.Scope.PROJECT)
             .use(holder).toGet(com.android.build.api.artifact.ScopedArtifact.CLASSES, CoreGuardClasses::jars, CoreGuardClasses::dirs)
+        // Providers, not the task: the argument provider must not hold the task object.
+        val classDirs = holder.flatMap { it.dirs }
+        val jarListFile = holder.flatMap { it.jarList }
+        val stdlibListFile = holder.flatMap { it.stdlibList }
+        val sourceListFile = holder.flatMap { it.sourceList }
+        // Not limited to the unit-test tasks: checkReleaseHarnessFree reads coreguard.variant.<name>.classes (ReleaseHarnessFreeTest).
         tasks.withType<Test>().configureEach {
             dependsOn(holder)
-            inputs.files(holder.map { it.dirs }, holder.map { it.jars }, holder.map { it.sourceDirs }, holder.map { it.dependencyJars })
+            inputs.files(holder.map { it.dirs }, holder.map { it.jars }, holder.map { it.sourceDirs }, holder.map { it.dependencyJars }, holder.map { it.stdlibJars })
                 .withPropertyName("coreGuardInputs$cap").withPathSensitivity(PathSensitivity.RELATIVE)
             jvmArgumentProviders.add(
                 CommandLineArgumentProvider {
-                    val dirs = holder.get().dirs.get().map { it.asFile }.filter { it.isDirectory }
+                    val dirs = classDirs.get().map { it.asFile }.filter { it.isDirectory }
                     listOf(
                         "-Dcoreguard.variant.$name.classes=" + dirs.joinToString(File.pathSeparator) { it.absolutePath },
-                        "-Dcoreguard.variant.$name.jars=" + holder.get().jarList.get().asFile.absolutePath,
-                        "-Dcoreguard.variant.$name.sources=" + holder.get().sourceList.get().asFile.absolutePath,
+                        "-Dcoreguard.variant.$name.jars=" + jarListFile.get().asFile.absolutePath,
+                        "-Dcoreguard.variant.$name.stdlib=" + stdlibListFile.get().asFile.absolutePath,
+                        "-Dcoreguard.variant.$name.sources=" + sourceListFile.get().asFile.absolutePath,
                     )
                 },
             )
@@ -147,30 +169,63 @@ androidComponents {
     }
 }
 
-// Runs after check, pass or fail: CorePackageRuleTest must have produced a result file with enough tests and no failure or skip in every unit-test task,
-// so a filter, an exclusion or a skipped task cannot turn the guard off silently. The test task itself may have been up to date or restored from the cache.
+// Runs after the unit tests, pass or fail (it finalizes every unit-test task, assembleRelease, bundleRelease, packageRelease and check): CorePackageRuleTest must have produced a result file
+// whose testcases are exactly the @Test methods of its source, the five real* ones pinned by name, none failed, errored or skipped. The unit-test tasks must have run (or be up to date or
+// from the cache) and carry no filter, exclude or ignoreFailures of their own. It depends on the unit-test tasks, so a plain `assembleRelease` (the CI release step) runs them too.
+// This cannot be turned off silently ONLY while CI asserts that this task's line ran: the ci.yml release-step loop must list verifyCoreGuardResults (owner .github step); until then
+// `-x verifyCoreGuardResults`, `enabled = false` or a deleted finalizedBy line passes CI.
+// A `--tests` filter on the command line alone (no check, assembleRelease, bundleRelease or packageRelease in the same run) is a focused developer run and is not verified; never when the CI env var is set.
+val coreGuardTestSource = layout.projectDirectory.file("src/test/kotlin/com/furgo/launcher/arch/CorePackageRuleTest.kt")
+val coreGuardUnitTests = tasks.withType<Test>().matching { it.name.matches(coreGuardTestName) }
+// The one exclude that the unit-test tasks carry on purpose: the harness check runs as its own task (T-006 block below).
+val coreGuardAllowedExcludes = setOf("com.furgo.launcher.harness.ReleaseHarnessFreeTest")
 val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
-    description = "Verifies that CorePackageRuleTest ran in every unit-test task (tests, failures, skips)."
+    description = "Verifies that CorePackageRuleTest ran in every unit-test task (every test, the real* ones by name, no failure or skip)."
     outputs.upToDateWhen { false }
+    inputs.file(coreGuardTestSource).withPropertyName("coreGuardTestSource")
+    dependsOn(coreGuardUnitTests)
     doLast {
-        val unitTests = tasks.withType<Test>().filter { it.name.endsWith("UnitTest") }
+        val unitTests = coreGuardUnitTests.toList()
         if (unitTests.isEmpty()) throw GradleException("no unit-test task found for the core import guard")
+        // Method names of the @Test functions, one per line start: a string such as "@org.junit.Test" inside a line is not one.
+        val declared = Regex("""(?m)^[ \t]*@Test(?:\([^)\n]*\))?[ \t]+fun[ \t]+(\w+)[ \t]*\(""").findAll(coreGuardTestSource.asFile.readText()).map { it.groupValues[1] }.toList()
+        if (declared.isEmpty() || declared.toSet().size != declared.size) throw GradleException("cannot read the @Test methods of $coreGuardTestSource (found ${declared.size})")
+        val real = declared.filter { it.startsWith("real") }
+        // The tests that scan the real module are pinned by name (all five); any later real* test is required as well, like every declared test.
+        val pinned = listOf("realCoreSourcesHaveNoAndroidReference", "realCompiledCoreClassesHaveNoAndroidReference", "realClassesOfEveryVariantAreScanned", "realCoreClassesComeFromSourcesTheScanTreatedAsCore", "realKotlinStdlibIsIdentifiedByComponentIdInEveryVariant")
+        if (!real.containsAll(pinned)) throw GradleException("$coreGuardTestSource no longer declares the real tests ${pinned.filter { it !in real }}")
+        val graph = gradle.taskGraph
+        val focused = System.getenv("CI").isNullOrEmpty() && unitTests.any { (it.filter as org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter).commandLineIncludePatterns.isNotEmpty() } && !graph.hasTask(":app:check") && !listOf("assembleRelease", "bundleRelease", "packageRelease").any { graph.hasTask(":app:$it") }
+        if (focused) { logger.lifecycle("verifyCoreGuardResults: command-line --tests filter without check or assembleRelease; the core import guard is not verified"); return@doLast }
         for (t in unitTests) {
             val state = t.state
             val ran = if (state.skipped) state.skipMessage in setOf("UP-TO-DATE", "FROM-CACHE") else state.executed
             if (!ran) throw GradleException("${t.name} did not run (skipMessage=${state.skipMessage}); the core import guard is off")
-            val f = File(t.reports.junitXml.outputLocation.get().asFile, "TEST-com.furgo.launcher.arch.CorePackageRuleTest.xml")
-            if (!f.isFile) throw GradleException("${t.name} produced no result file for CorePackageRuleTest ($f)")
-            val root = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-                .newDocumentBuilder().parse(f).documentElement
-            fun n(a: String) = root.getAttribute(a).toIntOrNull() ?: throw GradleException("$f has no numeric '$a'")
-            if (n("tests") < 60 || n("failures") != 0 || n("errors") != 0 || n("skipped") != 0) {
-                throw GradleException("${t.name}: CorePackageRuleTest tests=${n("tests")} (need >= 60), failures=${n("failures")}, errors=${n("errors")}, skipped=${n("skipped")}")
+            val f = t.filter
+            if (!t.enabled || t.ignoreFailures || f.includePatterns.isNotEmpty() || !coreGuardAllowedExcludes.containsAll(f.excludePatterns) ||(f as org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter).commandLineIncludePatterns.isNotEmpty() || t.includes.isNotEmpty() || t.excludes.isNotEmpty()) {
+                throw GradleException("${t.name} is filtered or lenient (enabled=${t.enabled}, ignoreFailures=${t.ignoreFailures}, filter include=${f.includePatterns}, exclude=${f.excludePatterns}, cli=${(f as org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter).commandLineIncludePatterns}, includes=${t.includes}, excludes=${t.excludes}); the core import guard is off")
             }
+            val xml = File(t.reports.junitXml.outputLocation.get().asFile, "TEST-com.furgo.launcher.arch.CorePackageRuleTest.xml")
+            if (!xml.isFile) throw GradleException("${t.name} produced no result file for CorePackageRuleTest ($xml)")
+            val root = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                .newDocumentBuilder().parse(xml).documentElement
+            fun n(a: String) = root.getAttribute(a).toIntOrNull() ?: throw GradleException("$xml has no numeric '$a'")
+            if (n("tests") != declared.size || n("failures") != 0 || n("errors") != 0 || n("skipped") != 0) {
+                throw GradleException("${t.name}: CorePackageRuleTest tests=${n("tests")} (the source declares ${declared.size}), failures=${n("failures")}, errors=${n("errors")}, skipped=${n("skipped")}")
+            }
+            val cases = root.getElementsByTagName("testcase")
+            val clean = mutableSetOf<String>()
+            for (k in 0 until cases.length) {
+                val c = cases.item(k) as org.w3c.dom.Element
+                if (listOf("failure", "error", "skipped").all { c.getElementsByTagName(it).length == 0 }) clean += c.getAttribute("name")
+            }
+            val missing = declared.filter { it !in clean }
+            if (missing.isNotEmpty()) throw GradleException("${t.name}: CorePackageRuleTest has no clean result for $missing (the real* tests are $real)")
         }
     }
 }
-tasks.named("check") { finalizedBy(verifyCoreGuardResults) }
+coreGuardUnitTests.configureEach { finalizedBy(verifyCoreGuardResults) }
+tasks.matching { it.name in setOf("assembleRelease", "bundleRelease", "packageRelease", "check") }.configureEach { finalizedBy(verifyCoreGuardResults) }
 
 // FixtureProvenanceTest scans files outside the module; declare them as inputs so that a
 // fixture-only change re-runs the unit tests instead of being served from the build cache.
