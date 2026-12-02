@@ -44,7 +44,7 @@ Adopt two tiers by screen class, and keep 48 dp only as an absolute floor.
 
 | Tier | Applies to | Hit area | Gap between targets | Distance to screen edge | Text |
 |---|---|---|---|---|---|
-| D (driving-reachable) | Home, dock, quick settings, drawer, Recent, notices, media card | at least 76 x 76 dp (component default 80 dp) | at least 24 dp | at least 24 dp | primary 32 sp, secondary 24 sp |
+| D (driving-reachable) | Home, dock, quick settings, drawer, Recent, notices, media card | at least 76 x 76 dp (component default 80 dp) | at least 24 dp | at least 24 dp | primary 32 sp, secondary 24 sp (labels under or beside an icon are secondary; REQ-UX-005) |
 | P (blocked while moving) | Edit mode, widget picker, onboarding, settings screens, third-party widget configuration | at least 64 x 64 dp (settings rows default to 80 dp, matching the AOSP settings rows) | at least 24 dp between separate controls | at least 24 dp | 24 sp minimum |
 | Floor | Any launcher-owned interactive node | 48 dp | n/a | n/a | n/a |
 
@@ -108,7 +108,7 @@ Rows say what is allowed in each state. "Restricted" is the single UI value of R
 | Response to input | 0.25 s (sourced); 100 ms for press feedback (project budget) | Google, NHTSA; NFR-PERF-003 | input latency trace on a unit |
 | Steps for a driving task | 3 target, 5 maximum, counting first and last screen | Google | scripted UI test (REQ-UX-020) |
 | Menu depth | 2 | NFR-UX-005 | navigation graph test |
-| Text size | 32 sp primary, 24 sp secondary and minimum | Google; parked tier | token test |
+| Text size | 32 sp primary (main text line of a card or text-only control), 24 sp secondary (icon labels, captions, state text) and minimum | Google; parked tier | token test |
 | Characters per text item | 120 | Google | label test |
 | Contrast | 4.5:1 text; 3:1 controls | Google; WCAG 2.1 | token test |
 | Notice display time | 4 s for non-critical notices; none for drive-critical state (they persist) | hypothesis (Google: auto-advance content visible at least 8 s; heads-up 8 s for call, message, navigation) | timed test; the 8 s figure may be preferred for notices |

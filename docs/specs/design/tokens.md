@@ -89,8 +89,8 @@ System font only (REQ-UX-212). Minimum size 24 sp, minimum weight 400 (REQ-UX-00
 |---|---|---|---|---|
 | `type.display.xl` | 72 sp | 80 dp | Medium | Speed numeral (hypothesis) |
 | `type.display` | 48 sp | 56 dp | Medium | Home clock, media title on a large card |
-| `type.headline` | 32 sp | 40 dp | Medium | Primary text: card titles, button labels, drawer headings (Google 32) |
-| `type.body` | 24 sp | 32 dp | Regular | Secondary text, drawer labels, notices, settings explanations (Google 24; minimum on every screen) |
+| `type.headline` | 32 sp | 40 dp | Medium | Primary text: card titles, text-only button labels, drawer headings (Google 32) |
+| `type.body` | 24 sp | 32 dp | Regular | Secondary text: labels under or beside an icon (drawer tiles, pinned apps, dock quick links, the centre slot's app name), widget captions and state text, notices, settings explanations (Google 24; minimum on every screen; REQ-UX-005) |
 
 There is no caption or small style. Numerals for changing values use tabular figures where the system font provides them (REQ-UX-212). Text longer than 120 characters is truncated (REQ-UX-006). The sp scale follows the system font scale; layouts must hold at 1.3 (REQ-UX-203).
 

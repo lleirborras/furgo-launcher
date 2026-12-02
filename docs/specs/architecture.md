@@ -63,7 +63,7 @@ Packages inside `:app` (root = applicationId):
 | `platform.*` | framework adapters: AppWidget host, plugin binding, notification listener, location, package catalog, power, role and home detection, unit probes, file system, installer | yes |
 | `ui.*` | screens and components, after ADR-0002 | yes |
 
-Dependency direction: `ui` and `platform` depend on `core`; `core` depends on nothing Android. A JVM test fails on any Android import under `core` (ADR-0003). The drafts' `files_hint` globs `app/src/**/shell/**` map to `core.state`, `core.perf` and `ui.*`; synthesis narrows them with this table.
+Dependency direction: `ui` and `platform` depend on `core`; `core` depends on nothing Android. `core` references no `com.furgo.launcher.*` outside `core`, including `BuildConfig` and `R`, and no package outside `java`, `javax` (minus `javax.microedition`), `kotlin`, `kotlinx` (minus `kotlinx.coroutines.android`) and `org.jetbrains.annotations` (annotations in compiled classes only; origin rules and the core-test relaxation for JUnit/Hamcrest in ADR-0003 point 7). ADR-0003 point 7 is the rule; the JVM guard test `CorePackageRuleTest` enforces it on `core` sources and compiled classes. The drafts' `files_hint` globs `app/src/**/shell/**` map to `core.state`, `core.perf` and `ui.*`; synthesis narrows them with this table.
 
 ## 4. Process model
 

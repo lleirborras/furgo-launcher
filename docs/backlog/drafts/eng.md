@@ -141,7 +141,7 @@ verify:
 A screen with a touch target or primary label too small to hit or read at a glance fails the build at every profile.
 
 ## Acceptance criteria
-- [ ] The check reads the minimum target size, spacing and label size from one constant documented as following NFR-UX-003 and NFR-UX-004 (REQ-ENG-006).
+- [ ] The check reads the minimum target size, spacing and text size per role (primary 32 sp on driving-reachable screens, any text 24 sp) from one constant documented as following NFR-UX-003 and NFR-UX-004 (REQ-ENG-006).
 - [ ] A fixture screen with a target 8 dp below the minimum fails and names the element (REQ-ENG-006).
 - [ ] All shipped screens pass (REQ-ENG-006).
 
