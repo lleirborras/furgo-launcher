@@ -110,7 +110,7 @@ class LocationPrivacyRedactorTest {
 
     @Test
     fun invisibleFillersAndCombiningMarksBetweenDigitsDoNotHideACoordinate() {
-        val fillers = listOf(0xFE00, 0xFE0F, 0xE0100, 0xE01EF, 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x0301, 0x200D, 0x2060)
+        val fillers = listOf(0xFE00, 0xFE0F, 0xE0100, 0xE01EF, 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x200D, 0x2060)
         for (cp in fillers) {
             assertRedacted("48.${u(cp)}8566, 2.${u(cp)}3522", "8566", "3522")
             assertRedacted("4${u(cp)}8.8566", "8566")
@@ -161,6 +161,55 @@ class LocationPrivacyRedactorTest {
         for (v in listOf("12:30:45.123", "2026-12-02T12:30:45.123Z", "612.345.678", "ratio 1.25", "5d 3m")) {
             assertTrue(v, LocationRedactor.redact(v).contains(LocationRedactor.REDACTED))
         }
+    }
+
+    @Test
+    fun compactDmsWithCombiningMarksIsRemoved() {
+        val ring = u(0x030A)
+        val acute = u(0x0301)
+        assertRedacted("48${ring}51${acute}23${acute}${acute}N", "51", "23")
+        assertRedacted("41${ring}23'19\"N", "23", "19")
+        assertRedacted("48${ring} 51' 24\" N", "51", "24")
+        assertRedacted("48${u(0xB0)} 51${acute} 24${acute}${acute} N", "51", "24")
+        assertRedacted("48${ring}51${u(0x030B)}N", "51")
+    }
+
+    @Test
+    fun nmeaAndShortDottedPrefixesAreRemoved() {
+        assertRedacted("4851.3960,N,00221.1320,E", "3960", "1320")
+        assertRedacted("4851.3960 N 00221.1320 E", "3960", "1320")
+        assertRedacted("1.48.8566", "8566")
+        assertRedacted("10.48.8566", "8566")
+        assertEquals("10.0.19.1", LocationRedactor.redact("10.0.19.1"))
+    }
+
+    @Test
+    fun percentEncodingIsDecodedAfterInvisibleCharactersAreRemoved() {
+        assertRedacted("48%${u(0x200B)}2E8566", "8566")
+        assertRedacted("48${u(0xFF05, 0xFF12, 0xFF25)}8566", "8566")
+        assertRedacted("48%2${u(0x2060)}c8566", "8566")
+    }
+
+    @Test
+    fun marksInWordsOfOtherScriptsSurvive() {
+        val devanagari = u(0x0928, 0x092E, 0x0938, 0x094D, 0x0924, 0x0947)
+        val thai = u(0x0E2A, 0x0E27, 0x0E31, 0x0E2A, 0x0E14, 0x0E35)
+        assertEquals(devanagari, LocationRedactor.redact(devanagari))
+        assertEquals(thai, LocationRedactor.redact(thai))
+    }
+
+    @Test
+    fun moreHostileShapesStayFast() {
+        val start = System.nanoTime()
+        LocationRedactor.redact("0".repeat(4000) + ".1")
+        LocationRedactor.redact(u(0x0301).repeat(3000) + "1")
+        LocationRedactor.redact("1_".repeat(2000) + "1 ".repeat(1000))
+        assertTrue("took too long", (System.nanoTime() - start) / 1_000_000 < 2000)
+    }
+
+    @Test
+    fun sentenceAndUnderscoreNumbersAreKnownOverRedaction() {
+        for (v in listOf("step 3. 14", "v1_23")) assertTrue(v, LocationRedactor.redact(v).contains(LocationRedactor.REDACTED))
     }
 
     @Test

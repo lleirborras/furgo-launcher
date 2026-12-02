@@ -67,7 +67,12 @@ object UnitCheckExport {
         for (line in coreLines) {
             out.append(line.label)
             if (line.reported) out.append(UnitCapabilityReport.REPORTED_SUFFIX)
-            out.append(": ").append(clean(line.value, allowPackageNames = false)).append('\n')
+            val value = try {
+                clean(line.value, allowPackageNames = false)
+            } catch (e: StackOverflowError) {
+                REDACTED
+            }
+            out.append(": ").append(value).append('\n')
         }
         if (includedLocation != null) out.append(LOCATION_LABEL).append(": ").append(includedLocation.text()).append('\n')
         val coreLabels = coreLines.map { skeleton(it.label) }.toSet() + reservedSkeleton
@@ -96,7 +101,10 @@ object UnitCheckExport {
         val out = StringBuilder(SECTION_PREFIX).append(title).append('\n')
         for (line in section.lines.take(MAX_LINES)) {
             val name = label(line.label)
-            require(name.isNotBlank() && skeleton(name) !in coreLabels && "location" !in skeleton(name) && !name.startsWith(SECTION_PREFIX)) { "bad label" }
+            val folded = skeleton(name)
+            require(name.isNotBlank() && folded !in coreLabels && !folded.startsWith(reservedSkeleton) && !name.startsWith(SECTION_PREFIX)) { "bad label" }
+            // A label that only mentions a location is dropped alone; the reserved label rejects the section.
+            if (LOCATION_WORD in folded) continue
             out.append(name)
             if (line.reported) out.append(UnitCapabilityReport.REPORTED_SUFFIX)
             out.append(": ").append(clean(line.value, entry.allowPackageNames)).append('\n')
@@ -113,18 +121,28 @@ object UnitCheckExport {
             if (stripped == s) return s.replace(':', '-').trim()
             s = stripped
         }
-        return s.replace(':', '-').trim()
+        // Still changing after the passes (hostile nesting): no label at all, which the caller rejects.
+        return ""
     }
 
-    private const val MAX_LABEL_PASSES = 4
+    private const val MAX_LABEL_PASSES = 16
 
-    /** Lowercase letters and digits only, with Cyrillic and Greek look-alikes folded to Latin, for label comparison. */
+    /**
+     * Lowercase letters and digits only, with Cyrillic and Greek look-alikes folded to Latin and
+     * i, l, 1, | folded to one letter and 0 to o, for label comparison. Best effort: other look-alikes
+     * (for example Armenian or Cherokee letters) are not folded; the real control is that the
+     * location line is added by [text] from a typed value and a section line is always redacted.
+     */
     private fun skeleton(text: String): String {
         val folded = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase()
         val out = StringBuilder()
         for (c in folded) {
             val m = CONFUSABLES[c] ?: c
-            if (m.isLetterOrDigit()) out.append(m)
+            when {
+                m == 'i' || m == 'l' || m == '1' || m == '|' -> out.append('l')
+                m == '0' -> out.append('o')
+                m.isLetterOrDigit() -> out.append(m)
+            }
         }
         return out.toString()
     }
@@ -136,6 +154,7 @@ object UnitCheckExport {
     )
 
     private val reservedSkeleton = skeleton(LOCATION_LABEL)
+    private val LOCATION_WORD = skeleton("location")
 
     private val reportedText = Regex("\\( *reported *\\)", RegexOption.IGNORE_CASE)
 
@@ -158,8 +177,9 @@ object UnitCheckExport {
      * Scans a bounded window (SCAN_CHARS), normalises it (NFKC, no format or control characters),
      * removes email, VIN, DMS, phone, decimal-coordinate and package-name patterns, and only then cuts
      * the result to MAX_FIELD_CHARS, so an identifier straddling the cut leaves no prefix. The window
-     * bound is also what keeps the repeating groups of the phone and package patterns from a
-     * StackOverflowError on long input. Phone runs before the decimal rule so "123.456.789" leaves no
+     * bound keeps the repeating groups of the phone and package patterns shallow, which makes a
+     * StackOverflowError unlikely on a normal stack but not impossible on a tiny one (the JVM regex
+     * recurses per group); callers therefore catch it and redact the whole value. Phone runs before the decimal rule so "123.456.789" leaves no
      * tail. Only explicit classes and lookarounds are used, so the JVM and Android regex engines agree.
      */
     internal fun clean(text: String, allowPackageNames: Boolean): String {

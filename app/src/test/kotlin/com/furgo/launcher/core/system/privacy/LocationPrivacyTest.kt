@@ -162,6 +162,13 @@ class LocationPrivacyTest {
     }
 
     @Test
+    fun outOfRangeScaledValuesCannotBeBuilt() {
+        val limits = listOf(Triple(Long.MIN_VALUE, 0L, 2), Triple(0L, Long.MIN_VALUE, 2), Triple(9001L, 0L, 2), Triple(0L, 18001L, 2), Triple(0L, 0L, 3), Triple(0L, 0L, -1))
+        for ((lat, lon, d) in limits) assertThrows(IllegalArgumentException::class.java) { RoundedLocation.of(lat, lon, d) }
+        assertEquals("90.00, -180.00", RoundedLocation.of(9000L, -18000L, 2).text())
+    }
+
+    @Test
     fun clearTriesTheTempFileEvenWhenTheFirstDeleteFails() {
         val fs = object : com.furgo.launcher.core.common.FileSystem by InMemoryFileSystem() {
             val deleted = mutableListOf<String>()

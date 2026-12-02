@@ -16,8 +16,10 @@ class RoundedLocation private constructor(
     init {
         require(decimals in 0..LocationPrivacy.PERSISTED_DECIMALS) { "decimals out of range" }
         val scale = pow10(decimals).toLong()
-        require(Math.abs(latScaled) <= (LocationPrivacy.MAX_LATITUDE * scale).toLong()) { "latitude out of range" }
-        require(Math.abs(lonScaled) <= (LocationPrivacy.MAX_LONGITUDE * scale).toLong()) { "longitude out of range" }
+        val maxLat = (LocationPrivacy.MAX_LATITUDE * scale).toLong()
+        val maxLon = (LocationPrivacy.MAX_LONGITUDE * scale).toLong()
+        require(latScaled in -maxLat..maxLat) { "latitude out of range" }
+        require(lonScaled in -maxLon..maxLon) { "longitude out of range" }
     }
 
     val latitude: Double get() = latScaled / pow10(decimals)

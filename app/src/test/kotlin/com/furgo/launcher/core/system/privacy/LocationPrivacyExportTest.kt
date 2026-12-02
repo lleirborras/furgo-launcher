@@ -103,13 +103,49 @@ class LocationPrivacyExportTest {
     fun reservedLabelCannotBeSpoofedByFormOrLookalike() {
         val spoofs = listOf(
             "Last  location (rounded)", "Lastlocation(rounded)", "Last location (rounded):", "LAST LOCATION (ROUNDED)",
-            "Last l${u(0x043E)}cation (rounded)", "Last-location (rounded)", "Location",
+            "Last l${u(0x043E)}cation (rounded)", "Last-location (rounded)", "Last l0cation (rounded)",
+            "Last locat1on (rounded)", "Iast location (rounded)",
         )
         for (label in spoofs) {
             val text = UnitCheckExport.text(report, withSection(UnitCheckLine(label, "41.39, 2.16")), includedLocation = stored)
             assertTrue(label, text.contains("[section] p: unavailable\n"))
             assertEquals(label, 1, Regex("rounded", RegexOption.IGNORE_CASE).findAll(text).count())
         }
+    }
+
+    @Test
+    fun aLabelMentioningLocationDropsOnlyThatLine() {
+        val text = UnitCheckExport.text(report, withSection(UnitCheckLine("Location", "x"), UnitCheckLine("Keep", "y"), UnitCheckLine("Geo-l0cation", "z")), includedLocation = stored)
+        assertTrue(text, text.contains("Keep: y\n"))
+        assertFalse(text, text.contains("Location: "))
+        assertFalse(text, text.contains("Geo-l0cation"))
+        assertFalse(text, text.contains("[section] p: unavailable"))
+    }
+
+    @Test
+    fun deepReportedNestingCannotSurvive() {
+        val nested = "Q(rep(rep(rep(rep(reported)orted)orted)orted)orted)"
+        val text = UnitCheckExport.text(report, withSection(UnitCheckLine(nested, "y")))
+        assertTrue(text, text.contains("\nQ: y\n"))
+        assertFalse(text, text.substringAfter("[section]").contains("orted)"))
+    }
+
+    @Test
+    fun superscriptZeroDoesNotHideAVinOrPhone() {
+        val text = UnitCheckExport.text(
+            report,
+            withSection(UnitCheckLine("Vin", "1HGCM82633A${u(0x2070)}04352"), UnitCheckLine("Tel", "06112${u(0x2070)}3344")),
+        )
+        assertFalse(text, text.contains("82633") || text.contains("3344") || text.contains("0611"))
+    }
+
+    @Test
+    fun hostileLongCoreAndSectionValuesFinish() {
+        val text = UnitCheckExport.text(
+            report,
+            withSection(UnitCheckLine("A", "1 ".repeat(600)), UnitCheckLine("B", "a.b".repeat(300)), UnitCheckLine("C", "+1".repeat(500))),
+        )
+        assertTrue(text, text.startsWith(UnitCheckExport.HEADER))
     }
 
     @Test

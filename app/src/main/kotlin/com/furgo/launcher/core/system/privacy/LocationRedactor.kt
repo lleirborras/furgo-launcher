@@ -6,18 +6,20 @@ import java.text.Normalizer
  * Removes text that looks like a geographic position (REQ-SYS-221). BEST EFFORT: this is a heuristic
  * over free text, not a proof. It fails toward redaction, so it also removes some harmless text: numbers
  * such as "1.25", "N 5" or "1o", a timestamp with 3 or more fractional digits ("12:30:45.123"), a
- * number list such as "12.25", durations such as "5d 3m", and a dated "1" followed by a degree mark. The
+ * number list such as "12.25", durations such as "5d 3m", sentence numbers such as "step 3. 14", underscored numbers such as "v1_23", and a digit followed by a degree mark. The
  * real control is that producers pass typed values and never a position; a position leaves the unit
  * only as a [RoundedLocation] the user chose to include.
  *
  * Recognised: decimal degrees with 2 or more decimals ('.', ',', middle dot, Arabic decimal mark or
  * '_' as the mark, a single space around a non-comma mark, leading zeros, optional sign including
  * U+2212), pairs of 1-decimal numbers, a number beside an N/S/E/W letter in either order, and
- * degrees-minutes-seconds with degree signs, "deg", d/m/s letters, prime marks, or ' ', ':' and '-'
+ * NMEA ddmm.mmmm with a hemisphere letter, degrees-minutes-seconds with degree signs, "deg", d/m/s letters, prime marks, or ' ', ':' and '-'
  * between the parts when a hemisphere letter follows. Separators between latitude and longitude do not
- * matter. Text is normalised first: NFKC, degree-like signs mapped to the degree sign, percent-encoded
- * '.', ',' and '-' decoded, and format characters, combining marks and invisible fillers (variation
- * selectors, U+034F, U+115F, U+1160, U+3164, U+FFA0, U+2800) removed. Control characters become spaces.
+ * matter. Text is normalised first: NFKC, degree-like signs and the combining ring, acute and double acute
+ * mapped to degree, minute and second signs, format characters and invisible fillers (U+115F, U+1160,
+ * U+3164, U+FFA0, U+2800) removed, combining marks next to a digit, decimal mark or degree sign removed
+ * (marks inside words stay), control characters turned into spaces, then percent-encoded '.', ',' and '-'
+ * decoded.
  * Input over [MAX_INPUT_CHARS] is cut and the rest removed.
  *
  * Known misses: integer E6/E7 forms (48856600), digits in scripts that NFKC leaves alone, other
@@ -52,34 +54,46 @@ object LocationRedactor {
         "(?<![\\p{L}\\p{N}])[0-9]{1,3} ?[Dd] ?[0-9]{1,2}(?:[.,][0-9]+)? ?[Mm]" +
             "(?: ?[0-9]{1,2}(?:[.,][0-9]+)? ?[Ss])?(?: ?$HEMI)?(?![\\p{L}\\p{N}])",
     )
+    private val nmea = Regex("(?<![0-9])[0-9]{4,5}\\.[0-9]{2,} ?,? ?$HEMI(?![\\p{L}\\p{N}])")
     private val hemisphereBefore = Regex("(?<![\\p{L}\\p{N}])[NSEW] ?$SIGN$NUM(?![0-9])")
     private val hemisphereAfter = Regex("(?<![0-9.])$NUM ?[NSEW](?![\\p{L}\\p{N}])")
     private val hemisphereAfterDecimal = Regex("(?<![0-9.])[0-9]{1,3}[.,][0-9]+ ?$HEMI(?![\\p{L}\\p{N}])")
 
     private val decimal = Regex(
-        "(?<![0-9])(?<![0-9]\\.)$SIGN$WIDE(?: ?$MARKS ?|,)(?:[0-9]{3,}|[0-9]{2}(?![0-9]|$MARKS[0-9]))",
+        "(?<![0-9])(?:$SIGN$WIDE(?: ?$MARKS ?|,)[0-9]{3,}|" +
+            "(?<![0-9]\\.)$SIGN$WIDE(?: ?$MARKS ?|,)[0-9]{2}(?![0-9]|$MARKS[0-9]))",
     )
     private val oneDecimalPair = Regex(
         "(?<![0-9])(?<![0-9]\\.)$SIGN$WIDE\\.[0-9] ?[,;/ ] ?$SIGN$WIDE\\.[0-9](?![0-9])",
     )
 
-    private val toDegree = Regex("[\u00BA\u02DA\u2218\u2070\u1D52\u29BE]")
+    private val toDegree = Regex("[\u00BA\u02DA\u2218\u1D52\u29BE]")
     private val percent = Regex("%2[EeCcDd]")
-    private val dropped = Regex("[\\p{Cf}\\p{M}\u115F\u1160\u3164\uFFA0\u2800]")
+    private val dropped = Regex("[\\p{Cf}\u115F\u1160\u3164\uFFA0\u2800]")
+    private val combiningToMark = Regex("[\u030A\u0301\u030B]")
+    // Marks next to a digit, a decimal mark or a degree, minute or second sign hide a coordinate; marks in words stay.
+    private val adjacentMarks = Regex("(?<=[0-9.,\u00B0\u2032\u2033'\"])\\p{M}+|\\p{M}+(?=[0-9])")
     private val lineBreaks = Regex("[\\p{Cc}\\p{Zl}\\p{Zp}]+")
 
     /** Normalised and cut text: the form every pattern runs on. */
     internal fun normalise(text: String): String {
         val cut = text.take(MAX_INPUT_CHARS)
-        val mapped = percent.replace(toDegree.replace(cut, "\u00B0")) {
+        val normal = Normalizer.normalize(toDegree.replace(cut, "\u00B0"), Normalizer.Form.NFKC)
+        val marked = combiningToMark.replace(dropped.replace(normal, "")) {
+            when (it.value[0]) {
+                '\u030A' -> "\u00B0"
+                '\u0301' -> "\u2032"
+                else -> "\u2033"
+            }
+        }
+        val plain = percent.replace(adjacentMarks.replace(marked, "")) {
             when (it.value[2]) {
                 'E', 'e' -> "."
                 'C', 'c' -> ","
                 else -> "-"
             }
         }
-        val normal = Normalizer.normalize(mapped, Normalizer.Form.NFKC)
-        val s = lineBreaks.replace(dropped.replace(normal, ""), " ")
+        val s = lineBreaks.replace(plain, " ")
         return if (text.length > MAX_INPUT_CHARS) "$s $REDACTED" else s
     }
 
@@ -93,6 +107,7 @@ object LocationRedactor {
         out = separatedDms.replace(out, REDACTED)
         out = letterDms.replace(out, REDACTED)
         out = hemisphereAfterDecimal.replace(out, REDACTED)
+        out = nmea.replace(out, REDACTED)
         out = hemisphereBefore.replace(out, REDACTED)
         return hemisphereAfter.replace(out, REDACTED)
     }
