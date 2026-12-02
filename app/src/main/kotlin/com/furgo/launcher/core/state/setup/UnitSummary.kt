@@ -7,6 +7,7 @@ import com.furgo.launcher.core.state.features.FeatureSource
 import com.furgo.launcher.core.state.features.FeatureStatus
 import com.furgo.launcher.core.state.features.FeatureStatusInputs
 import com.furgo.launcher.core.state.features.FeatureStatusResolver
+import com.furgo.launcher.core.state.features.PermissionFix
 import com.furgo.launcher.core.state.features.UnsupportedReason
 import com.furgo.launcher.core.system.unitcheck.Reading
 import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
@@ -35,20 +36,37 @@ sealed interface UnitFeatureState {
     data object Working : UnitFeatureState
 
     /**
-     * The unit allows it, but a grant is missing or could not be read. Carries no fix; T-068 decides how the
-     * step composes the next action and the feature name.
+     * The unit allows it, but a grant is missing or could not be read. [fix] is the route the resolver chose;
+     * T-068 puts the feature name into the sentence.
      */
-    data class NeedsPermission(val permissionId: String) : UnitFeatureState
+    data class NeedsPermission(val permissionId: String, val fix: PermissionFix) : UnitFeatureState
 
     data class Unavailable(val reason: UnitReasonId) : UnitFeatureState
 }
 
 /**
  * One feature row. Ids only; no text from the report or from a declaration reaches it.
- * For [FeatureSource.PLUGIN] the [featureId] is chosen by the plugin: the UI must show a launcher-owned or
- * manifest label, never the raw id.
+ *
+ * Label contract: the UI shows a feature by [labelKey] only and never by [featureId]. For
+ * [FeatureSource.LAUNCHER] the id is launcher-owned, so [labelKey] is that id. For [FeatureSource.PLUGIN] the
+ * [featureId] is chosen by the plugin; [labelKey] is null unless the caller's [FeatureLabeler] mapped it to a
+ * launcher-owned or manifest label key. A null [labelKey] means the UI shows a generic launcher string.
  */
-data class UnitFeatureItem(val featureId: String, val source: FeatureSource, val state: UnitFeatureState)
+data class UnitFeatureItem(
+    val featureId: String,
+    val source: FeatureSource,
+    val state: UnitFeatureState,
+    val labelKey: String? = if (source == FeatureSource.LAUNCHER) featureId else null,
+)
+
+/** Maps a plugin-declared feature id to a launcher-owned or manifest label key, or null when none is known. */
+fun interface FeatureLabeler {
+    fun labelKeyFor(featureId: String): String?
+
+    companion object {
+        val NONE = FeatureLabeler { null }
+    }
+}
 
 /**
  * Result of the unit step (REQ-CORE-046). Holds enums, booleans and ids only.
@@ -61,7 +79,7 @@ data class UnitSummary(
     val unavailable: List<UnitFeatureItem> get() = features.filter { it.state is UnitFeatureState.Unavailable }
 
     companion object {
-        /** Bounds the rows; equal to the registry limit today, kept as its own literal. */
+        /** Bounds the rows; must stay at least [FeatureRegistry.MAX_FEATURES] or rows would be cut silently. */
         const val MAX_ITEMS = 128
 
         /**
@@ -69,12 +87,15 @@ data class UnitSummary(
          * [shortcutsAvailable] null means the caller could not tell.
          * A feature that needs notification access never reads as Working while the API level or low-RAM flag is
          * unknown: the resolver cannot rule out the low-RAM block then, so the row is
-         * Unavailable(NOTIFICATION_ACCESS_UNKNOWN).
+         * Unavailable(NOTIFICATION_ACCESS_UNKNOWN). A known value that already rules the block out (low-RAM
+         * Known(false), or API level Known above 29) keeps the resolver's answer.
+         * [labeler] names plugin features; see [UnitFeatureItem].
          */
         fun of(
             report: UnitCapabilityReport,
             registry: FeatureRegistry,
             shortcutsAvailable: Boolean?,
+            labeler: FeatureLabeler = FeatureLabeler.NONE,
         ): UnitSummary {
             val notificationId = FeaturePermissions.NOTIFICATION_ACCESS.id
             val inputs = FeatureStatusInputs(
@@ -90,7 +111,10 @@ data class UnitSummary(
                 ),
                 enabled = registry.features.map { it.id }.toSet(),
             )
-            val blockUnknown = report.apiLevel is Reading.Unknown || report.lowRam is Reading.Unknown
+            val api = (report.apiLevel as? Reading.Known)?.value
+            val lowRam = (report.lowRam as? Reading.Known)?.value
+            val ruledOut = lowRam == false || (api != null && api > LAST_LOW_RAM_BLOCKED_API)
+            val blockUnknown = !ruledOut && (api == null || lowRam == null)
             val items = FeatureStatusResolver(registry).resolve(inputs).take(MAX_ITEMS).map {
                 var state = state(it.status)
                 if (state == UnitFeatureState.Working && blockUnknown &&
@@ -98,14 +122,18 @@ data class UnitSummary(
                 ) {
                     state = UnitFeatureState.Unavailable(UnitReasonId.NOTIFICATION_ACCESS_UNKNOWN)
                 }
-                UnitFeatureItem(it.feature.id, it.feature.source, state)
+                val label = if (it.feature.source == FeatureSource.LAUNCHER) it.feature.id else labeler.labelKeyFor(it.feature.id)
+                UnitFeatureItem(it.feature.id, it.feature.source, state, label)
             }
             return UnitSummary(items, shortcutsAvailable?.let { Reading.Known(it) } ?: Reading.Unknown)
         }
 
+        /** Mirrors the resolver's last API level where low-RAM units cannot bind notification listeners. */
+        private const val LAST_LOW_RAM_BLOCKED_API = 29
+
         private fun state(status: FeatureStatus): UnitFeatureState = when (status) {
             FeatureStatus.Working -> UnitFeatureState.Working
-            is FeatureStatus.NeedsPermission -> UnitFeatureState.NeedsPermission(status.permission.id)
+            is FeatureStatus.NeedsPermission -> UnitFeatureState.NeedsPermission(status.permission.id, status.fix)
             is FeatureStatus.Unsupported -> UnitFeatureState.Unavailable(reason(status))
         }
 

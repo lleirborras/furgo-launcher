@@ -23,6 +23,13 @@ package com.furgo.launcher.core.system.update
  * clock is unsynced a stored record is kept as is and nothing is rewritten, so a unit without an RTC
  * cannot wipe a valid failure count.
  *
+ * The persisting helper is the only writer of this record and the only reader that calls [fromStored]. It
+ * must never put the record into a backup or export file; if a platform backup cannot be excluded, restore
+ * goes through [fromStored] with the current clock.
+ *
+ * A unit without an RTC whose firmware date is past [WALL_CLOCK_FLOOR_MILLIS] can see the policy report
+ * CLOCK_WENT_BACKWARDS for up to a day after a stamp is written. That is accepted: one skipped check.
+ *
  * Stamps are never written while the clock is below [WALL_CLOCK_FLOOR_MILLIS]; the policy refuses to
  * decide then, so no request is sent either.
  */

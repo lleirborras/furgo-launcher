@@ -7,6 +7,7 @@ import com.furgo.launcher.core.state.features.FeatureDeclaration
 import com.furgo.launcher.core.state.features.FeaturePermissions
 import com.furgo.launcher.core.state.features.FeatureRegistry
 import com.furgo.launcher.core.state.features.FeatureSource
+import com.furgo.launcher.core.state.features.PermissionFix
 import com.furgo.launcher.core.state.features.launcherDeclaration
 import com.furgo.launcher.core.system.unitcheck.Reading
 import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
@@ -91,23 +92,67 @@ class UnitSummaryTest {
         assertEquals(blockUnknown, stateOf(UnitSummary.of(report(both), registry, true), media.id))
     }
 
+    // REQ-CORE-046
+    @Test
+    fun knownNotLowRamRulesOutTheBlockEvenWhenApiLevelIsUnknown() {
+        val fixture = UnitProbeFixture().lowRam(false).unavailable(ProbeField.API_LEVEL)
+        val s = UnitSummary.of(report(fixture, notification = true), registry, true)
+        assertEquals(UnitFeatureState.Working, stateOf(s, media.id))
+        assertEquals(UnitFeatureState.Working, stateOf(s, notifications.id))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun knownApiAbove29RulesOutTheBlockEvenWhenLowRamIsUnknown() {
+        val fixture = UnitProbeFixture().apiLevel(30).unavailable(ProbeField.LOW_RAM_FLAG)
+        val s = UnitSummary.of(report(fixture, notification = true), registry, true)
+        assertEquals(UnitFeatureState.Working, stateOf(s, media.id))
+        val at29 = UnitProbeFixture().apiLevel(29).unavailable(ProbeField.LOW_RAM_FLAG)
+        assertEquals(blockUnknown, stateOf(UnitSummary.of(report(at29, notification = true), registry, true), media.id))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun maxItemsCoversTheRegistryLimit() {
+        assertTrue(UnitSummary.MAX_ITEMS >= FeatureRegistry.MAX_FEATURES)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun needsPermissionCarriesTheResolverFixRoute() {
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false), notification = false), registry, true)
+        val state = stateOf(s, media.id) as UnitFeatureState.NeedsPermission
+        assertEquals(PermissionFix.OPEN_SYSTEM_SCREEN, state.fix)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun pluginFeatureIdIsNeverALabelUnlessTheLabelerMapsIt() {
+        val r = report(UnitProbeFixture().apiLevel(33).lowRam(false))
+        val plain = UnitSummary.of(r, registry, true).features
+        assertEquals(null, plain.single { it.source == FeatureSource.PLUGIN }.labelKey)
+        assertEquals(media.id, plain.single { it.featureId == media.id }.labelKey)
+        val mapped = UnitSummary.of(r, registry, true, FeatureLabeler { id -> if (id == pluginFeature.id) "label_plugin_one" else null })
+        assertEquals("label_plugin_one", mapped.features.single { it.source == FeatureSource.PLUGIN }.labelKey)
+    }
+
     @Test
     fun unknownLowRamDoesNotHideAMissingGrant() {
         val fixture = UnitProbeFixture().unavailable(ProbeField.LOW_RAM_FLAG)
         val s = UnitSummary.of(report(fixture, notification = false), registry, true)
-        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId, PermissionFix.OPEN_SYSTEM_SCREEN), stateOf(s, media.id))
     }
 
     @Test
     fun api33LowRamIsNotBlockedAndNotGrantedNeedsPermission() {
         val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(true), notification = false), registry, true)
-        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId, PermissionFix.OPEN_SYSTEM_SCREEN), stateOf(s, media.id))
     }
 
     @Test
     fun unknownGrantNeverReadsAsWorking() {
         val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false), notification = null), registry, true)
-        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId, PermissionFix.OPEN_SYSTEM_SCREEN), stateOf(s, media.id))
     }
 
     @Test
@@ -135,7 +180,7 @@ class UnitSummaryTest {
     @Test
     fun everyReasonIdHasANonBlankPlainLanguageString() {
         val file = File(requireNotNull(System.getProperty("coreguard.moduleDir")), "src/main/res/values/strings.xml")
-        val pattern = Regex("<string name=\"([a-z0-9_]+)\">([^<]*)</string>")
+        val pattern = Regex("<string name=\"([a-z0-9_]+)\"[^>]*>([^<]*)</string>")
         val strings = pattern.findAll(file.readText()).associate { it.groupValues[1] to it.groupValues[2] }
         for (reason in UnitReasonId.entries) {
             val text = strings[reason.stringName]
