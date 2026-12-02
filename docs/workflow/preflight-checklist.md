@@ -42,7 +42,7 @@ Dry-run first; each step prints before it acts.
 
 1. `scripts/preflight.sh owner/repo` — admin rights, visibility, branch protection availability
 2. `scripts/gh-bootstrap.sh --repo owner/repo` (dry run), review, then `--apply`: labels, squash-only settings, `AGENT_BOT_LOGIN`, CODEOWNERS owner, branch protection, bootstrap issue
-3. Push the repository (agents, docs, `.github/`, scripts). First push to `main` makes `ci-ok` and `agent-gate` report
+3. Push the repository (agents, docs, `.github/`, scripts). First push to `master` makes `ci-ok` and `agent-gate` report
 4. Apply branch protection again if it was skipped because the checks did not exist yet
 5. Create the backlog issues from the synthesis output
 
@@ -69,4 +69,4 @@ Stop at any time: `touch STOP` in the run clone. The driver finishes in-flight r
 1. Read the `Nightly run` issue and `docs/runs/<run-id>.md`
 2. Triage `needs-human` issues first
 3. Spot-check the merged PRs list against the checks they passed
-4. Pull `main`, run the app on a unit or emulator
+4. Pull `master`, run the app on a unit or emulator

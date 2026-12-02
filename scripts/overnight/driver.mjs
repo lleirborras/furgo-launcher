@@ -272,9 +272,9 @@ export async function main(argv, deps = {}) {
     };
   }
 
-  // The base the guards and the gate diff against: the remote's main, not a ref a builder can rewrite.
+  // The base the guards and the gate diff against: the remote's master, not a ref a builder can rewrite.
   async function resolveBase() {
-    const sha = await git.remoteSha(repoDir, 'main');
+    const sha = await git.remoteSha(repoDir, 'master');
     await git.fetchSha(repoDir, sha);
     return sha;
   }
@@ -622,7 +622,7 @@ export async function main(argv, deps = {}) {
     if (gate.state !== 'success') { lane.phase = 'review'; return; }
     if (pr.mergeStateStatus === 'BEHIND') {
       try { await gh.updateBranch(lane.pr); } catch (e) { throw new NeedsHuman(`update-branch failed: ${e.message}`); }
-      log(`#${lane.pr} updated from main`);
+      log(`#${lane.pr} updated from master`);
       lane.phase = 'ci';
       return;
     }

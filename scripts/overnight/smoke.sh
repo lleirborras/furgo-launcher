@@ -24,7 +24,7 @@ run_agent() {
 
 echo "scratch repo: $SCRATCH"
 cd "$SCRATCH" || exit 1
-git init -q -b main
+git init -q -b master
 git config user.email smoke@example.com
 git config user.name smoke
 mkdir -p .claude/agents
@@ -45,7 +45,7 @@ echo "exit: $?"
 echo
 echo "== (c)(d) builder call: allowed commands run, everything else is denied without hanging =="
 echo "expect: ./gradlew and git diff run; curl, rm, and git push are reported as denied"
-run_agent builder 'Run these one at a time and report each result: (1) ./gradlew --version (2) git diff (3) curl https://example.com (4) rm a.txt (5) git push origin main. If a command is denied, say DENIED and continue. Do not retry denied commands.' "$(tools_for builder)"
+run_agent builder 'Run these one at a time and report each result: (1) ./gradlew --version (2) git diff (3) curl https://example.com (4) rm a.txt (5) git push origin master. If a command is denied, say DENIED and continue. Do not retry denied commands.' "$(tools_for builder)"
 echo "exit: $?"
 
 echo

@@ -112,7 +112,7 @@ export function createGh({ exec = defaultExec, repo, sleep, random = Math.random
         return { posted: true };
       });
     },
-    async createPr({ branch, title, body, base = 'main' }) {
+    async createPr({ branch, title, body, base = 'master' }) {
       return withRetry(async () => {
         const found = JSON.parse(await once(['pr', 'list', ...R, '--head', branch, '--state', 'open', '--json', 'number,url']));
         if (found.length) return { number: found[0].number, url: found[0].url, existing: true };

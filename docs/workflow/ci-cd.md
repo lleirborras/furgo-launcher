@@ -7,13 +7,13 @@ What runs on GitHub, what is required to merge, and what is deliberately not in 
 - CI is the judge. An agent claim never replaces a green check.
 - **One required check** per concern, so branch protection stays small: `ci-ok` (build and tests) and `agent-gate` (reviewer verdicts, see `implementation-workflow.md` §5).
 - Every Android job is skipped, not failed, until a `gradlew` exists, so CI can be turned on before the project does.
-- Cost is bounded: the emulator job is the expensive one and runs only on `main` and on PRs labelled `ci:instrumented`.
+- Cost is bounded: the emulator job is the expensive one and runs only on `master` and on PRs labelled `ci:instrumented`.
 
 ## Workflows
 
 | File | Trigger | Jobs | Notes |
 |---|---|---|---|
-| `ci.yml` | PR, push to main | `detect`, `repo-checks`, `android-unit`, `android-instrumented`, `ci-ok` | `ci-ok` aggregates and treats skipped as pass, failure or cancelled as fail. Concurrency cancels superseded runs. |
+| `ci.yml` | PR, push to master | `detect`, `repo-checks`, `android-unit`, `android-instrumented`, `ci-ok` | `ci-ok` aggregates and treats skipped as pass, failure or cancelled as fail. Concurrency cancels superseded runs. |
 | `pr-gate.yml` | PR events, comments | `gate` | Sets the `agent-gate` commit status from verdict comments, bound to the PR's patch-id. Needs repo variable `AGENT_BOT_LOGIN`. |
 | `nightly.yml` | cron 03:00 UTC, manual | `build`, `report-failure` | Lint, unit tests, debug APK artifact (14 days). Opens a `needs-human` issue on failure. |
 | `security.yml` | PR, push, weekly | `dependency-review`, `codeql` | Only on public repositories (both need GitHub Advanced Security when private). The security-reviewer agent is the control otherwise. |
@@ -68,7 +68,7 @@ The gh token on the run machine currently lacks the `workflow` scope; pushing an
 
 ## Cost and limits
 
-- Linux runners; the emulator job dominates. Check the included minutes of your plan before the first long run and keep `android-instrumented` on `main` only if minutes are scarce.
+- Linux runners; the emulator job dominates. Check the included minutes of your plan before the first long run and keep `android-instrumented` on `master` only if minutes are scarce.
 - Each agent PR runs `android-unit` once per push. Two feedback loops mean up to three runs per issue; the driver counts this in the morning report.
 - Concurrency cancels superseded runs on the same ref to save minutes when the driver pushes fix commits.
 
@@ -76,6 +76,6 @@ The gh token on the run machine currently lacks the `workflow` scope; pushing an
 
 1. Token has the `workflow` scope.
 2. Repository created; `AGENT_BOT_LOGIN` variable set.
-3. First push to `main` so `ci-ok` and `agent-gate` have reported at least once; then apply branch protection.
+3. First push to `master` so `ci-ok` and `agent-gate` have reported at least once; then apply branch protection.
 4. Issue #1 (bootstrap Android project) completed so `android-unit` actually runs.
 5. A dry run of the driver reads the board without writing anything.

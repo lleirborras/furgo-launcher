@@ -29,7 +29,7 @@ const MARKERS = [
 
 // ADR-0012, fail closed: build and supply-chain files are never changed unattended. Line-matching on build
 // scripts was tried and abandoned: every review pass found another way to hide a dependency, a repository
-// or a remote script. Relax this only once CI verifies dependencies (gradle/verification-metadata.xml on main).
+// or a remote script. Relax this only once CI verifies dependencies (gradle/verification-metadata.xml on master).
 const ALWAYS_HUMAN_FILE = new RegExp([
   '\\.(jar|aar|so|dex|apk|aab|class|war|klib|oat|vdex|odex|zip|tar|tgz|gz|7z|keystore|jks|p12|pfx|bks|pem|pk8|p8|key|der|crt|cer)$',
   '(^|/)(verification-metadata\\.xml|gradle\\.properties|gradle-daemon-jvm\\.properties|gradlew(\\.bat)?|\\.gitattributes|\\.gitmodules|libs\\.versions\\.toml)$',
