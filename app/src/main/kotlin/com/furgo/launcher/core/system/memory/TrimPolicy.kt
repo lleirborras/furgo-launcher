@@ -17,6 +17,11 @@ enum class TrimPriority { EVICT_FIRST, EVICT_LATE }
 /**
  * Something the launcher can rebuild from persisted state. Both flags have no default: an item must
  * state them, and registration rejects anything not [rebuildable] or that is [persisted].
+ * [id] and [priority] are read once at registration; later changes are ignored.
+ *
+ * [clear] may only drop in-memory references. It must never touch disk, DataStore, a database or
+ * SharedPreferences. It must be quick, non-blocking and thread-safe: [TrimPolicy.onTrim] may run
+ * concurrently with other trims and with registration.
  */
 interface TrimmableCache {
     val id: String
@@ -37,17 +42,20 @@ data class TrimResult(val cleared: List<String>, val failed: List<String>)
  */
 class TrimPolicy {
     private val lock = Any()
-    private val caches = LinkedHashMap<String, TrimmableCache>()
+    private class Entry(val id: String, val priority: TrimPriority, val cache: TrimmableCache)
+
+    private val caches = LinkedHashMap<String, Entry>()
 
     fun register(cache: TrimmableCache) {
         val id = cache.id
+        val priority = cache.priority
         require(ID.matches(id)) { "invalid cache id" }
         require(cache.rebuildable) { "only rebuildable items can be registered" }
         require(!cache.persisted) { "persisted state cannot be registered" }
         synchronized(lock) {
             require(id !in caches) { "cache id already registered" }
             check(caches.size < MAX_CACHES) { "too many caches registered" }
-            caches[id] = cache
+            caches[id] = Entry(id, priority, cache)
         }
     }
 
@@ -63,12 +71,14 @@ class TrimPolicy {
         }
         val cleared = ArrayList<String>()
         val failed = ArrayList<String>()
-        for (cache in targets) {
+        for (entry in targets) {
             try {
-                cache.clear()
-                cleared.add(cache.id)
-            } catch (e: Exception) {
-                failed.add(cache.id)
+                entry.cache.clear()
+                cleared.add(entry.id)
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: Throwable) {
+                failed.add(entry.id)
             }
         }
         return TrimResult(cleared, failed)

@@ -13,10 +13,14 @@ private class FakeCache(
     override val rebuildable: Boolean = true,
     override val persisted: Boolean = false,
     private val failing: Boolean = false,
+    private val error: Throwable? = null,
+    private val onClear: () -> Unit = {},
 ) : TrimmableCache {
     var clears = 0
     override fun clear() {
         clears++
+        onClear()
+        error?.let { throw it }
         if (failing) throw IllegalStateException("boom")
     }
 }
@@ -139,5 +143,55 @@ class TrimPolicyTest {
                 TrimLevel.UI_HIDDEN, TrimLevel.BACKGROUND, TrimLevel.MODERATE, TrimLevel.COMPLETE,
             ),
         )
+    }
+
+    // REQ-SYS-040
+    @Test fun errorThrownByClearIsContainedAndOthersStillClear() {
+        val bad = FakeCache("bad", error = NotImplementedError("x"))
+        val good = FakeCache("good")
+        policy.register(bad)
+        policy.register(good)
+        val r = policy.onTrim(TrimLevel.UI_HIDDEN)
+        assertEquals(listOf("good"), r.cleared)
+        assertEquals(listOf("bad"), r.failed)
+    }
+
+    // REQ-SYS-040
+    @Test fun virtualMachineErrorIsRethrown() {
+        policy.register(FakeCache("oom", error = OutOfMemoryError()))
+        assertThrows(OutOfMemoryError::class.java) { policy.onTrim(TrimLevel.UI_HIDDEN) }
+    }
+
+    // REQ-SYS-040
+    @Test fun idAndPriorityAreSnapshottedAtRegistration() {
+        var id = "first"
+        var prio = TrimPriority.EVICT_FIRST
+        val c = object : TrimmableCache {
+            override val id get() = id
+            override val rebuildable = true
+            override val persisted = false
+            override val priority get() = prio
+            override fun clear() {}
+        }
+        policy.register(c)
+        id = "../evil"
+        prio = TrimPriority.EVICT_LATE
+        val r = policy.onTrim(TrimLevel.RUNNING_LOW)
+        assertEquals(listOf("first"), r.cleared)
+    }
+
+    // REQ-SYS-040
+    @Test fun registerAndUnregisterInsideClearDoNotDeadlockOrChangeTargets() {
+        val late = FakeCache("late")
+        val first = FakeCache("first", onClear = {
+            policy.unregister("late")
+            policy.register(FakeCache("added"))
+        })
+        policy.register(first)
+        policy.register(late)
+        val r = policy.onTrim(TrimLevel.UI_HIDDEN)
+        assertEquals(listOf("first", "late"), r.cleared)
+        assertEquals(1, late.clears)
+        assertEquals(listOf("first", "added"), policy.registeredIds())
     }
 }
