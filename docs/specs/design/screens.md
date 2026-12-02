@@ -38,13 +38,13 @@ Rules: REQ-UX-100, 101, 106, 110. Margins and gutters 24 dp. Strip 56 dp. Dock 1
 
 The 2400x900 rows assume the owner-reported panel; density is unconfirmed (HD-07), so only R-2400 at 160 dpi uses the file's nominal density. The 6-column cap bites at R-2400 (formula gives 10) and S-1600 (7); the 9 dock cap applies to the regular rows. Cells stay above the 200 x 136 floor of REQ-UX-100 in all three rows (S-1200 is the tightest at 161 dp high). Drawer tiles use the 184 dp pitch of REQ-UX-110; R-2400 drawer grid height is 596 dp.
 
-The 1000 dp collapse of the glass home (REQ-UX-150) is judged on dp width, so it depends on density: 2400 px wide stays at or above 1000 dp up to 384 dpi. All three 2400x900 rows (2400, 1600, 1200 dp) stay in the multi-column home.
+The 1000 dp collapse of the glass home (REQ-UX-149) is judged on dp width, so it depends on density: 2400 px wide stays at or above 1000 dp up to 384 dpi. All three 2400x900 rows (2400, 1600, 1200 dp) stay in the multi-column home.
 
 Drawer vertical layout: strip 56, header row 80, gap 24, grid, gap 24, dock 120 (regular only). Drawer grid height is window height minus 304 (regular) or minus 184 (compact).
 
 Findings:
 
-- All three nominal sizes give a comfortable layout: cells at least 226 x 176 dp, so every card holds a 76 dp target and 24 sp text.
+- All four nominal sizes give a comfortable layout: cells at least 226 x 176 dp, so every card holds a 76 dp target and 24 sp text.
 - S-683 is the worst case in the table: a 2-column Home and a 2-tile drawer page. It still satisfies every target rule. A unit at 1024x600 and 240 dpi would be usable on Home but slow to browse in the drawer. The owner should check the real density of the first units; Display size only grows targets (REQ-UX-029), so it cannot help here.
 - Windows under 400 dp tall are not supported: the rail would hold fewer than 3 targets (Apps, Mute, Quick settings). Example: 1920x720 at 320 dpi is 960x360 dp. This is a stated limit, not a tested one.
 - The 520 dp height threshold is a hypothesis: it puts 853x480 in the compact class (rail) and gives it a 176 dp cell height; with a bottom dock (regular class) its grid height would be 256 dp and the cell height 116 dp.
