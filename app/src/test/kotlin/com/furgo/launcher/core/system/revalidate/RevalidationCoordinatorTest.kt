@@ -583,7 +583,7 @@ class RevalidationCoordinatorTest {
     }
 
     // REQ-SYS-003
-    @Test fun interruptedCheckRestoresFlagAndPublishesNothing() {
+    @Test fun interruptedCheckRestoresFlagAndFailsClosed() {
         val a = FakeCheck("a", result = { throw InterruptedException() })
         val b = FakeCheck("b")
         coordinator.register(a)
@@ -591,7 +591,8 @@ class RevalidationCoordinatorTest {
         coordinator.onVisible()
         frame()
         assertTrue(Thread.interrupted())
-        assertEquals(listOf("b"), published.map { it.first })
+        assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), last("a"))
+        assertEquals(RevalidationState.Ok, last("b"))
     }
 
     // REQ-SYS-003
@@ -650,20 +651,23 @@ class RevalidationCoordinatorTest {
     }
 
     // REQ-SYS-003
-    @Test fun postFailingBeforeAnyStepKeepsFirstFrameArmedAndDoesNotThrow() {
+    @Test fun postFailingBeforeAnyStepFailsClosedAndKeepsFirstFrameArmed() {
         var rejecting = true
         val c = RevalidationCoordinator(clock, { work, deliver ->
             if (rejecting) throw IllegalStateException("rejected")
             queue.addLast(work to deliver)
         }) { id, state -> published += id to state }
         c.register(FakeCheck("a"))
+        c.register(FakeCheck("b"))
         c.onVisible()
         c.onFirstFrameDrawn()
-        assertTrue(published.isEmpty())
+        assertEquals(listOf("a", "b"), published.map { it.first })
+        assertTrue(published.all { it.second == RevalidationState.Reason("Check failed", null, 5_000L) })
         rejecting = false
         c.onFirstFrameDrawn()
         while (step()) { /* drain */ }
-        assertEquals(1, published.size)
+        assertEquals(RevalidationState.Ok, last("a"))
+        assertEquals(RevalidationState.Ok, last("b"))
     }
 
     // REQ-SYS-003
@@ -810,5 +814,152 @@ class RevalidationCoordinatorTest {
         c.onFirstFrameDrawn()
         while (step()) { /* drain */ }
         assertEquals(1, x.checks)
+    }
+
+    private fun sinkThatStartsAnotherEventOnce(c: () -> RevalidationCoordinator): RevalidationSink {
+        var armed = true
+        return RevalidationSink { id, state ->
+            published += id to state
+            if (armed) {
+                armed = false
+                c().onHidden()
+                c().onVisible()
+                c().onFirstFrameDrawn()
+            }
+        }
+    }
+
+    private fun assertSecondEventRanEverything(c: RevalidationCoordinator, a: FakeCheck, b: FakeCheck) {
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(2, a.checks)
+        assertEquals(1, b.checks)
+        assertEquals(RevalidationState.Ok, last("b"))
+    }
+
+    // REQ-SYS-003
+    @Test fun runStartedFromTheSinkInsideAnInlineDeliverIsStillPumped() {
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            lateinit var c: RevalidationCoordinator
+            c = RevalidationCoordinator(clock, { work, deliver ->
+                executor.submit(work).get()
+                deliver()
+            }, sinkThatStartsAnotherEventOnce { c })
+            val a = FakeCheck("a")
+            val b = FakeCheck("b")
+            c.register(a)
+            c.register(b)
+            assertSecondEventRanEverything(c, a, b)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    // REQ-SYS-003
+    @Test fun runStartedFromTheSinkWithAFullyInlineSchedulerIsStillPumped() {
+        lateinit var c: RevalidationCoordinator
+        c = RevalidationCoordinator(clock, { work, deliver ->
+            work()
+            deliver()
+        }, sinkThatStartsAnotherEventOnce { c })
+        val a = FakeCheck("a")
+        val b = FakeCheck("b")
+        c.register(a)
+        c.register(b)
+        assertSecondEventRanEverything(c, a, b)
+    }
+
+    // REQ-SYS-003
+    @Test fun runStartedFromACheckBodyWithAnInlineSchedulerIsStillPumped() {
+        lateinit var c: RevalidationCoordinator
+        c = RevalidationCoordinator(clock, { work, deliver ->
+            work()
+            deliver()
+        }) { id, state -> published += id to state }
+        var first = true
+        val a = FakeCheck("a", result = {
+            if (first) {
+                first = false
+                c.onHidden()
+                c.onVisible()
+                c.onFirstFrameDrawn()
+            }
+            CheckResult.Healthy
+        })
+        val b = FakeCheck("b")
+        c.register(a)
+        c.register(b)
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        assertEquals(2, a.checks)
+        assertEquals(1, b.checks)
+        assertEquals(RevalidationState.Ok, last("b"))
+    }
+
+    // REQ-SYS-003
+    @Test fun wrongThreadDeliverIsRejectedWithoutConsumingTheStep() {
+        val a = FakeCheck("a")
+        coordinator.register(a)
+        coordinator.onVisible()
+        coordinator.onFirstFrameDrawn()
+        val (work, deliver) = queue.removeFirst()
+        work()
+        var failure: Throwable? = null
+        val t = Thread {
+            try {
+                deliver()
+            } catch (e: IllegalStateException) {
+                failure = e
+            }
+        }
+        t.start()
+        t.join()
+        assertTrue(failure is IllegalStateException)
+        assertTrue(published.isEmpty())
+        deliver()
+        assertEquals(RevalidationState.Ok, last("a"))
+    }
+
+    // REQ-SYS-003
+    @Test fun repairAndRecheckAreSkippedOnceACancelTokenIsSet() {
+        var hid = false
+        val a = FakeCheck("a", result = {
+            if (!hid) {
+                hid = true
+                coordinator.onHidden()
+            }
+            CheckResult.Repairable("Lost")
+        })
+        coordinator.register(a)
+        coordinator.onVisible()
+        frame()
+        assertEquals(1, a.checks)
+        assertEquals(0, a.repairs)
+        val b = FakeCheck("b", result = {
+            coordinator.unregister("b")
+            CheckResult.Repairable("Lost")
+        })
+        coordinator.register(b)
+        coordinator.onVisible()
+        frame()
+        assertEquals(1, b.checks)
+        assertEquals(0, b.repairs)
+    }
+
+    // REQ-SYS-003
+    @Test fun sameInstanceReRegisteredBeforeItsTurnIsSkipped() {
+        val b = FakeCheck("b")
+        val a = FakeCheck("a", result = {
+            coordinator.unregister("b")
+            coordinator.register(b)
+            CheckResult.Healthy
+        })
+        coordinator.register(a)
+        coordinator.register(b)
+        coordinator.onVisible()
+        frame()
+        assertEquals(0, b.checks)
     }
 }
