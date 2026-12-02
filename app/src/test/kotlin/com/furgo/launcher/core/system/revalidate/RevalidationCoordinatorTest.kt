@@ -650,7 +650,7 @@ class RevalidationCoordinatorTest {
     }
 
     // REQ-SYS-003
-    @Test fun firstFrameStaysArmedWhenPostFails() {
+    @Test fun postFailingBeforeAnyStepKeepsFirstFrameArmedAndDoesNotThrow() {
         var rejecting = true
         val c = RevalidationCoordinator(clock, { work, deliver ->
             if (rejecting) throw IllegalStateException("rejected")
@@ -658,14 +658,157 @@ class RevalidationCoordinatorTest {
         }) { id, state -> published += id to state }
         c.register(FakeCheck("a"))
         c.onVisible()
-        try {
-            c.onFirstFrameDrawn()
-            fail("no throw")
-        } catch (expected: IllegalStateException) {
-        }
+        c.onFirstFrameDrawn()
+        assertTrue(published.isEmpty())
         rejecting = false
         c.onFirstFrameDrawn()
         while (step()) { /* drain */ }
         assertEquals(1, published.size)
+    }
+
+    // REQ-SYS-003
+    @Test fun postFailingMidChainFailsClosedForUnrunChecksWithoutLeaking() {
+        var posts = 0
+        val c = RevalidationCoordinator(clock, { work, deliver ->
+            if (++posts == 2) throw IllegalStateException("rejected")
+            queue.addLast(work to deliver)
+        }) { id, state -> published += id to state }
+        val list = listOf(FakeCheck("a"), FakeCheck("b"), FakeCheck("c"))
+        list.forEach { c.register(it) }
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(RevalidationState.Ok, published.first { it.first == "a" }.second)
+        assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), published.last { it.first == "b" }.second)
+        assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), published.last { it.first == "c" }.second)
+        assertEquals(listOf(1, 0, 0), list.map { it.checks })
+    }
+
+    // REQ-SYS-003
+    @Test fun schedulerThatWaitsForTheWorkerThenDeliversInsidePostKeepsTheChain() {
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val c = RevalidationCoordinator(clock, { work, deliver ->
+                executor.submit(work).get()
+                deliver()
+            }) { id, state -> published += id to state }
+            val list = (1..3).map { FakeCheck("c$it") }
+            list.forEach { c.register(it) }
+            c.onVisible()
+            c.onFirstFrameDrawn()
+            assertEquals(listOf(1, 1, 1), list.map { it.checks })
+            assertEquals(listOf("c1", "c2", "c3"), published.map { it.first })
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    // REQ-SYS-003
+    @Test fun inlineWorkFollowedByLaterAsyncDeliverRunsOnce() {
+        val delivers = ArrayDeque<() -> Unit>()
+        val c = RevalidationCoordinator(clock, { work, deliver ->
+            work()
+            delivers.addLast(deliver)
+        }) { id, state -> published += id to state }
+        val list = (1..2).map { FakeCheck("c$it") }
+        list.forEach { c.register(it) }
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        assertEquals(listOf(1, 0), list.map { it.checks })
+        assertTrue(published.isEmpty())
+        while (delivers.isNotEmpty()) delivers.removeFirst()()
+        assertEquals(listOf(1, 1), list.map { it.checks })
+        assertEquals(listOf("c1", "c2"), published.map { it.first })
+    }
+
+    // REQ-SYS-003
+    @Test fun workerComputedResultIsPublishedAndChainAdvances() {
+        val delivers = java.util.concurrent.LinkedBlockingQueue<() -> Unit>()
+        val threads = mutableSetOf<Thread>()
+        val c = RevalidationCoordinator(clock, { work, deliver ->
+            Thread {
+                synchronized(threads) { threads += Thread.currentThread() }
+                work()
+                delivers.put(deliver)
+            }.start()
+        }) { id, state -> published += id to state }
+        val a = FakeCheck("a", result = { CheckResult.Unrepairable("Lost") })
+        val b = FakeCheck("b")
+        c.register(a)
+        c.register(b)
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        repeat(2) { delivers.poll(5, java.util.concurrent.TimeUnit.SECONDS)!!() }
+        assertEquals(listOf("a", "b"), published.map { it.first })
+        assertEquals(RevalidationState.Ok, last("b"))
+        assertTrue(Thread.currentThread() !in threads)
+    }
+
+    // REQ-SYS-003
+    @Test fun deliverWithoutWorkPublishesCheckFailed() {
+        val c = RevalidationCoordinator(clock, { _, deliver -> queue.addLast({} to deliver) }) { id, state ->
+            published += id to state
+        }
+        c.register(FakeCheck("a"))
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), last("a"))
+    }
+
+    // REQ-SYS-003
+    @Test fun reRegisteredSameInstanceDropsTheOldStep() {
+        val a = FakeCheck("a")
+        coordinator.register(a)
+        coordinator.onVisible()
+        coordinator.onFirstFrameDrawn()
+        coordinator.unregister("a")
+        coordinator.register(a)
+        while (step()) { /* drain */ }
+        assertEquals(0, a.checks)
+        assertEquals(listOf("a" to RevalidationState.Ok), published)
+    }
+
+    // REQ-SYS-003
+    @Test fun checkUnregisteredByEarlierCheckIsNeverPosted() {
+        val b = FakeCheck("b", result = { CheckResult.Repairable("x") })
+        val a = FakeCheck("a", result = {
+            coordinator.unregister("b")
+            CheckResult.Healthy
+        })
+        coordinator.register(a)
+        coordinator.register(b)
+        coordinator.onVisible()
+        frame()
+        assertEquals(0, b.checks)
+        assertEquals(0, b.repairs)
+    }
+
+    // REQ-SYS-003
+    @Test fun vmErrorFromSinkClearsPendingRegistrationsAndQueue() {
+        lateinit var c: RevalidationCoordinator
+        val x = FakeCheck("x")
+        var armed = true
+        c = RevalidationCoordinator(clock, scheduler) { _, _ ->
+            if (armed) {
+                armed = false
+                c.register(x)
+                c.onHidden()
+                throw OutOfMemoryError()
+            }
+        }
+        c.register(FakeCheck("a"))
+        c.onVisible()
+        try {
+            c.onFirstFrameDrawn()
+            while (step()) { /* drain */ }
+            fail("swallowed")
+        } catch (expected: OutOfMemoryError) {
+        }
+        c.register(x)
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(1, x.checks)
     }
 }

@@ -49,12 +49,15 @@ fun interface RevalidationSink {
 /**
  * Runs checks off the owner thread and brings results back to it.
  *
- * [post] must return at once and must not run [work] or [deliver] inside the call. Later it runs [work] on any
- * thread (a worker, or the owner thread), then calls [deliver] on the owner thread, the thread that called [post].
- * Everything [work] wrote must be visible to [deliver] (an executor hand-off or a handler post gives that).
- * If [work] or [deliver] does run inside [post], the coordinator notices, skips that call and runs the step itself
- * once [post] has returned, so there is no recursion. A per-check deadline is the scheduler's or the platform's
- * duty (T-086, T-140).
+ * Contract of [post]: call [work] once, on any thread, then call [deliver] once, on the owner thread (the thread that
+ * called [post]), after [work] has returned. Everything [work] wrote must be visible to [deliver]. [deliver] may run
+ * inside [post] (for example `post = { w, d -> executor.submit(w).get(); d() }`) or later; the coordinator handles
+ * both with a loop, not recursion. [post] must not call [deliver] before [work] has returned. A [deliver] that never
+ * comes stalls that run, so a per-check deadline is the scheduler's or the platform's duty (T-086, T-140). A
+ * [deliver] that comes without [work] having produced a result publishes a generic "Check failed" reason for that
+ * check. A [deliver] on another thread throws [IllegalStateException] before it touches any state. If [post]
+ * throws, the run ends: when nothing has started the first-frame signal stays armed, otherwise every unrun check gets
+ * the generic reason.
  */
 fun interface RevalidationScheduler {
     fun post(work: () -> Unit, deliver: () -> Unit)
@@ -87,7 +90,7 @@ fun interface RevalidationScheduler {
  * time (bad id, duplicate, full, counting the ones still deferred) and throws to its caller then, so it is never lost
  * later. The same calls made from inside a check or repair body (on the owner thread, as a test scheduler may do)
  * apply at once. If the sink or a delivery throws a [VirtualMachineError], it is rethrown and the deferred calls
- * that were still queued are dropped.
+ * still queued are dropped. A deferred call that throws any [Throwable] also drops the rest and rethrows it.
  *
  * Fail closed: a check that throws (any [Throwable] except [VirtualMachineError], which is rethrown on the owner
  * thread) publishes a generic reason and does not stop the others; a repair that throws or returns false publishes
@@ -109,6 +112,7 @@ class RevalidationCoordinator(
     private var frameDrawn = false
     private var inSink = false
     private var draining = false
+    private var pumping = false
 
     /** Counts visible and hidden events, so a delivery knows when it was cancelled. */
     private var event = 0L
@@ -171,14 +175,8 @@ class RevalidationCoordinator(
     fun onFirstFrameDrawn() {
         guarded {
             if (visible && !frameDrawn) {
-                val mine = event
                 frameDrawn = true
-                try {
-                    postStep(checks.entries.map { it.key to it.value }, 0, mine)
-                } catch (t: Throwable) {
-                    if (event == mine) frameDrawn = false
-                    throw t
-                }
+                pump(Run(checks.entries.map { it.key to it.value }, event))
             }
         }
     }
@@ -187,36 +185,106 @@ class RevalidationCoordinator(
         if (inSink) deferred.addLast(op) else op()
     }
 
-    private fun postStep(list: List<Pair<String, RevalidationCheck>>, index: Int, mine: Long) {
-        if (index >= list.size) return
-        val (id, check) = list[index]
+    private class Run(val list: List<Pair<String, RevalidationCheck>>, val mine: Long) {
+        var index = 0
+        var waiting = false
+        var abandoned = false
+        var workStarted = AtomicBoolean(false)
+    }
+
+    /**
+     * Posts the steps of [run] one after another in a loop. A [deliver] that runs inside [post] only advances the
+     * run and returns, so this loop continues; one that comes later calls [pump] again.
+     */
+    private fun pump(run: Run) {
+        if (pumping) return
+        pumping = true
+        try {
+            while (!run.abandoned && event == run.mine && !run.waiting && run.index < run.list.size) {
+                val (id, check) = run.list[run.index]
+                if (checks[id] !== check) {
+                    run.index++
+                    continue
+                }
+                try {
+                    postOne(run, id, check)
+                } catch (t: Throwable) {
+                    if (t is VirtualMachineError) {
+                        run.abandoned = true
+                        throw t
+                    }
+                    endChain(run)
+                    return
+                }
+            }
+        } finally {
+            pumping = false
+        }
+    }
+
+    /** A step could not be posted. Fail closed for the checks that did not run. */
+    private fun endChain(run: Run) {
+        run.abandoned = true
+        run.waiting = false
+        if (event != run.mine) return
+        if (run.index == 0 && !run.workStarted.get()) {
+            frameDrawn = false
+            return
+        }
+        for (i in run.index until run.list.size) {
+            val (id, check) = run.list[i]
+            if (event == run.mine && checks[id] === check) publishReason(id, CHECK_FAILED_REASON, null)
+        }
+    }
+
+    private fun postOne(run: Run, id: String, check: RevalidationCheck) {
         val token = cancel
         val removed = removedTokens[id] ?: AtomicBoolean(true)
         val owner = Thread.currentThread()
-        val returned = AtomicBoolean(false)
-        val inlineWork = AtomicBoolean(false)
-        val finished = AtomicBoolean(false)
+        val worked = AtomicBoolean(false)
+        val delivered = AtomicBoolean(false)
         val box = arrayOfNulls<Outcome>(1)
-        fun inline() = !returned.get() && Thread.currentThread() === owner
-        fun finish() {
-            if (!finished.compareAndSet(false, true)) return
-            deliver(id, check, mine, box[0])
-            if (event == mine) postStep(list, index + 1, mine)
+        run.workStarted = worked
+        run.waiting = true
+        scheduler.post(
+            {
+                if (worked.compareAndSet(false, true) && !token.get() && !removed.get()) box[0] = compute(check)
+            },
+            {
+                if (delivered.compareAndSet(false, true)) deliver(run, id, check, owner, removed, box[0])
+            },
+        )
+    }
+
+    /** Runs on the owner thread. */
+    private fun deliver(
+        run: Run,
+        id: String,
+        check: RevalidationCheck,
+        owner: Thread,
+        removed: AtomicBoolean,
+        outcome: Outcome?,
+    ) {
+        if (Thread.currentThread() !== owner) throw IllegalStateException("deliver must run on the owner thread")
+        if (run.abandoned) return
+        run.waiting = false
+        run.index++
+        if (outcome is Outcome.Fatal) {
+            run.abandoned = true
+            throw outcome.error
         }
-        try {
-            scheduler.post(
-                {
-                    if (inline()) inlineWork.set(true) else if (!token.get() && !removed.get()) box[0] = compute(check)
-                },
-                { if (!inline()) finish() },
-            )
-        } finally {
-            returned.set(true)
+        if (event == run.mine && checks[id] === check && removedTokens[id] === removed) {
+            when (outcome) {
+                null -> publishReason(id, CHECK_FAILED_REASON, null)
+                is Outcome.Done -> when (val result = outcome.result) {
+                    CheckResult.Healthy -> publish(id, RevalidationState.Ok)
+                    is CheckResult.Unrepairable -> publishReason(id, result.reason, result.fix)
+                    is CheckResult.Repairable -> publishReason(id, result.reason, result.fix)
+                }
+                else -> Unit
+            }
         }
-        if (inlineWork.get()) {
-            if (!token.get() && !removed.get()) box[0] = compute(check)
-            finish()
-        }
+        pump(run)
     }
 
     /** Runs on the scheduler's thread. Touches no coordinator state. */
@@ -246,18 +314,6 @@ class RevalidationCoordinator(
             f != null -> Outcome.Fatal(f)
             interrupted -> Outcome.Interrupted
             else -> Outcome.Done(result)
-        }
-    }
-
-    /** Runs on the owner thread. */
-    private fun deliver(id: String, check: RevalidationCheck, mine: Long, outcome: Outcome?) {
-        if (outcome is Outcome.Fatal) throw outcome.error
-        if (outcome == null || event != mine || checks[id] !== check) return
-        if (outcome !is Outcome.Done) return
-        when (val result = outcome.result) {
-            CheckResult.Healthy -> publish(id, RevalidationState.Ok)
-            is CheckResult.Unrepairable -> publishReason(id, result.reason, result.fix)
-            is CheckResult.Repairable -> publishReason(id, result.reason, result.fix)
         }
     }
 
