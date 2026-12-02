@@ -30,9 +30,18 @@ class RevalidationCoordinatorTest {
     private val clock = FakeClock(monotonicNanos = 5_000L)
     private val published = mutableListOf<Pair<String, RevalidationState>>()
     private var sinkFailure: RuntimeException? = null
-    private val coordinator = RevalidationCoordinator(clock) { id, state ->
+    private val queue = ArrayDeque<() -> Unit>()
+    private val coordinator = RevalidationCoordinator(clock, { queue.addLast(it) }) { id, state ->
         published += id to state
         sinkFailure?.let { throw it }
+    }
+
+    private fun step(): Boolean = queue.removeFirstOrNull()?.also { it() } != null
+
+    /** First-frame signal, then every posted step. */
+    private fun frame() {
+        coordinator.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
     }
 
     private fun last(id: String) = published.last { it.first == id }.second
@@ -41,23 +50,24 @@ class RevalidationCoordinatorTest {
     @Test fun checksRunOnlyAfterFirstFrameOfAVisibleEvent() {
         val a = FakeCheck("media")
         coordinator.register(a)
-        coordinator.onFirstFrameDrawn()
+        frame()
         coordinator.onVisible()
         assertEquals(0, a.checks)
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(1, a.checks)
         assertEquals(RevalidationState.Ok, last("media"))
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(1, a.checks)
     }
 
     // REQ-SYS-003
     @Test fun repairableCheckRepairsOnceAndClearsOnSuccess() {
-        val a = FakeCheck("media", result = { CheckResult.Repairable("Listener lost") })
+        var calls = 0
+        val a = FakeCheck("media", result = { if (calls++ == 0) CheckResult.Repairable("Listener lost") else CheckResult.Healthy })
         coordinator.register(a)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
-        coordinator.onFirstFrameDrawn()
+        frame()
+        frame()
         assertEquals(1, a.repairs)
         assertEquals(RevalidationState.Ok, last("media"))
     }
@@ -71,8 +81,121 @@ class RevalidationCoordinatorTest {
         )
         coordinator.register(a)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(RevalidationState.Reason("Access lost", PermissionFix.OPEN_SYSTEM_SCREEN, 5_000L), last("media"))
+        assertEquals(1, a.repairs)
+    }
+
+    // REQ-SYS-003
+    @Test fun repairedButStillBrokenPublishesReason() {
+        val a = FakeCheck("media", result = { CheckResult.Repairable("Still lost") }, repairResult = { true })
+        coordinator.register(a)
+        coordinator.onVisible()
+        frame()
+        assertEquals(2, a.checks)
+        assertEquals(1, a.repairs)
+        assertEquals(RevalidationState.Reason("Still lost", null, 5_000L), last("media"))
+    }
+
+    // REQ-SYS-003
+    @Test fun repairedAndHealthyOnRecheckClears() {
+        var calls = 0
+        val a = FakeCheck("media", result = { if (calls++ == 0) CheckResult.Repairable("Lost") else CheckResult.Healthy })
+        coordinator.register(a)
+        coordinator.onVisible()
+        frame()
+        assertEquals(RevalidationState.Ok, last("media"))
+    }
+
+    // REQ-SYS-003
+    @Test fun oneCheckPerPostedStepAndHiddenBetweenStepsCancelsTheRest() {
+        val a = FakeCheck("a")
+        val b = FakeCheck("b")
+        coordinator.register(a)
+        coordinator.register(b)
+        coordinator.onVisible()
+        coordinator.onFirstFrameDrawn()
+        assertEquals(0, a.checks)
+        step()
+        assertEquals(1, a.checks)
+        assertEquals(0, b.checks)
+        coordinator.onHidden()
+        while (step()) { /* drain */ }
+        assertEquals(0, b.checks)
+        assertEquals(1, published.size)
+    }
+
+    // REQ-SYS-003
+    @Test fun newVisibleBetweenStepsCancelsOldRunAndStartsAfterNextFrame() {
+        val a = FakeCheck("a")
+        val b = FakeCheck("b")
+        coordinator.register(a)
+        coordinator.register(b)
+        coordinator.onVisible()
+        coordinator.onFirstFrameDrawn()
+        step()
+        coordinator.onVisible()
+        while (step()) { /* drain */ }
+        assertEquals(0, b.checks)
+        frame()
+        assertEquals(2, a.checks)
+        assertEquals(1, b.checks)
+    }
+
+    // REQ-SYS-003
+    @Test fun repeatedVisibleIsANewEvent() {
+        val a = FakeCheck("a")
+        coordinator.register(a)
+        coordinator.onVisible()
+        frame()
+        coordinator.onVisible()
+        frame()
+        assertEquals(2, a.checks)
+    }
+
+    // REQ-SYS-003
+    @Test fun sameReasonKeepsEarlierSinceNanos() {
+        val a = FakeCheck("a", result = { CheckResult.Unrepairable("Lost") })
+        coordinator.register(a)
+        coordinator.onVisible()
+        frame()
+        clock.advanceMillis(1)
+        coordinator.onVisible()
+        frame()
+        assertEquals(5_000L, (last("a") as RevalidationState.Reason).sinceNanos)
+        a.result = { CheckResult.Unrepairable("Other") }
+        coordinator.onVisible()
+        frame()
+        assertEquals(5_000L + 1_000_000L, (last("a") as RevalidationState.Reason).sinceNanos)
+    }
+
+    // REQ-SYS-003
+    @Test fun unregisterClearsReasonAndInFlightResultIsDropped() {
+        val a = FakeCheck("a", result = {
+            coordinator.unregister("a")
+            CheckResult.Unrepairable("Lost")
+        })
+        coordinator.register(a)
+        coordinator.onVisible()
+        frame()
+        assertEquals(listOf("a" to RevalidationState.Ok), published)
+        val b = FakeCheck("b", result = { CheckResult.Unrepairable("Lost") })
+        coordinator.register(b)
+        coordinator.onVisible()
+        frame()
+        coordinator.unregister("b")
+        assertEquals(RevalidationState.Ok, last("b"))
+    }
+
+    // REQ-SYS-003
+    @Test fun checkUnregisteredBeforeItsStepIsSkipped() {
+        val a = FakeCheck("a")
+        coordinator.register(a)
+        coordinator.onVisible()
+        coordinator.onFirstFrameDrawn()
+        coordinator.unregister("a")
+        while (step()) { /* drain */ }
+        assertEquals(0, a.checks)
     }
 
     // REQ-SYS-003
@@ -80,7 +203,7 @@ class RevalidationCoordinatorTest {
         val a = FakeCheck("media", result = { CheckResult.Repairable("Lost") }, repairResult = { error("boom") })
         coordinator.register(a)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(RevalidationState.Reason("Lost", null, 5_000L), last("media"))
     }
 
@@ -90,8 +213,8 @@ class RevalidationCoordinatorTest {
         coordinator.register(a)
         repeat(3) {
             coordinator.onVisible()
-            coordinator.onFirstFrameDrawn()
-            coordinator.onFirstFrameDrawn()
+            frame()
+            frame()
             coordinator.onVisible()
             coordinator.onHidden()
         }
@@ -104,7 +227,7 @@ class RevalidationCoordinatorTest {
         val a = FakeCheck("perm", result = { CheckResult.Unrepairable("Permission lost", PermissionFix.REQUEST_PERMISSION) })
         coordinator.register(a)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(0, a.repairs)
         assertEquals(RevalidationState.Reason("Permission lost", PermissionFix.REQUEST_PERMISSION, 5_000L), last("perm"))
     }
@@ -115,12 +238,12 @@ class RevalidationCoordinatorTest {
         val a = FakeCheck("perm", result = { if (broken) CheckResult.Unrepairable("Lost") else CheckResult.Healthy })
         coordinator.register(a)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertTrue(last("perm") is RevalidationState.Reason)
         broken = false
         coordinator.onHidden()
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(RevalidationState.Ok, last("perm"))
     }
 
@@ -132,11 +255,11 @@ class RevalidationCoordinatorTest {
         coordinator.register(a)
         coordinator.register(b)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         throwing = true
         coordinator.onHidden()
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), last("a"))
         assertEquals(2, b.checks)
         assertEquals(RevalidationState.Ok, last("b"))
@@ -150,7 +273,7 @@ class RevalidationCoordinatorTest {
         coordinator.register(a)
         coordinator.register(b)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(1, b.checks)
         assertEquals(2, published.size)
     }
@@ -165,7 +288,7 @@ class RevalidationCoordinatorTest {
         coordinator.register(a)
         coordinator.register(b)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(1, a.checks)
         assertEquals(0, b.checks)
         assertTrue(published.isEmpty())
@@ -185,7 +308,7 @@ class RevalidationCoordinatorTest {
         coordinator.register(a)
         coordinator.register(b)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(0, b.checks)
         assertTrue(published.isEmpty())
     }
@@ -196,10 +319,10 @@ class RevalidationCoordinatorTest {
         coordinator.register(a)
         coordinator.onVisible()
         coordinator.onHidden()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(0, a.checks)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(1, a.checks)
     }
 
@@ -212,11 +335,11 @@ class RevalidationCoordinatorTest {
         })
         coordinator.register(a)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(0, late.checks)
         coordinator.onHidden()
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(1, late.checks)
     }
 
@@ -226,7 +349,7 @@ class RevalidationCoordinatorTest {
         coordinator.register(a)
         coordinator.unregister("a")
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(0, a.checks)
     }
 
@@ -265,7 +388,7 @@ class RevalidationCoordinatorTest {
         val a = FakeCheck("a", result = { CheckResult.Unrepairable("x".repeat(500)) })
         coordinator.register(a)
         coordinator.onVisible()
-        coordinator.onFirstFrameDrawn()
+        frame()
         assertEquals(RevalidationCoordinator.MAX_REASON_LENGTH, (last("a") as RevalidationState.Reason).reason.length)
         assertEquals("a b" + " " + "c", RevalidationCoordinator.clean("a\nb" + u(0x202E) + "c"))
         assertEquals("Check failed", RevalidationCoordinator.clean("   "))

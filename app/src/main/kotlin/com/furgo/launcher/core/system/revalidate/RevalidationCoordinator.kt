@@ -23,7 +23,7 @@ interface RevalidationCheck {
     val id: String
     fun check(): CheckResult
 
-    /** Try the repair (for example a listener rebind request). True when it was issued and the service is back. */
+    /** Try the repair (for example a listener rebind request). True when the repair was issued; the coordinator then checks again. */
     fun repair(): Boolean
 }
 
@@ -40,22 +40,41 @@ fun interface RevalidationSink {
 }
 
 /**
+ * Runs [step] later, on the platform's choice of thread or frame. The coordinator posts one step at a time.
+ */
+fun interface RevalidationScheduler {
+    fun post(step: () -> Unit)
+}
+
+/**
  * Re-checks dependent services each time home becomes visible (REQ-SYS-003).
  *
- * Call [onVisible], [onFirstFrameDrawn] and [onHidden] from the UI thread; not thread-safe. Checks run only on a
- * first-frame signal that follows a visible event, never before. A hidden event cancels the checks that have not
- * run, and a first-frame signal that arrives after it runs none. A second visible event without a hidden one in
- * between is ignored. Each check runs once per visible event, and its repair at most once.
+ * Call [onVisible], [onFirstFrameDrawn] and [onHidden] from one thread (the UI thread); not thread-safe.
+ * Threading contract: after the first frame the coordinator posts one step per check through the
+ * [RevalidationScheduler]; each step runs one check and its repair. The platform decides whether steps run on a worker
+ * or one per frame. [RevalidationCheck.check] and [RevalidationCheck.repair] must not need the main thread for binder
+ * calls. The event counter is compared before every step, so a hidden or a new visible event cancels the steps not yet
+ * run, and the result of a check that was already running is not published.
+ *
+ * A first-frame signal runs checks only for the current visible event, never before it, and never after hidden.
+ * A repeated visible event without hidden is a new event. Each check runs once per event, its repair at most once,
+ * and a repaired check is re-checked once.
  *
  * Fail closed: a check that throws publishes a generic reason and does not stop the others; a repair that throws
- * or returns false publishes the check's reason; a healthy check or a successful repair clears the reason.
+ * or returns false publishes the check's reason; a healthy check, or a repair followed by a healthy re-check,
+ * clears the reason. The same reason published again keeps its earlier `sinceNanos`.
  */
-class RevalidationCoordinator(private val clock: Clock, private val sink: RevalidationSink) {
+class RevalidationCoordinator(
+    private val clock: Clock,
+    private val scheduler: RevalidationScheduler,
+    private val sink: RevalidationSink,
+) {
     private val checks = LinkedHashMap<String, RevalidationCheck>()
+    private val shown = HashMap<String, RevalidationState.Reason>()
     private var visible = false
     private var frameDrawn = false
 
-    /** Counts visible and hidden events, so a run knows when it was cancelled. */
+    /** Counts visible and hidden events, so a step knows when it was cancelled. */
     private var event = 0L
 
     /** Throws [IllegalArgumentException] for a bad or duplicate id, [IllegalStateException] when full. */
@@ -67,12 +86,13 @@ class RevalidationCoordinator(private val clock: Clock, private val sink: Revali
         checks[id] = check
     }
 
+    /** Removes the check and clears its published reason. */
     fun unregister(id: String) {
-        checks.remove(id)
+        if (checks.remove(id) == null) return
+        publish(id, RevalidationState.Ok)
     }
 
     fun onVisible() {
-        if (visible) return
         visible = true
         frameDrawn = false
         event++
@@ -87,39 +107,65 @@ class RevalidationCoordinator(private val clock: Clock, private val sink: Revali
     fun onFirstFrameDrawn() {
         if (!visible || frameDrawn) return
         frameDrawn = true
-        val mine = event
-        for (check in checks.values.toList()) {
-            if (event != mine) return
-            run(check, mine)
-        }
+        postStep(checks.values.toList(), 0, event)
     }
 
-    private fun run(check: RevalidationCheck, mine: Long) {
-        val result = try {
-            check.check()
-        } catch (e: Exception) {
-            CheckResult.Unrepairable(CHECK_FAILED_REASON)
-        }
-        if (event != mine) return
-        when (result) {
-            CheckResult.Healthy -> publish(check.id, RevalidationState.Ok)
-            is CheckResult.Unrepairable -> publish(check.id, reason(result.reason, result.fix))
-            is CheckResult.Repairable -> {
-                val repaired = try {
-                    check.repair()
-                } catch (e: Exception) {
-                    false
-                }
-                if (event != mine) return
-                publish(check.id, if (repaired) RevalidationState.Ok else reason(result.reason, result.fix))
+    private fun postStep(list: List<RevalidationCheck>, index: Int, mine: Long) {
+        if (index >= list.size) return
+        scheduler.post {
+            if (event == mine) {
+                val check = list[index]
+                if (checks[check.id] === check) run(check, mine)
+                if (event == mine) postStep(list, index + 1, mine)
             }
         }
     }
 
-    private fun reason(text: String, fix: PermissionFix?) =
-        RevalidationState.Reason(clean(text), fix, clock.monotonicNanos())
+    private fun attempt(check: RevalidationCheck): CheckResult = try {
+        check.check()
+    } catch (e: Exception) {
+        CheckResult.Unrepairable(CHECK_FAILED_REASON)
+    }
+
+    private fun run(check: RevalidationCheck, mine: Long) {
+        var result = attempt(check)
+        if (!current(check, mine)) return
+        if (result is CheckResult.Repairable) {
+            val repaired = try {
+                check.repair()
+            } catch (e: Exception) {
+                false
+            }
+            if (!current(check, mine)) return
+            if (repaired) {
+                result = attempt(check)
+                if (!current(check, mine)) return
+            }
+        }
+        when (result) {
+            CheckResult.Healthy -> publish(check.id, RevalidationState.Ok)
+            is CheckResult.Unrepairable -> publishReason(check.id, result.reason, result.fix)
+            is CheckResult.Repairable -> publishReason(check.id, result.reason, result.fix)
+        }
+    }
+
+    private fun current(check: RevalidationCheck, mine: Long) = event == mine && checks[check.id] === check
+
+    private fun publishReason(id: String, text: String, fix: PermissionFix?) {
+        val cleaned = clean(text)
+        val earlier = shown[id]
+        val since = if (earlier != null && earlier.reason == cleaned && earlier.fix == fix) {
+            earlier.sinceNanos
+        } else {
+            clock.monotonicNanos()
+        }
+        val state = RevalidationState.Reason(cleaned, fix, since)
+        shown[id] = state
+        publish(id, state)
+    }
 
     private fun publish(id: String, state: RevalidationState) {
+        if (state is RevalidationState.Ok) shown.remove(id)
         try {
             sink.publish(id, state)
         } catch (e: Exception) {
