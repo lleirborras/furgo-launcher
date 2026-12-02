@@ -31,13 +31,13 @@ import java.text.Normalizer
  * minute mark, merged digits such as "12348.8566 N", and a phone number or IMEI split by a mark: a stray
  * combining acute or ring after a digit is read as a minute or degree sign here, so a mark inside an
  * identifier is handled only by the export's identifier pass, not by this class. "1.2.345" is
- * over-redacted. The LocalLog sanitiser turns a degree sign into '?' before [redact] runs; its
- * recorders are typed, so this only matters for hand-written lines.
+ * over-redacted. The local log runs the shared export pass on a crash message before its sanitiser turns
+ * non-ASCII into '?'; other log entries are typed and bypass the pass when they match the log grammar.
  *
  * Also recognised: NMEA with a hemisphere prefix ("N4851.400 E12221.133") or concatenated
  * ("4851.400N00221.133E"), "lat"/"lon"/"lng" words followed by a decimal number ("lat 48.9 lon 2.4"), and, in
- * [redact] only (the log path), a short dotted prefix before 2 decimals ("v1.48.85", so versions such as
- * "1.0.23" are removed there).
+ * [redact] and [dottedTwoDecimalsForm] only (the log path), a short dotted prefix before 2 decimals
+ * ("v1.48.85", so versions such as "1.0.23" are removed there).
  *
  * Superscript zero (U+2070) after a digit and before minutes or a hemisphere letter, and U+00B4 after a
  * digit and before minutes, are read as degree signs (otherwise they stay digits or marks).
@@ -139,6 +139,9 @@ object LocationRedactor {
 
     /** Applies every pattern; returns the normalised text with each match replaced by [REDACTED]. */
     fun redact(text: String): String = dottedTwoDecimals.replace(decimals(degreeForms(normalise(text))), REDACTED)
+
+    /** The log path's short dotted prefix before 2 decimals ("v1.48.85"), each match replaced by [REDACTED]. */
+    internal fun dottedTwoDecimalsForm(s: String): String = dottedTwoDecimals.replace(s, REDACTED)
 
     /** Degree, minute, second and letter-marked forms. Run before phone-number removal. */
     internal fun degreeForms(s: String): String {

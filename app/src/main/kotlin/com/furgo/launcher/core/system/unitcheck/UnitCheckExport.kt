@@ -200,7 +200,7 @@ object UnitCheckExport {
         }
         var s = LocationRedactor.normalise(window).take(SCAN_CHARS).trim()
         s = email.replace(s, REDACTED)
-        s = vin.replace(s, REDACTED)
+        s = vin.replace(s) { if (it.value.any { c -> c in '0'..'9' }) REDACTED else it.value }
         s = LocationRedactor.degreeForms(s)
         s = phone.replace(s) { if (isBenign(s, it)) it.value else REDACTED }
         s = LocationRedactor.decimals(s)
@@ -212,6 +212,8 @@ object UnitCheckExport {
      * Email, VIN and phone patterns run on an [IdentifierFold] copy (marks removed, look-alikes and
      * non-ASCII digits folded) and the matching spans are replaced in the original, before the
      * normaliser can read a mark as a minute or degree sign.
+     *
+     * A VIN match needs at least one digit, so a long class name such as "SharedPreferences" stays.
      *
      * VIN limits: a VIN that needs the I/O/Q swap is caught only as one token (no space or hyphen)
      * with at least 4 real digits (so "CPU 10 max frequency" stays), so a swapped VIN written with separators is missed; a VIN with one inserted letter is not caught; O look-alikes that are
@@ -252,7 +254,7 @@ object UnitCheckExport {
             // A match that needed the I/O/Q swap must be one token with 4 real digits, so multi-word
             // values such as "CPU 10 max frequency" or "Rockchip RK3566 4GB" stay.
             val real = folded.substring(m.range.first, m.range.last + 1)
-            if (vin.matches(real) || (real.none { it == ' ' || it == '-' } && real.count { it in '0'..'9' } >= 4)) {
+            if ((vin.matches(real) && real.any { it in '0'..'9' }) || (real.none { it == ' ' || it == '-' } && real.count { it in '0'..'9' } >= 4)) {
                 addWithLocation(m.range.first, m.range.last)
             }
         }

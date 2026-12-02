@@ -4,6 +4,8 @@ import com.furgo.launcher.core.common.FakeClock
 import com.furgo.launcher.core.common.UnitProbeFixture
 import com.furgo.launcher.core.common.u
 import com.furgo.launcher.core.system.log.LocalLog
+import com.furgo.launcher.core.system.log.LocalLogConfig
+import com.furgo.launcher.core.system.log.LogEntryType
 import com.furgo.launcher.core.system.start.StartPath
 import com.furgo.launcher.core.system.unitcheck.BrightnessWriteResult
 import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
@@ -36,7 +38,7 @@ class ExportRedactionSamplesTest {
     }
 
     private fun logValue(sample: String): String =
-        LocalLog(File(folder.root, "diag.log"), FakeClock(1, 2)).exportMessage(sample)
+        LocalLog(File(folder.root, "diag.log"), FakeClock(1, 2)).exportMessage(LogEntryType.CRASH, sample)
 
     private fun both(sample: String): String {
         val unit = unitCheckValue(sample)
@@ -77,6 +79,7 @@ class ExportRedactionSamplesTest {
         "8 cores",
         "count=17",
         "stalledMs=5100",
+        "SharedPreferences\$Editor",
     )
 
     // REQ-SYS-223
@@ -99,23 +102,72 @@ class ExportRedactionSamplesTest {
         for (sample in ordinary) assertEquals(sample, sample, both(sample))
     }
 
-    // REQ-SYS-223: known limit, a typed counter of seven or more digits looks like a phone number.
-    @Test fun aLongTypedCounterInTheLogIsRedactedLikeAPhoneNumber() {
+    private fun exportOf(log: LocalLog) = ByteArrayOutputStream().also { log.export(it) }.toString(Charsets.US_ASCII.name())
+
+    // REQ-SYS-223, D-SYS-02: typed counters are numbers, not phone numbers, in the log; free text still is one.
+    @Test fun longTypedCountersSurviveInTheLogButNotInUnitCheckText() {
         val log = LocalLog(File(folder.root, "long.log"), FakeClock(1, 1_700_000_000_000L))
         log.recordFreeze(12_345_678)
-        val out = ByteArrayOutputStream().also { log.export(it) }.toString(Charsets.US_ASCII.name())
-        assertTrue(out, out.contains("\tFREEZE\tstalledMs=$removed\n"))
+        log.recordStartPath(com.furgo.launcher.core.system.start.classifyStart(
+            com.furgo.launcher.core.system.start.StartInputs(true, true, 28_800_000L, 120_000L),
+        ))
+        val out = exportOf(log)
+        assertTrue(out, out.contains("\tFREEZE\tstalledMs=12345678\n"))
+        assertTrue(out, out.contains("gapMs=28800000"))
+        assertEquals(removed, unitCheckValue("12345678"))
     }
 
-    // REQ-SYS-052, REQ-SYS-223
-    @Test fun theLogExportKeepsTypedEntriesAndRedactsTheRest() {
-        val log = LocalLog(File(folder.root, "real.log"), FakeClock(1, 1_700_000_000_000L))
-        log.recordFreeze(5_100)
-        log.recordCrash(IllegalStateException("1HGCM82633A004352"), attributed = true)
-        val out = ByteArrayOutputStream().also { log.export(it) }.toString(Charsets.US_ASCII.name())
-        assertTrue(out, out.contains("\tFREEZE\tstalledMs=5100\n"))
-        assertTrue(out, out.contains("type=java.lang.IllegalStateException attributed=true frames="))
-        assertTrue(out, out.contains("com.furgo.launcher."))
+    // REQ-SYS-223: a version-like dotted value loses its two decimals on the log path, as on master.
+    @Test fun aDottedPrefixBeforeTwoDecimalsIsRemovedOnTheLogPath() {
+        val out = LocalLog(File(folder.root, "dot.log"), FakeClock(1, 2)).exportMessage(LogEntryType.CRASH, "v1.48.85")
+        assertFalse(out, out.contains("48.85"))
+    }
+
+    // REQ-SYS-223: a grammar-valid crash line with an identifier in the type is redacted at export.
+    @Test fun aPreloadedCrashLineIsRedactedAtExport() {
+        val file = File(folder.root, "pre.log")
+        file.writeText("1700000000000\tCRASH\ttype=java.1HGCM82633A004352 attributed=true frames=none\n")
+        val log = LocalLog(file, FakeClock(1, 1_700_000_000_000L))
+        assertEquals(1, log.entries().size)
+        val out = exportOf(log)
+        assertTrue(out, out.contains("type=java.$removed attributed=true frames=none"))
         assertFalse(out, out.contains("1HGCM"))
+    }
+
+    // REQ-SYS-223: no recorder can carry a marked identifier, so this goes through add(), the seam that runs before the ASCII sanitiser.
+    @Test fun aMarkedIdentifierInACrashMessageIsRedactedBeforeTheSanitiser() {
+        val log = LocalLog(File(folder.root, "marked.log"), FakeClock(1, 2))
+        log.add(LogEntryType.CRASH, "type=java.x jan" + u(0x0301) + "e@example.com attributed=true frames=none")
+        log.add(LogEntryType.CRASH, "type=java.x 1HGCM82633A00" + u(0x0301) + "4352 attributed=true frames=none")
+        log.add(LogEntryType.CRASH, "type=java.x 1HGCM82633A00" + u(0x200B) + "4352 attributed=true frames=none")
+        val out = exportOf(log)
+        assertFalse(out, out.contains("example") || out.contains("1HGCM") || out.contains("4352"))
+        assertEquals(3, log.entries().size)
+    }
+
+    // REQ-SYS-223
+    @Test fun theEntryLengthCannotExceedTheRedactionWindow() {
+        assertTrue(runCatching { LocalLogConfig(maxBytes = 100_000, maxEntryChars = UnitCheckExport.SCAN_CHARS + 1) }.isFailure)
+        LocalLogConfig(maxBytes = 100_000, maxEntryChars = UnitCheckExport.SCAN_CHARS)
+    }
+
+    // REQ-SYS-223: a stack overflow in the regex engine never leaves a partial identifier.
+    @Test fun aTinyStackGivesTheRedactedMarkOrTheExactCleanedValue() {
+        val input = "x " + "1 ".repeat(400) + "1HGCM82633A004352"
+        val expected = UnitCheckExport.redactFreeText(input, allowPackageNames = true, maxChars = 1024)
+        var result: String? = null
+        var failure: Throwable? = null
+        val t = Thread(null, {
+            try {
+                result = UnitCheckExport.redactFreeText(input, allowPackageNames = true, maxChars = 1024)
+            } catch (e: Throwable) {
+                failure = e
+            }
+        }, "tiny", 16_384)
+        t.start()
+        t.join()
+        assertEquals(null, failure)
+        assertTrue(result, result == removed || result == expected)
+        assertFalse(result, result!!.contains("1HGCM"))
     }
 }

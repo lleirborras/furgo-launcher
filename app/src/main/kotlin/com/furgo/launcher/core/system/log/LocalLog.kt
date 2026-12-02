@@ -1,6 +1,7 @@
 package com.furgo.launcher.core.system.log
 
 import com.furgo.launcher.core.common.Clock
+import com.furgo.launcher.core.system.privacy.LocationRedactor
 import com.furgo.launcher.core.system.start.StartClassification
 import com.furgo.launcher.core.system.unitcheck.UnitCheckExport
 import java.io.ByteArrayOutputStream
@@ -31,6 +32,7 @@ data class LocalLogConfig(
     init {
         require(maxEntries >= 1) { "maxEntries must be at least 1" }
         require(maxEntryChars >= MIN_ENTRY_CHARS) { "maxEntryChars must be at least $MIN_ENTRY_CHARS" }
+        require(maxEntryChars <= UnitCheckExport.SCAN_CHARS) { "maxEntryChars cannot exceed the redaction window" }
         require(maxBytes >= maxEntryChars + LINE_OVERHEAD) { "maxBytes cannot hold one entry" }
     }
 
@@ -120,19 +122,33 @@ class LocalLog(
         val body = StringBuilder(EXPORT_HEADER).append('\n').append("entries=").append(snapshot.size).append('\n')
         for (entry in snapshot) {
             body.append(entry.wallMillis).append('\t').append(entry.type.name).append('\t')
-                .append(exportMessage(entry.message)).append('\n')
+                .append(exportMessage(entry.type, entry.message)).append('\n')
         }
         out.write(body.toString().toByteArray(Charsets.US_ASCII))
         out.flush()
         return snapshot.size
     }
 
-    /** The REQ-SYS-223 pass for one message; package names stay because crash frames hold launcher and platform class names. */
-    internal fun exportMessage(message: String): String =
-        UnitCheckExport.redactFreeText(message, allowPackageNames = true, maxChars = config.maxEntryChars)
+    /**
+     * The REQ-SYS-223 pass for one message. A message that matches the log grammar of a non-crash type holds
+     * only numbers, enums and allow-listed names, so it stays as is (a long millisecond counter is not a
+     * phone number). Crash messages and anything that does not match go through the shared pass; package
+     * names stay there because crash frames hold launcher and platform class names.
+     */
+    internal fun exportMessage(type: LogEntryType, message: String): String {
+        if (type != LogEntryType.CRASH && LogMessages.matches(type, message)) return message
+        val cleaned = UnitCheckExport.redactFreeText(message, allowPackageNames = true, maxChars = config.maxEntryChars)
+        return LocationRedactor.dottedTwoDecimalsForm(cleaned)
+    }
 
-    private fun add(type: LogEntryType, message: String) {
-        val entry = LogEntry(clock.wallMillis(), type, sanitize(message))
+    /** A crash message is redacted before [sanitize] turns non-ASCII into '?', which would hide a marked identifier. */
+    internal fun add(type: LogEntryType, message: String) {
+        val text = if (type == LogEntryType.CRASH) {
+            UnitCheckExport.redactFreeText(message, allowPackageNames = true, maxChars = config.maxEntryChars)
+        } else {
+            message
+        }
+        val entry = LogEntry(clock.wallMillis(), type, sanitize(text))
         synchronized(lock) {
             entries.addLast(entry)
             bytes += line(entry).length
