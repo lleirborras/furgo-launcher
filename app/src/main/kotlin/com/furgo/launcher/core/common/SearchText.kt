@@ -17,7 +17,7 @@ object SearchText {
     /**
      * Folds [text] for comparison: format characters (soft hyphen, zero-width, bidi marks) are dropped,
      * NFKC (so fullwidth "Ａ" is "A"), lower case with [Locale.ROOT], NFD with all combining marks
-     * dropped (so "é" is "e" and Cyrillic "ё" is "е"), dotless i is "i" and sharp s is "ss".
+     * dropped (so "é" is "e" and Cyrillic "ё" is "е"), dotless i is "i", sharp s is "ss", and the invisible fillers of [isInvisibleFiller] are dropped.
      */
     fun fold(text: String): String {
         val capped = cap(text)
@@ -29,7 +29,7 @@ object SearchText {
         forEachCodePoint(decomposed) { cp ->
             when (Character.getType(cp).toByte()) {
                 Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK, Character.FORMAT -> Unit
-                else -> when (cp) {
+                else -> if (isInvisibleFiller(cp)) Unit else when (cp) {
                     DOTLESS_I -> out.append('i')
                     SHARP_S -> out.append("ss")
                     else -> out.appendCodePoint(cp)
@@ -55,6 +55,16 @@ object SearchText {
         if (current.isNotEmpty()) result.add(current.toString())
         return result
     }
+
+    /**
+     * True for the invisible letters and selectors that render as nothing but are not format characters:
+     * Hangul fillers U+115F, U+1160, U+3164, U+FFA0; Mongolian selectors U+180B-U+180F; Khmer
+     * U+17B4-U+17B5; U+034F; variation selectors U+FE00-U+FE0F and U+E0100-U+E01EF. A fixed list, not a
+     * property lookup. U+2800 (braille blank) is not on it.
+     */
+    fun isInvisibleFiller(cp: Int): Boolean =
+        cp == 0x115F || cp == 0x1160 || cp == 0x3164 || cp == 0xFFA0 || cp in 0x180B..0x180F ||
+            cp in 0x17B4..0x17B5 || cp == 0x34F || cp in 0xFE00..0xFE0F || cp in 0xE0100..0xE01EF
 
     private const val DOTLESS_I = 0x131
     private const val SHARP_S = 0xDF

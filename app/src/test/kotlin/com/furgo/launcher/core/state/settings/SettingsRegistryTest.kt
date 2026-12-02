@@ -363,6 +363,46 @@ class SettingsRegistryTest {
     }
 
     @Test
+    fun hangulFillersInPluginTextAreRejectedAndCannotDodgeTheReservedTitle() {
+        val r = SettingsRegistry(reservedCoreTitles = setOf("Bluetooth"))
+        for ((i, cp) in listOf(0x115F, 0x1160, 0x3164, 0xFFA0, 0x180B, 0x17B4, 0x34F, 0xFE0F, 0xE0100).withIndex()) {
+            val filler = u(cp)
+            assertEquals(
+                RegistrationResult.BAD_TITLE,
+                r.registerPluginDetailed("p", pluginSetting("t$i", "Blue" + filler + "tooth")),
+            )
+            assertEquals(
+                RegistrationResult.NO_EXPLANATION,
+                r.registerPluginDetailed("p", pluginSetting("e$i", "Title $i", explanation = "Some" + filler + "text")),
+            )
+            assertEquals(
+                RegistrationResult.BAD_SYNONYMS,
+                r.registerPluginDetailed("p", pluginSetting("s$i", "Syn $i", synonyms = listOf("a" + filler + "b"))),
+            )
+        }
+        assertEquals(RegistrationResult.RESERVED_TITLE, r.registerPluginDetailed("p", pluginSetting("plain", "Bluetooth")))
+        assertTrue(r.pluginEntries().isEmpty())
+    }
+
+    @Test
+    fun fillersInFeatureTextDoNotHideTheTitleFromSearch() {
+        val r = SettingsRegistry()
+        assertEquals(REGISTERED, r.register(entry("bt", "Blue" + u(0x1160) + "tooth")))
+        assertEquals(RegistrationResult.DUPLICATE_TITLE, r.register(entry("bt2", "Bluetooth")))
+        assertEquals("bt", r.search("bluetooth").first().id.id)
+        assertEquals("bt", r.search("Blue" + u(0x3164) + "tooth").first().id.id)
+    }
+
+    @Test
+    fun koreanPluginTitleStillRegistersAndIsFound() {
+        val r = SettingsRegistry()
+        val title = u(0xD55C, 0xAD6D, 0xC5B4)
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("ko", title)))
+        assertEquals("p.ko", r.search(title).first().id.id)
+        assertEquals("p.ko", r.search(u(0x1112, 0x1161, 0x11AB, 0x1100, 0x116E, 0x11A8, 0x110B, 0x1165)).first().id.id)
+    }
+
+    @Test
     fun featureTextMayUseOtherSpaces() {
         assertEquals(REGISTERED, SettingsRegistry().register(entry("a", "Blue" + u(0xA0) + "tooth")))
     }

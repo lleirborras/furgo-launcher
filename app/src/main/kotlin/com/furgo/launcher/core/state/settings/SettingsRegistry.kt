@@ -255,11 +255,15 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
         scripts.size <= 1
     }
 
-    /** False when [text] has a space separator other than U+0020 or U+3000, which could split a spoofed word. */
+    /**
+     * False when [text] has a space separator other than U+0020 or U+3000 (it could split a spoofed word),
+     * or an invisible filler of [SearchText.isInvisibleFiller] (it could hide inside one).
+     */
     private fun plainSpacesOnly(text: String): Boolean {
         var i = 0
         while (i < text.length) {
             val cp = text.codePointAt(i)
+            if (SearchText.isInvisibleFiller(cp)) return false
             if (Character.getType(cp).toByte() == Character.SPACE_SEPARATOR && cp != 0x20 && cp != 0x3000) return false
             i += Character.charCount(cp)
         }

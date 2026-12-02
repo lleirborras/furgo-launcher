@@ -60,4 +60,27 @@ class SearchTextTest {
         val pairs = "${u(0x10330)}".repeat(SearchText.MAX_INPUT_LENGTH * 4)
         assertEquals(SearchText.MAX_INPUT_LENGTH * 2, SearchText.fold(pairs).length)
     }
+
+    @Test
+    fun invisibleFillersAreStripped() {
+        val set = listOf(0x115F, 0x1160, 0x3164, 0xFFA0, 0x180B, 0x180C, 0x180D, 0x180E, 0x180F, 0x17B4, 0x17B5, 0x34F,
+            0xFE00, 0xFE0F, 0xE0100, 0xE01EF)
+        for (cp in set) {
+            assertEquals(cp.toString(16), "bluetooth", SearchText.fold("Blue" + u(cp) + "tooth"))
+            assertEquals(cp.toString(16), listOf("bluetooth"), SearchText.words("Blue" + u(cp) + "tooth"))
+        }
+    }
+
+    @Test
+    fun brailleBlankIsNotStripped() {
+        assertEquals(u(0x2800), SearchText.fold(u(0x2800)))
+    }
+
+    @Test
+    fun koreanJamoAndSyllablesStillFoldAndMatch() {
+        val syllables = u(0xD55C, 0xAD6D, 0xC5B4)
+        assertEquals(listOf(syllables.let { SearchText.fold(it) }), SearchText.words(syllables))
+        assertEquals(SearchText.fold(syllables), SearchText.fold(u(0x1112, 0x1161, 0x11AB, 0x1100, 0x116E, 0x11A8, 0x110B, 0x1165)))
+        assertEquals(true, SearchText.fold(syllables).isNotEmpty())
+    }
 }
