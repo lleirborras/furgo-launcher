@@ -2,11 +2,13 @@ package com.furgo.launcher.core.state.setup
 
 import com.furgo.launcher.core.common.ProbeField
 import com.furgo.launcher.core.common.UnitProbeFixture
+import com.furgo.launcher.core.common.u
 import com.furgo.launcher.core.state.features.FeatureCapabilities
 import com.furgo.launcher.core.state.features.FeatureDeclaration
 import com.furgo.launcher.core.state.features.FeaturePermissions
 import com.furgo.launcher.core.state.features.FeatureRegistry
 import com.furgo.launcher.core.state.features.FeatureSource
+import com.furgo.launcher.core.state.features.PermissionFix
 import com.furgo.launcher.core.state.features.launcherDeclaration
 import com.furgo.launcher.core.system.unitcheck.Reading
 import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
@@ -91,23 +93,136 @@ class UnitSummaryTest {
         assertEquals(blockUnknown, stateOf(UnitSummary.of(report(both), registry, true), media.id))
     }
 
+    // REQ-CORE-046
+    @Test
+    fun knownNotLowRamRulesOutTheBlockEvenWhenApiLevelIsUnknown() {
+        val fixture = UnitProbeFixture().lowRam(false).unavailable(ProbeField.API_LEVEL)
+        val s = UnitSummary.of(report(fixture, notification = true), registry, true)
+        assertEquals(UnitFeatureState.Working, stateOf(s, media.id))
+        assertEquals(UnitFeatureState.Working, stateOf(s, notifications.id))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun knownApiAbove29RulesOutTheBlockEvenWhenLowRamIsUnknown() {
+        val fixture = UnitProbeFixture().apiLevel(30).unavailable(ProbeField.LOW_RAM_FLAG)
+        val s = UnitSummary.of(report(fixture, notification = true), registry, true)
+        assertEquals(UnitFeatureState.Working, stateOf(s, media.id))
+        val at29 = UnitProbeFixture().apiLevel(29).unavailable(ProbeField.LOW_RAM_FLAG)
+        assertEquals(blockUnknown, stateOf(UnitSummary.of(report(at29, notification = true), registry, true), media.id))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun maxItemsCoversTheRegistryLimit() {
+        assertTrue(UnitSummary.MAX_ITEMS >= FeatureRegistry.MAX_FEATURES)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun needsPermissionCarriesTheResolverFixRoute() {
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false), notification = false), registry, true)
+        val state = stateOf(s, media.id) as UnitFeatureState.NeedsPermission
+        assertEquals(PermissionFix.OPEN_SYSTEM_SCREEN, state.fix)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun locationFeatureNeedsPermissionWithRuntimePromptFix() {
+        val loc = launcherDeclaration("nav.map", permissions = listOf(FeaturePermissions.LOCATION), reason = "Shows the map.")
+        val reg = FeatureRegistry.of(listOf(loc))
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), reg, true)
+        assertEquals(UnitFeatureState.NeedsPermission("location", PermissionFix.REQUEST_PERMISSION), stateOf(s, loc.id))
+    }
+
+    private fun pluginLabel(text: String?, id: String = pluginFeature.id): FeatureLabel? {
+        val s = UnitSummary.of(
+            report(UnitProbeFixture().apiLevel(33).lowRam(false)),
+            registry,
+            true,
+            FeatureLabeler { if (it == id) text else null },
+        )
+        return s.features.single { it.source == FeatureSource.PLUGIN }.label
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun launcherRowsGetALauncherLabelAndPluginRowsNoneByDefault() {
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), registry, true)
+        assertEquals(null, s.features.single { it.source == FeatureSource.PLUGIN }.label)
+        assertEquals(FeatureLabel.Launcher("feature_media_pnow__playing"), s.features.single { it.featureId == media.id }.label)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun acceptedPluginTextBecomesAPluginLabelWithAttribution() {
+        val label = pluginLabel("Trip Notes") as FeatureLabel.Plugin
+        assertEquals("Trip Notes", label.text)
+        assertEquals(pluginFeature.id, label.featureId)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun pluginTextThatCopiesRawIdLauncherIdOrReasonStringGivesNoLabel() {
+        assertEquals(null, pluginLabel(pluginFeature.id))
+        assertEquals(null, pluginLabel(pluginFeature.id.uppercase()))
+        assertEquals(null, pluginLabel(media.id))
+        assertEquals(null, pluginLabel(UnitReasonId.NOTIFICATION_ACCESS_BLOCKED.stringName))
+        assertEquals(null, pluginLabel("x".repeat(FeatureLabel.Plugin.MAX_TEXT_LENGTH + 1)))
+        assertEquals(null, pluginLabel("   "))
+        assertEquals(null, pluginLabel("Line\nbreak"))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun pluginTextWithFormatSeparatorOrFillerCharactersGivesNoLabel() {
+        assertEquals(null, pluginLabel("Trip" + u(0x202E) + "Notes"))
+        assertEquals(null, pluginLabel(media.id + u(0x200B)))
+        assertEquals(null, pluginLabel("a" + u(0x2028) + "b"))
+        assertEquals(null, pluginLabel("a" + u(0x00AD) + "b"))
+        assertEquals(null, pluginLabel("a" + u(0xFEFF)))
+        assertEquals(null, pluginLabel(u(0x2800, 0x3164, 0x115F, 0x1160, 0xFFA0)))
+        assertEquals(null, pluginLabel(media.id + u(0xE0020)))
+        assertEquals(null, pluginLabel("Trip" + u(0xE0041)))
+        assertEquals(null, pluginLabel("a" + u(0x1D173) + "b"))
+        assertEquals(null, pluginLabel("a" + u(0xE000)))
+        assertEquals(null, pluginLabel("a" + "\uD800" + "b"))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun pluginTextEqualToALauncherLabelNameGivesNoLabel() {
+        assertEquals(null, pluginLabel("feature_media_pnow__playing"))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun launcherLabelNamesAreUniqueAcrossTheRegistry() {
+        val a = launcherDeclaration("a.b", reason = "One.")
+        val b = launcherDeclaration("a_b", reason = "Two.")
+        val c = launcherDeclaration("a-b", reason = "Three.")
+        val s = UnitSummary.of(report(), FeatureRegistry.of(listOf(a, b, c)), true)
+        val names = s.features.map { (it.label as FeatureLabel.Launcher).stringName }
+        assertEquals(3, names.toSet().size)
+    }
+
     @Test
     fun unknownLowRamDoesNotHideAMissingGrant() {
         val fixture = UnitProbeFixture().unavailable(ProbeField.LOW_RAM_FLAG)
         val s = UnitSummary.of(report(fixture, notification = false), registry, true)
-        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId, PermissionFix.OPEN_SYSTEM_SCREEN), stateOf(s, media.id))
     }
 
     @Test
     fun api33LowRamIsNotBlockedAndNotGrantedNeedsPermission() {
         val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(true), notification = false), registry, true)
-        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId, PermissionFix.OPEN_SYSTEM_SCREEN), stateOf(s, media.id))
     }
 
     @Test
     fun unknownGrantNeverReadsAsWorking() {
         val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false), notification = null), registry, true)
-        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId, PermissionFix.OPEN_SYSTEM_SCREEN), stateOf(s, media.id))
     }
 
     @Test
@@ -135,7 +250,7 @@ class UnitSummaryTest {
     @Test
     fun everyReasonIdHasANonBlankPlainLanguageString() {
         val file = File(requireNotNull(System.getProperty("coreguard.moduleDir")), "src/main/res/values/strings.xml")
-        val pattern = Regex("<string name=\"([a-z0-9_]+)\">([^<]*)</string>")
+        val pattern = Regex("<string name=\"([a-z0-9_]+)\"[^>]*>([^<]*)</string>")
         val strings = pattern.findAll(file.readText()).associate { it.groupValues[1] to it.groupValues[2] }
         for (reason in UnitReasonId.entries) {
             val text = strings[reason.stringName]

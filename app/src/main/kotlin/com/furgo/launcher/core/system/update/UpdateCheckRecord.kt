@@ -19,9 +19,15 @@ package com.furgo.launcher.core.system.update
  * Accepted residual risk: a user with control of the wall clock (+401 days) makes every stamp stale
  * and so resets the interval once per start. That is one extra check, never a loop.
  *
- * The caller persists a replacement from [fromStored] only after a clock-synced signal. While the
- * clock is unsynced a stored record is kept as is and nothing is rewritten, so a unit without an RTC
- * cannot wipe a valid failure count.
+ * The persisting helper is the only writer of this record. It must never put the record into a backup or
+ * export file. A restored or imported record always passes [fromStored] and is never used unchecked, even
+ * while the clock is unsynced (then [fromStored] can only check shape, not stamps). The helper persists a replacement from [fromStored] only after a clock-synced signal;
+ * while the clock is unsynced the record already on disk is kept and nothing is rewritten, so a unit without
+ * an RTC cannot wipe a valid failure count.
+ *
+ * A unit without an RTC whose firmware date is past [WALL_CLOCK_FLOOR_MILLIS] can see the policy report
+ * CLOCK_WENT_BACKWARDS until the clock syncs, bounded by [FUTURE_TOLERANCE_MILLIS] ahead of the stamp. That is
+ * accepted: skipped checks, never a loop.
  *
  * Stamps are never written while the clock is below [WALL_CLOCK_FLOOR_MILLIS]; the policy refuses to
  * decide then, so no request is sent either.

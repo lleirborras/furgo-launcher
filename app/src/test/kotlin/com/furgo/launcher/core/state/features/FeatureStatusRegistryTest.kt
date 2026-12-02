@@ -1,5 +1,6 @@
 package com.furgo.launcher.core.state.features
 
+import com.furgo.launcher.core.common.u
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -83,6 +84,14 @@ class FeatureStatusRegistryTest {
         rejected { FeaturePermission("", GrantRoute.RUNTIME_PROMPT) }
         rejected { FeatureCapability("A B") }
         rejected { launcherDeclaration("a".repeat(FeatureRegistry.MAX_ID_LENGTH + 1), reason = "r") }
+    }
+
+    @Test
+    fun reasonRejectsInvisibleCodePointsIncludingSupplementaryOnes() {
+        for (cp in listOf(0x202E, 0x2028, 0x200B, 0xE0020, 0xE0001, 0x1D173, 0xE000)) {
+            rejected { launcherDeclaration("x", reason = "a" + u(cp) + "b") }
+        }
+        rejected { launcherDeclaration("x", reason = "lone\uD800") }
     }
 
     @Test

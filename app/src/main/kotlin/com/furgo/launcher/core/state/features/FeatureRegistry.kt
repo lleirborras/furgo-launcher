@@ -78,15 +78,31 @@ data class FeatureDeclaration(
     init {
         require(FeatureRegistry.ID_PATTERN.matches(id)) { "feature id" }
         require(reason.isNotBlank() && reason.length <= FeatureRegistry.MAX_REASON_LENGTH) { "reason length" }
-        require(reason.none(::isForbiddenInReason)) { "reason characters" }
+        require(!hasForbiddenCharacter(reason)) { "reason characters" }
         require(permissions.size <= FeatureRegistry.MAX_ITEMS_PER_FEATURE) { "too many permissions" }
         require(capabilities.size <= FeatureRegistry.MAX_ITEMS_PER_FEATURE) { "too many capabilities" }
     }
 
-    private fun isForbiddenInReason(c: Char): Boolean = when (Character.getType(c).toByte()) {
-        Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true
-        else -> false
+}
+
+/**
+ * True when [text] holds a code point that must not be shown: control, format (bidi, zero width, tags,
+ * soft hyphen), line or paragraph separator, unpaired surrogate, private use or unassigned. Walks code points, so
+ * supplementary characters are judged whole. Shared by reasons and plugin text.
+ */
+internal fun hasForbiddenCharacter(text: String): Boolean {
+    var i = 0
+    while (i < text.length) {
+        val cp = text.codePointAt(i)
+        when (Character.getType(cp).toByte()) {
+            Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
+            Character.SURROGATE, Character.PRIVATE_USE, Character.UNASSIGNED,
+            -> return true
+            else -> Unit
+        }
+        i += Character.charCount(cp)
     }
+    return false
 }
 
 /**
