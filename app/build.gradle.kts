@@ -88,11 +88,14 @@ tasks.withType<Test>().configureEach {
 // Classpath entries that Gradle lists but no compiler created (no Java test sources) are dropped here, so the guard never sees a missing path; the tests' non-vacuity assertions fail instead.
 // Only the AGP unit-test tasks get the guard's arguments and inputs; checkReleaseHarnessFree is a Test task too and does not need them.
 val coreGuardTestName = Regex("test.+UnitTest")
+val coreGuardInCi = !System.getenv("CI").isNullOrEmpty() || !System.getenv("GITHUB_ACTIONS").isNullOrEmpty()
 tasks.withType<Test>().matching { it.name.matches(coreGuardTestName) }.configureEach {
     val moduleDir = projectDir.absolutePath
     jvmArgumentProviders.add(
         CommandLineArgumentProvider { listOf("-Dcoreguard.moduleDir=$moduleDir", "-Dcoreguard.classpath=${classpath.files.filter { it.exists() }.joinToString(File.pathSeparator)}", "-Dcoreguard.testClasses=${testClassesDirs.files.filter { it.exists() }.joinToString(File.pathSeparator)}") },
     )
+    // In CI a cache hit would be a result that another run wrote, and verifyCoreGuardResults rejects it: the guard tests run there.
+    if (coreGuardInCi) outputs.doNotCacheIf("core guard must run in CI") { true }
     inputs.files(
         fileTree(layout.projectDirectory.dir("src")) { include("*/**"); exclude("test*/**", "androidTest*/**") },
     ).withPropertyName("coreGuardSources").withPathSensitivity(PathSensitivity.RELATIVE)
@@ -215,7 +218,7 @@ val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
         for (t in unitTests) {
             val state = t.state
             // FROM-CACHE is a result that another run wrote; CI must run the guard itself (use --no-build-cache or rerun the task).
-            if (state.skipped && state.skipMessage == "FROM-CACHE" && !System.getenv("CI").isNullOrEmpty()) throw GradleException("${t.name} was restored from the build cache in CI; the core import guard did not run here")
+            if (state.skipped && state.skipMessage == "FROM-CACHE" && coreGuardInCi) throw GradleException("${t.name} was restored from the build cache in CI; the core import guard did not run here")
             val ran = if (state.skipped) state.skipMessage in setOf("UP-TO-DATE", "FROM-CACHE") else state.executed
             if (!ran) throw GradleException("${t.name} did not run (skipMessage=${state.skipMessage}); the core import guard is off")
             val f = t.filter
@@ -234,7 +237,7 @@ val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
             val expectedStamp = coreGuardStamp(t.jvmArgumentProviders.flatMap { it.asArguments() }.filter { it.startsWith("-Dcoreguard.") }.associate { it.removePrefix("-D").substringBefore('=') to it.substringAfter('=') })
             val outs = root.getElementsByTagName("system-out")
             val stamps = (0 until outs.length).flatMap { outs.item(it).textContent.lines() }.filter { it.startsWith("coreguard-stamp=") }.map { it.removePrefix("coreguard-stamp=").trim() }
-            if (stamps != listOf(expectedStamp)) throw GradleException("${t.name}: the result file $xml does not carry this run's stamp (found $stamps, expected $expectedStamp); stale, from another input set or from the build cache of another checkout: rerun with --rerun-tasks")
+            if (stamps != listOf(expectedStamp)) throw GradleException("${t.name}: the result file $xml does not carry this run's stamp (found $stamps, expected $expectedStamp); stale or from another input set: rerun with --rerun-tasks")
             val cases = root.getElementsByTagName("testcase")
             val clean = mutableSetOf<String>()
             for (k in 0 until cases.length) {

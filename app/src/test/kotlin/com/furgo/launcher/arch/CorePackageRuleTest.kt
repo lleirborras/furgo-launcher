@@ -1183,22 +1183,6 @@ class CorePackageRuleTest {
         assertTrue(clean.joinToString("\n"), clean.isEmpty())
     }
 
-    @Test fun onlyTheCoroutinesServiceLoaderProbesAreAllowedAsDependencyStrings() {
-        fun hits(cls: String, literal: String): List<CorePackageRule.Violation> {
-            val pkg = cls.substringBeforeLast('/').replace('/', '.')
-            val simple = cls.substringAfterLast('/')
-            val dep = jarOf("probe.jar", "$cls.java" to "package $pkg; public class $simple { public static Object m() { return \"$literal\"; } }")
-            return hitsWith(listOf(dep), coreJava("P1", "public class P1 { Object o = ${cls.replace('/', '.')}.m(); }"))
-        }
-        val flServiceLoader = "kotlinx/coroutines/internal/FastServiceLoader"
-        assertTrue(hits(flServiceLoader, "kotlinx.coroutines.android.AndroidDispatcherFactory").joinToString("\n"), hits(flServiceLoader, "kotlinx.coroutines.android.AndroidDispatcherFactory").isEmpty())
-        assertTrue(hits("${flServiceLoader}Kt", "android.os.Build").isEmpty())
-        // Exact class and exact string: the other probe string, or a look-alike class, still fails.
-        assertTrue(hits(flServiceLoader, "android.os.Build").isNotEmpty())
-        assertTrue(hits("${flServiceLoader}Kt", "kotlinx.coroutines.android.AndroidDispatcherFactory").isNotEmpty())
-        assertTrue(hits("kotlinx/coroutines/internal/Other", "android.os.Build").isNotEmpty())
-    }
-
     @Test fun genericSignatureIsReadTokenByToken() {
         assertEquals(listOf("java/util/Map", "x/Y"), CorePackageRule.signatureTypes("Ljava/util/Map<[ILx/Y;>;"))
         assertEquals(listOf("java/util/Map", "a/B", "c/D"), CorePackageRule.signatureTypes("Ljava/util/Map<+La/B;-[[Lc/D;>;"))
@@ -1209,19 +1193,53 @@ class CorePackageRuleTest {
     }
 
     @Test fun androidTypeAfterAPrimitiveArrayInATypeArgumentIsReported() {
-        val hits = hitsOf(coreJava("G1", "public class G1 { java.util.Map<int[], android.os.Bundle> m; java.util.List<android.os.Bundle>[] a; }"))
-        assertTrue(hits.joinToString("\n"), hits.any { it.where.endsWith("core/x/G1.class") && it.detail.contains("android/os/Bundle") })
         val single = hitsOf(coreJava("G2", "public class G2 { java.util.Map<int[], android.os.Bundle> m; }"))
         assertTrue(single.joinToString("\n"), single.any { it.detail.contains("android/os/Bundle") })
     }
 
-    private fun stampProps(root: File, classpath: String = "a.jar", jars: String = "x.jar\n"): Map<String, String> {
-        File(root, "src/test/kotlin/com/furgo/launcher/arch").mkdirs()
-        File(root, "src/test/kotlin/com/furgo/launcher/arch/CorePackageRule.kt").writeText("rule")
-        File(root, "src/test/kotlin/com/furgo/launcher/arch/CorePackageRuleTest.kt").writeText("test")
+    @Test fun hostileTypeParameterNameThatLooksLikeAnAndroidTypeIsReported() {
+        // `<Landroid/os/Bundle;:Ljava/lang/Object;>Ljava/lang/Object;` is not a valid signature (the identifier holds `/` and `;`): the
+        // tokeniser steps aside and the regex still finds the name. javac cannot write it, so a 19-character parameter name is patched.
+        assertEquals(null, CorePackageRule.signatureTypes("<Landroid/os/Bundle;:Ljava/lang/Object;>Ljava/lang/Object;"))
+        val dir = compile(bundleStub, coreJava("Gen", "public class Gen<TTTTTTTTTTTTTTTTTTT> { }"))
+        val cls = File(dir, "com/furgo/launcher/core/x/Gen.class")
+        val text = cls.readBytes().toString(Charsets.ISO_8859_1)
+        assertTrue(text.contains("<TTTTTTTTTTTTTTTTTTT:Ljava/lang/Object;>"))
+        cls.writeBytes(text.replace("<TTTTTTTTTTTTTTTTTTT:", "<Landroid/os/Bundle;:").toByteArray(Charsets.ISO_8859_1))
+        val hits = scan(listOf(dir, libJar)).violations
+        assertTrue(hits.joinToString("\n"), hits.any { it.where.endsWith("core/x/Gen.class") && it.detail.contains("android/os/Bundle") })
+    }
+
+    @Test fun hostileSignaturesAreCappedAndStayFast() {
+        val chain = "Lp0/" + (1..30_000).joinToString("/") { "s$it" } + ";"
+        val started = System.nanoTime()
+        assertEquals(listOf(chain.substring(1, chain.length - 1)), CorePackageRule.signatureTypes(chain))
+        val deep = "L" + "a/B<".repeat(30_000) + "Lx/Y;" + ">".repeat(30_000) + ";"
+        assertEquals(null, CorePackageRule.signatureTypes(deep))
+        val inner = "La/B" + "<TT;>.I".repeat(30_000) + ";"
+        assertEquals(null, CorePackageRule.signatureTypes(inner))
+        val many = "La/B<" + "Lx/Y;".repeat(30_000) + ">;"
+        assertEquals(null, CorePackageRule.signatureTypes(many))
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", (System.nanoTime() - started) < 5_000_000_000L)
+    }
+
+    @Test fun signatureInALocalVariableTypeTableIsReported() {
+        javacExtra = listOf("-g")
+        val hits = hitsOf(coreJava("Lv", "public class Lv { void f() { java.util.Map<int[], android.os.Bundle> m = null; } }"))
+        assertTrue(hits.joinToString("\n"), hits.any { it.where.endsWith("core/x/Lv.class") && it.detail.contains("android/os/Bundle") })
+    }
+
+    private fun stampProps(root: File, classpath: String = "a.jar", jars: String = "x.jar\n", stdlib: String = "s.jar\n", sources: String = "src\n"): Map<String, String> {
+        val arch = File(root, "src/test/kotlin/com/furgo/launcher/arch").also { it.mkdirs() }
+        File(arch, "CorePackageRule.kt").writeText("rule")
+        File(arch, "CorePackageRuleTest.kt").writeText("test")
         File(root, "build").mkdirs()
-        val list = File(root, "build/debug-jars.txt").also { it.writeText(jars.replace("x.jar", File(root, "x.jar").path)) }
-        return mapOf("coreguard.moduleDir" to root.path, "coreguard.classpath" to "${root.path}/$classpath", "coreguard.variant.debug.jars" to list.path, "other" to "1")
+        fun list(name: String, text: String) = File(root, "build/debug-$name.txt").also { it.writeText(text.replace("x.jar", File(root, "x.jar").path)) }.path
+        return mapOf(
+            "coreguard.moduleDir" to root.path, "coreguard.classpath" to "${root.path}/$classpath",
+            "coreguard.variant.debug.jars" to list("jars", jars), "coreguard.variant.debug.stdlib" to list("stdlib", stdlib),
+            "coreguard.variant.debug.sources" to list("sources", sources), "other" to "1",
+        )
     }
 
     @Test fun runStampFollowsEveryInputOfTheRun() {
@@ -1230,14 +1248,16 @@ class CorePackageRuleTest {
         assertEquals(base, CorePackageRule.runStamp(stampProps(a)))
         assertEquals("a non-coreguard property is not an input", base, CorePackageRule.runStamp(stampProps(a) + ("other" to "2")))
         assertTrue("classpath", base != CorePackageRule.runStamp(stampProps(a, classpath = "b.jar")))
-        assertTrue("content of a list file", base != CorePackageRule.runStamp(stampProps(a, jars = "x.jar\ny.jar\n")))
+        assertTrue("content of the jars list", base != CorePackageRule.runStamp(stampProps(a, jars = "x.jar\ny.jar\n")))
+        assertTrue("content of the stdlib list", base != CorePackageRule.runStamp(stampProps(a, stdlib = "t.jar\n")))
+        assertTrue("content of the sources list", base != CorePackageRule.runStamp(stampProps(a, sources = "src\nextra\n")))
         assertTrue("an extra coreguard property", base != CorePackageRule.runStamp(stampProps(a) + ("coreguard.testClasses" to "t")))
-        File(a, "src/test/kotlin/com/furgo/launcher/arch/CorePackageRule.kt").writeText("rule2")
-        assertTrue("rule source", base != CorePackageRule.runStamp(stampProps(a).also { File(a, "src/test/kotlin/com/furgo/launcher/arch/CorePackageRule.kt").writeText("rule2") }))
-        // The same inputs under another checkout directory give the same value, so a build-cache hit from there still verifies.
-        val b = File(tmp, "b").also { it.mkdirs() }
-        assertEquals(CorePackageRule.runStamp(stampProps(b)), CorePackageRule.runStamp(stampProps(File(tmp, "c").also { it.mkdirs() })))
-        File(a, "src/test/kotlin/com/furgo/launcher/arch/CorePackageRule.kt").writeText("rule")
+        val arch = File(a, "src/test/kotlin/com/furgo/launcher/arch")
+        for (f in listOf("CorePackageRule.kt", "CorePackageRuleTest.kt")) {
+            val props = stampProps(a)
+            File(arch, f).writeText("changed")
+            assertTrue("source hash of $f", base != CorePackageRule.runStamp(props))
+        }
         assertEquals(base, CorePackageRule.runStamp(stampProps(a)))
     }
 }
