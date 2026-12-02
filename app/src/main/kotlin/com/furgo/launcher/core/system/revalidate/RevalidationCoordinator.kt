@@ -4,7 +4,11 @@ import com.furgo.launcher.core.common.Clock
 import com.furgo.launcher.core.state.features.FeatureRegistry
 import com.furgo.launcher.core.state.features.PermissionFix
 
-/** What one check found (REQ-SYS-003). Reason text is cut to [RevalidationCoordinator.MAX_REASON_LENGTH]. */
+/**
+ * What one check found (REQ-SYS-003). Reason text is cut to [RevalidationCoordinator.MAX_REASON_LENGTH].
+ * The `fix` is a hint only: the UI must resolve the fix target from the card's own `FeatureDeclaration` through
+ * `FeatureStatusResolver`, never from what a check returns.
+ */
 sealed interface CheckResult {
     data object Healthy : CheckResult
 
@@ -16,8 +20,10 @@ sealed interface CheckResult {
 }
 
 /**
- * One dependency check, registered by its owner. [id] doubles as the key of the owning card's reason state.
- * Both calls run on the coordinator's thread after the first frame, so keep them short.
+ * One dependency check, registered by its owner. [id] doubles as the key of the owning card's reason state; the
+ * coordinator reads it once, at registration.
+ * Both calls run on the scheduler's thread after the first frame, so keep them short. A per-check deadline is the
+ * scheduler's or the platform's duty (T-086, T-140), not the coordinator's.
  */
 interface RevalidationCheck {
     val id: String
@@ -40,7 +46,8 @@ fun interface RevalidationSink {
 }
 
 /**
- * Runs [step] later, on the platform's choice of thread or frame. The coordinator posts one step at a time.
+ * Runs [step] later, on the platform's choice of thread or frame. It must not run [step] inline inside [post].
+ * The coordinator posts one step at a time.
  */
 fun interface RevalidationScheduler {
     fun post(step: () -> Unit)
@@ -60,9 +67,14 @@ fun interface RevalidationScheduler {
  * A repeated visible event without hidden is a new event. Each check runs once per event, its repair at most once,
  * and a repaired check is re-checked once.
  *
- * Fail closed: a check that throws publishes a generic reason and does not stop the others; a repair that throws
- * or returns false publishes the check's reason; a healthy check, or a repair followed by a healthy re-check,
- * clears the reason. The same reason published again keeps its earlier `sinceNanos`.
+ * Re-entrancy: a lifecycle or unregister call made from inside the sink is deferred until the sink returns
+ * and then applied in order, so the sink is never entered twice at once. [register] always applies at once. The same calls made from inside a check or
+ * repair apply at once (they only change state and post, never run a step) and cancel the run as usual.
+ *
+ * Fail closed: a check that throws (any [Throwable] except [VirtualMachineError], which is rethrown) publishes a
+ * generic reason and does not stop the others; a repair that throws or returns false publishes the check's reason; a
+ * healthy check, or a repair followed by a healthy re-check, clears the reason. The same reason published again keeps
+ * its earlier `sinceNanos`.
  */
 class RevalidationCoordinator(
     private val clock: Clock,
@@ -71,8 +83,11 @@ class RevalidationCoordinator(
 ) {
     private val checks = LinkedHashMap<String, RevalidationCheck>()
     private val shown = HashMap<String, RevalidationState.Reason>()
+    private val deferred = ArrayDeque<() -> Unit>()
     private var visible = false
     private var frameDrawn = false
+    private var inSink = false
+    private var draining = false
 
     /** Counts visible and hidden events, so a step knows when it was cancelled. */
     private var event = 0L
@@ -88,34 +103,46 @@ class RevalidationCoordinator(
 
     /** Removes the check and clears its published reason. */
     fun unregister(id: String) {
-        if (checks.remove(id) == null) return
-        publish(id, RevalidationState.Ok)
+        guarded {
+            if (checks.remove(id) != null) publish(id, RevalidationState.Ok)
+        }
     }
 
     fun onVisible() {
-        visible = true
-        frameDrawn = false
-        event++
+        guarded {
+            visible = true
+            frameDrawn = false
+            event++
+        }
     }
 
     fun onHidden() {
-        visible = false
-        frameDrawn = false
-        event++
+        guarded {
+            visible = false
+            frameDrawn = false
+            event++
+        }
     }
 
     fun onFirstFrameDrawn() {
-        if (!visible || frameDrawn) return
-        frameDrawn = true
-        postStep(checks.values.toList(), 0, event)
+        guarded {
+            if (visible && !frameDrawn) {
+                frameDrawn = true
+                postStep(checks.entries.map { it.key to it.value }, 0, event)
+            }
+        }
     }
 
-    private fun postStep(list: List<RevalidationCheck>, index: Int, mine: Long) {
+    private fun guarded(op: () -> Unit) {
+        if (inSink) deferred.addLast(op) else op()
+    }
+
+    private fun postStep(list: List<Pair<String, RevalidationCheck>>, index: Int, mine: Long) {
         if (index >= list.size) return
         scheduler.post {
             if (event == mine) {
-                val check = list[index]
-                if (checks[check.id] === check) run(check, mine)
+                val (id, check) = list[index]
+                if (checks[id] === check) run(id, check, mine)
                 if (event == mine) postStep(list, index + 1, mine)
             }
         }
@@ -123,33 +150,35 @@ class RevalidationCoordinator(
 
     private fun attempt(check: RevalidationCheck): CheckResult = try {
         check.check()
-    } catch (e: Exception) {
+    } catch (t: Throwable) {
+        if (t is VirtualMachineError) throw t
         CheckResult.Unrepairable(CHECK_FAILED_REASON)
     }
 
-    private fun run(check: RevalidationCheck, mine: Long) {
+    private fun run(id: String, check: RevalidationCheck, mine: Long) {
         var result = attempt(check)
-        if (!current(check, mine)) return
+        if (!current(id, check, mine)) return
         if (result is CheckResult.Repairable) {
             val repaired = try {
                 check.repair()
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                if (t is VirtualMachineError) throw t
                 false
             }
-            if (!current(check, mine)) return
+            if (!current(id, check, mine)) return
             if (repaired) {
                 result = attempt(check)
-                if (!current(check, mine)) return
+                if (!current(id, check, mine)) return
             }
         }
         when (result) {
-            CheckResult.Healthy -> publish(check.id, RevalidationState.Ok)
-            is CheckResult.Unrepairable -> publishReason(check.id, result.reason, result.fix)
-            is CheckResult.Repairable -> publishReason(check.id, result.reason, result.fix)
+            CheckResult.Healthy -> publish(id, RevalidationState.Ok)
+            is CheckResult.Unrepairable -> publishReason(id, result.reason, result.fix)
+            is CheckResult.Repairable -> publishReason(id, result.reason, result.fix)
         }
     }
 
-    private fun current(check: RevalidationCheck, mine: Long) = event == mine && checks[check.id] === check
+    private fun current(id: String, check: RevalidationCheck, mine: Long) = event == mine && checks[id] === check
 
     private fun publishReason(id: String, text: String, fix: PermissionFix?) {
         val cleaned = clean(text)
@@ -166,10 +195,24 @@ class RevalidationCoordinator(
 
     private fun publish(id: String, state: RevalidationState) {
         if (state is RevalidationState.Ok) shown.remove(id)
+        inSink = true
         try {
             sink.publish(id, state)
-        } catch (e: Exception) {
-            // A failing sink must not stop the other checks.
+        } catch (t: Throwable) {
+            if (t is VirtualMachineError) throw t
+        } finally {
+            inSink = false
+        }
+        drain()
+    }
+
+    private fun drain() {
+        if (draining) return
+        draining = true
+        try {
+            while (deferred.isNotEmpty()) deferred.removeFirst()()
+        } finally {
+            draining = false
         }
     }
 
@@ -178,31 +221,28 @@ class RevalidationCoordinator(
         const val MAX_REASON_LENGTH = FeatureRegistry.MAX_REASON_LENGTH
         const val CHECK_FAILED_REASON = "Check failed"
 
-        /** One line, no control or bidi characters, at most [MAX_REASON_LENGTH] chars, no lone surrogates. */
+        private fun isForbidden(type: Byte): Boolean = when (type) {
+            Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
+            Character.PRIVATE_USE, Character.UNASSIGNED,
+            -> true
+            else -> false
+        }
+
+        /**
+         * One line, at most [MAX_REASON_LENGTH] chars. Walks code points: control, format (bidi, tag, musical
+         * format), separator, private-use and unassigned code points become a space; lone surrogates are dropped.
+         */
         internal fun clean(text: String): String {
             val sb = StringBuilder()
             var i = 0
-            while (i < text.length && sb.length < MAX_REASON_LENGTH) {
-                val c = text[i]
-                if (Character.isHighSurrogate(c)) {
-                    val paired = i + 1 < text.length && Character.isLowSurrogate(text[i + 1])
-                    if (paired && sb.length + 2 <= MAX_REASON_LENGTH) {
-                        sb.append(c).append(text[i + 1])
-                        i += 2
-                    } else {
-                        i += if (paired) 2 else 1
-                    }
-                    continue
-                }
-                if (Character.isLowSurrogate(c)) {
-                    i++
-                    continue
-                }
-                val type = Character.getType(c).toByte()
-                val bad = type == Character.CONTROL || type == Character.FORMAT ||
-                    type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR
-                sb.append(if (bad) ' ' else c)
-                i++
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                val width = Character.charCount(cp)
+                i += width
+                val type = Character.getType(cp).toByte()
+                if (type == Character.SURROGATE) continue
+                if (sb.length + width > MAX_REASON_LENGTH) break
+                if (isForbidden(type)) sb.append(' ') else sb.appendCodePoint(cp)
             }
             return sb.toString().trim().ifEmpty { CHECK_FAILED_REASON }
         }

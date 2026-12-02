@@ -403,4 +403,111 @@ class RevalidationCoordinatorTest {
         assertEquals(pair, RevalidationCoordinator.clean(pair + u(0xD800)))
         assertEquals("ab", RevalidationCoordinator.clean("a" + u(0xDC00) + "b"))
     }
+
+    // REQ-SYS-003
+    @Test fun throwableOtherThanVmErrorFailsClosedAndOthersStillRun() {
+        val a = FakeCheck("a", result = { throw NotImplementedError("x") })
+        val b = FakeCheck("b", result = { throw LinkageError("missing class") })
+        val c = FakeCheck("c", result = { CheckResult.Repairable("Lost") }, repairResult = { throw LinkageError("x") })
+        val d = FakeCheck("d")
+        listOf(a, b, c, d).forEach { coordinator.register(it) }
+        coordinator.onVisible()
+        frame()
+        assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), last("a"))
+        assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), last("b"))
+        assertEquals(RevalidationState.Reason("Lost", null, 5_000L), last("c"))
+        assertEquals(RevalidationState.Ok, last("d"))
+    }
+
+    // REQ-SYS-003
+    @Test fun throwingSinkWithErrorDoesNotStopOthers() {
+        sinkFailure = null
+        val b = FakeCheck("b")
+        val c = RevalidationCoordinator(clock, { queue.addLast(it) }) { _, _ -> throw NotImplementedError() }
+        c.register(FakeCheck("a"))
+        c.register(b)
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(1, b.checks)
+    }
+
+    // REQ-SYS-003
+    @Test fun vmErrorIsRethrown() {
+        val a = FakeCheck("a", result = { throw OutOfMemoryError() })
+        coordinator.register(a)
+        coordinator.onVisible()
+        try {
+            frame()
+            fail("swallowed")
+        } catch (expected: OutOfMemoryError) {
+        }
+    }
+
+    // REQ-SYS-003
+    @Test fun sanitizerReplacesInvisibleAndUnassignedCodePointsIncludingNonBmp() {
+        val bad = listOf(
+            0x0000, 0x200B, 0x202E, 0x2028, 0x2029, 0xE000, 0x0378, 0xF0000, 0xE0001, 0xE0020, 0xE007F, 0x1D173, 0x1D17A,
+        )
+        for (cp in bad) {
+            assertEquals("cp $cp", "a b", RevalidationCoordinator.clean("a" + u(cp) + "b"))
+        }
+        assertEquals(u(0x1F600) + " x", RevalidationCoordinator.clean(u(0x1F600, 0xE0041) + "x"))
+    }
+
+    // REQ-SYS-003
+    @Test fun sanitizerBoundCountsCharsForNonBmp() {
+        val text = u(0x1F600).repeat(150)
+        val cleaned = RevalidationCoordinator.clean(text)
+        assertEquals(RevalidationCoordinator.MAX_REASON_LENGTH, cleaned.length)
+    }
+
+    // REQ-SYS-003
+    @Test fun publishUsesRegisteredIdEvenIfCheckIdChanges() {
+        val a = object : RevalidationCheck {
+            var id0 = "first"
+            override val id get() = id0
+            override fun check(): CheckResult {
+                id0 = "Other id!"
+                return CheckResult.Healthy
+            }
+
+            override fun repair() = true
+        }
+        coordinator.register(a)
+        coordinator.onVisible()
+        frame()
+        assertEquals(listOf("first" to RevalidationState.Ok), published)
+    }
+
+    // REQ-SYS-003
+    @Test fun sinkIsNeverReenteredAndCallsFromTheSinkAreDeferred() {
+        var depth = 0
+        var maxDepth = 0
+        var count = 0
+        lateinit var c: RevalidationCoordinator
+        c = RevalidationCoordinator(clock, { queue.addLast(it) }) { id, _ ->
+            depth++
+            maxDepth = maxOf(maxDepth, depth)
+            count++
+            c.unregister(id)
+            c.onHidden()
+            c.unregister("zz")
+            depth--
+        }
+        val a = FakeCheck("a", result = { CheckResult.Unrepairable("Lost") })
+        val b = FakeCheck("b")
+        c.register(a)
+        c.register(b)
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(1, maxDepth)
+        assertEquals(0, b.checks)
+        assertEquals(2, count)
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(1, b.checks)
+    }
 }
