@@ -27,8 +27,10 @@ import com.furgo.launcher.core.common.Clock
  *   replaced at once if it is one, or if it goes stale or empty, but never faster than once per second
  *   (an unusable member is then hidden and its replacement waits). The only automatic switch otherwise is
  *   one caused by a guidance member whose activity changed since the restriction began (start or end),
- *   and only to a live guidance member or back to the member shown before it. It is still held back by
- *   dwell and hold. A switch that dwell or hold deferred before the restriction does not
+ *   and only to a live guidance member or back to the member shown before it; when guidance ends and no
+ *   earlier member is known, the slot stays on the guidance member until the restriction ends. It is still
+ *   held back by hold and by the longer of the dwell and one second. The replacement of an unusable member
+ *   is the return member if usable, else the first usable member. A switch that dwell or hold deferred before the restriction does not
  *   fire during it; it is evaluated again when the restriction ends. Non-guidance activity is frozen at its
  *   value when the restriction began.
  *
@@ -121,7 +123,7 @@ class MultiStateSlot(
             return lastChangeNanos?.plus(MIN_RESTRICTED_GAP_MILLIS * NANOS_PER_MILLI) ?: now
         }
         if (!switchWanted()) return null
-        val dwellEnd = lastChangeNanos?.plus(timing.dwellMillis * NANOS_PER_MILLI) ?: now
+        val dwellEnd = lastChangeNanos?.plus(dwellMillis() * NANOS_PER_MILLI) ?: now
         val holdEnd = lastManualNanos?.plus(timing.holdMillis * NANOS_PER_MILLI) ?: now
         maxOf(dwellEnd, holdEnd)
     }
@@ -162,7 +164,12 @@ class MultiStateSlot(
     private fun replaceUnusable(now: Long): Boolean {
         val current = visibleId?.let { byId[it] }
         if (current != null && eligible(current)) return false
-        val next = if (automatic) best()?.id else config.members.firstOrNull { eligible(it) }?.id
+        val next = when {
+            restricted -> returnId?.let { byId[it] }?.takeIf { eligible(it) }?.id
+                ?: config.members.firstOrNull { eligible(it) }?.id
+            automatic -> best()?.id
+            else -> config.members.firstOrNull { eligible(it) }?.id
+        }
         if (next == visibleId) return false
         if (restricted && next != null && elapsedMillis(lastChangeNanos, now) < MIN_RESTRICTED_GAP_MILLIS) {
             if (visibleId == null) return false
@@ -184,10 +191,11 @@ class MultiStateSlot(
         if (guidance != null) return guidance
         val current = visibleId?.let { byId[it] }
         if (current != null && !current.isGuidance) return current
-        return returnId?.let { byId[it] }?.takeIf { eligible(it) }
-            ?: config.members.firstOrNull { eligible(it) && !it.isGuidance }
-            ?: current
+        return returnId?.let { byId[it] }?.takeIf { eligible(it) } ?: current
     }
+
+    private fun dwellMillis(): Long =
+        if (restricted) maxOf(timing.dwellMillis, MIN_RESTRICTED_GAP_MILLIS) else timing.dwellMillis
 
     /** True when automatic mode would change the visible member if time allowed it. */
     private fun switchWanted(): Boolean {
@@ -207,7 +215,7 @@ class MultiStateSlot(
             guidanceChanged = false
             return
         }
-        if (elapsedMillis(lastChangeNanos, now) < timing.dwellMillis) return
+        if (elapsedMillis(lastChangeNanos, now) < dwellMillis()) return
         if (elapsedMillis(lastManualNanos, now) < timing.holdMillis) return
         guidanceChanged = false
         val current = visibleId?.let { byId[it] }

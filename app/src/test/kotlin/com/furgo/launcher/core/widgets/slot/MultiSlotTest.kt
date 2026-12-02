@@ -128,9 +128,9 @@ class MultiSlotTest {
         s.update("media", live)
         assertEquals("clock", s.step())
         s.update("nav", live)
-        assertEquals("nav", s.step())
+        assertEquals("nav", s.at(1_000))
         s.update("nav", idle)
-        assertEquals("clock", s.step())
+        assertEquals("clock", s.at(1_000))
         s.setRestricted(false)
         assertEquals("media", s.step())
     }
@@ -226,7 +226,7 @@ class MultiSlotTest {
             fun seen(v: String?) {
                 if (v != null) assertTrue("unusable member shown: $v", usable(v))
                 if (v != null && v != last) changes += (clock.monotonicNanos() - start) / 1_000_000L
-                if (v != null) last = v
+                last = v
             }
             seen(s.visible())
             seen(s.at(100))
@@ -248,6 +248,30 @@ class MultiSlotTest {
         s.update("nav", idle)
         assertEquals("clock", s.at(30_000))
         assertNull(s.nextCheckAtNanos())
+    }
+
+    @Test
+    fun restrictedGuidanceEndWithNoEarlierMemberStaysOnGuidance() { // REQ-PLUG-031
+        val s = slot(dwell = 10_000L, hold = 0)
+        assertEquals("nav", s.visible())
+        s.setRestricted(true)
+        s.update("media", live)
+        s.update("nav", idle)
+        assertEquals("nav", s.at(30_000))
+        assertNull(s.nextCheckAtNanos())
+    }
+
+    @Test
+    fun restrictedGuidanceSwitchWaitsAtLeastOneSecondEvenWithATinyDwell() { // REQ-UX-015
+        val s = slot(dwell = 1, hold = 0)
+        s.update("clock", live)
+        assertEquals("clock", s.visible())
+        s.setRestricted(true)
+        s.update("nav", live)
+        val expected = clock.monotonicNanos() + 1_000L * 1_000_000L
+        assertEquals(expected, s.nextCheckAtNanos())
+        assertEquals("clock", s.at(999))
+        assertEquals("nav", s.at(1))
     }
 
     @Test
@@ -409,7 +433,7 @@ class MultiSlotTest {
         r.update("media", live)
         assertEquals("clock", r.step())
         r.update("nav", live)
-        assertEquals("nav", r.step())
+        assertEquals("nav", r.at(1_000))
     }
 
     @Test
