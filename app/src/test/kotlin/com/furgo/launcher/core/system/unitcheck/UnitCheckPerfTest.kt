@@ -11,12 +11,14 @@ import org.junit.Test
 
 /** REQ-ENG-031 performance fields of the unit check; REQ-SYS-230 export. */
 class UnitCheckPerfTest {
-    private class FakeSysfs(private val files: Map<String, String?> = emptyMap(), private val fail: Boolean = false) : SysfsReader {
+    private class FakeSysfs(private val files: Map<String, String?> = emptyMap(), private val fail: Boolean = false,
+        private val failWith: Exception = IOException("denied"),
+    ) : SysfsReader {
         val reads = mutableListOf<String>()
 
         override fun readText(path: String): String? {
             reads += path
-            if (fail) throw IOException("denied")
+            if (fail) throw failWith
             return files[path]
         }
     }
@@ -91,6 +93,32 @@ class UnitCheckPerfTest {
             val l = lines(values(cpus = 1), freqs(text))
             assertEquals("for '$text'", UnitCheckPerf.UNREADABLE, l["CPU 0 max frequency"])
         }
+    }
+
+    @Test
+    fun `frequency file longer than 16 chars is unreadable even when in range`() {
+        val l = lines(values(cpus = 1), freqs("0000000000001800000"))
+        assertEquals(UnitCheckPerf.UNREADABLE, l["CPU 0 max frequency"])
+    }
+
+    @Test
+    fun `security and runtime exceptions from sysfs show unreadable per core`() {
+        for (e in listOf(SecurityException("no"), IllegalStateException("odd"))) {
+            val l = lines(values(), FakeSysfs(fail = true, failWith = e))
+            assertEquals(UnitCheckPerf.UNREADABLE, l["CPU 0 max frequency"])
+            assertEquals(UnitCheckPerf.UNREADABLE, l["CPU 1 max frequency"])
+            assertEquals("128 MB", l["Memory class"])
+        }
+    }
+
+    @Test
+    fun `cores past the cap get one not listed line`() {
+        val section = UnitCheckPerf.section({ values(cpus = 64) }, FakeSysfs())
+        val l = section.lines.associate { it.label to it.value }
+        assertEquals(UnitCheckPerf.NOT_LISTED, l["CPU 32-63 max frequency"])
+        assertTrue(section.lines.size < UnitCheckExport.MAX_LINES)
+        assertEquals(UnitCheckPerf.NOT_LISTED, lines(values(cpus = 33))["CPU 32-32 max frequency"])
+        assertFalse(lines(values(cpus = 32)).keys.any { it.startsWith("CPU 32") })
     }
 
     @Test

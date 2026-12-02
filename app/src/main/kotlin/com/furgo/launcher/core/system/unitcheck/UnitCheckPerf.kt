@@ -2,7 +2,14 @@ package com.furgo.launcher.core.system.unitcheck
 
 import java.io.IOException
 
-/** Absolute-path text reads of system files (sysfs). Returns null when the file is absent; throws when unreadable. */
+/**
+ * Absolute-path text reads of system files (sysfs). Returns null when the file is absent; throws when unreadable.
+ *
+ * Implementations must read at most 64 bytes, accept only paths under `/sys/`, and must not block the
+ * main thread. [UnitCheckPerf.section] reads files, so it must not run on the main thread either.
+ * The cpu0..cpu(n-1) numbering used by the section is a diagnostics-only assumption: offline cores
+ * may be missed.
+ */
 interface SysfsReader {
     @Throws(IOException::class)
     fun readText(path: String): String?
@@ -34,13 +41,14 @@ object UnitCheckPerf {
     const val UNKNOWN = "unknown"
     const val UNREADABLE = "unreadable"
     const val NOT_AVAILABLE = "not available"
+    const val NOT_LISTED = "not listed"
 
     const val MIN_MEMORY_CLASS_MB = 16
     const val MAX_MEMORY_CLASS_MB = 2048
     const val MIN_PROCESSORS = 1
     const val MAX_PROCESSORS = 64
 
-    /** Cores listed in the export; more are counted but not listed, which bounds the line count. */
+    /** Cores listed in the export; the rest get one "not listed" line, which bounds the line count. */
     const val MAX_CORE_LINES = 32
     const val MIN_FREQ_KHZ = 100_000L
     const val MAX_FREQ_KHZ = 6_000_000L
@@ -70,6 +78,9 @@ object UnitCheckPerf {
             for (core in 0 until minOf(processors, MAX_CORE_LINES)) {
                 lines += UnitCheckLine("CPU $core max frequency", maxFrequency(sysfs, core))
             }
+            if (processors > MAX_CORE_LINES) {
+                lines += UnitCheckLine("CPU $MAX_CORE_LINES-${processors - 1} max frequency", NOT_LISTED)
+            }
         }
         lines += UnitCheckLine("Thermal status", thermalStatus(v.apiLevel, v.thermalStatus))
         lines += UnitCheckLine("Thermal headroom", headroom(v.apiLevel, v.thermalHeadroom))
@@ -82,9 +93,7 @@ object UnitCheckPerf {
     private fun maxFrequency(sysfs: SysfsReader, core: Int): String {
         val raw = try {
             sysfs.readText(cpuFreqPath(core))
-        } catch (e: IOException) {
-            null
-        } catch (e: SecurityException) {
+        } catch (e: Exception) {
             null
         } ?: return UNREADABLE
         val text = raw.trim()
