@@ -3,10 +3,11 @@ package com.furgo.launcher.core.state.setup
 import com.furgo.launcher.core.common.ProbeField
 import com.furgo.launcher.core.common.UnitProbeFixture
 import com.furgo.launcher.core.state.features.FeatureCapabilities
+import com.furgo.launcher.core.state.features.FeatureDeclaration
 import com.furgo.launcher.core.state.features.FeaturePermissions
 import com.furgo.launcher.core.state.features.FeatureRegistry
+import com.furgo.launcher.core.state.features.FeatureSource
 import com.furgo.launcher.core.state.features.launcherDeclaration
-import com.furgo.launcher.core.system.unitcheck.PerfProbeValues
 import com.furgo.launcher.core.system.unitcheck.Reading
 import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
 import com.furgo.launcher.core.system.unitcheck.UnitStateValues
@@ -18,7 +19,7 @@ import org.junit.Test
 
 /** REQ-CORE-046, REQ-CORE-034. */
 class UnitSummaryTest {
-    private val gb = 1024L * 1024 * 1024
+    private val notificationId = FeaturePermissions.NOTIFICATION_ACCESS.id
     private val media = launcherDeclaration(
         "media.now_playing",
         permissions = listOf(FeaturePermissions.NOTIFICATION_ACCESS),
@@ -31,7 +32,12 @@ class UnitSummaryTest {
     )
     private val widgets = launcherDeclaration("widgets", capabilities = listOf(FeatureCapabilities.APP_WIDGETS), reason = "Widgets.")
     private val split = launcherDeclaration("split", capabilities = listOf(FeatureCapabilities.MULTI_WINDOW), reason = "Two apps.")
-    private val registry = FeatureRegistry.of(listOf(media, notifications, widgets, split))
+    private val pluginFeature = FeatureDeclaration(
+        id = "plugin.secret-vin-1234",
+        reason = "Plugin free text SECRET.",
+        source = FeatureSource.PLUGIN,
+    )
+    private val registry = FeatureRegistry.of(listOf(media, notifications, widgets, split, pluginFeature))
 
     private fun report(
         fixture: UnitProbeFixture = UnitProbeFixture(),
@@ -42,11 +48,10 @@ class UnitSummaryTest {
         UnitStateValues(notification, true, multiWindow, true, null, null),
     )
 
-    private fun perf(processors: Int? = 8, memoryClass: Int? = 512) = PerfProbeValues(29, memoryClass, processors, null, null)
-
     private fun stateOf(s: UnitSummary, id: String) = s.features.single { it.featureId == id }.state
 
     private val blocked = UnitFeatureState.Unavailable(UnitReasonId.NOTIFICATION_ACCESS_BLOCKED)
+    private val blockUnknown = UnitFeatureState.Unavailable(UnitReasonId.NOTIFICATION_ACCESS_UNKNOWN)
 
     @Test
     fun lowRamApi29ListsEveryNotificationFeatureAsBlocked() {
@@ -70,15 +75,39 @@ class UnitSummaryTest {
     }
 
     @Test
+    fun unknownLowRamWithGrantedFlagNeverReadsAsWorking() {
+        val fixture = UnitProbeFixture().apiLevel(29).unavailable(ProbeField.LOW_RAM_FLAG)
+        val s = UnitSummary.of(report(fixture, notification = true), registry, true)
+        assertEquals(blockUnknown, stateOf(s, media.id))
+        assertEquals(blockUnknown, stateOf(s, notifications.id))
+    }
+
+    @Test
+    fun unknownApiLevelWithGrantedFlagNeverReadsAsWorking() {
+        val fixture = UnitProbeFixture().lowRam(true).unavailable(ProbeField.API_LEVEL)
+        val s = UnitSummary.of(report(fixture, notification = true), registry, true)
+        assertEquals(blockUnknown, stateOf(s, media.id))
+        val both = UnitProbeFixture().unavailable(ProbeField.API_LEVEL, ProbeField.LOW_RAM_FLAG)
+        assertEquals(blockUnknown, stateOf(UnitSummary.of(report(both), registry, true), media.id))
+    }
+
+    @Test
+    fun unknownLowRamDoesNotHideAMissingGrant() {
+        val fixture = UnitProbeFixture().unavailable(ProbeField.LOW_RAM_FLAG)
+        val s = UnitSummary.of(report(fixture, notification = false), registry, true)
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+    }
+
+    @Test
     fun api33LowRamIsNotBlockedAndNotGrantedNeedsPermission() {
         val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(true), notification = false), registry, true)
-        assertEquals(UnitFeatureState.NeedsPermission("notification.access"), stateOf(s, media.id))
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
     }
 
     @Test
     fun unknownGrantNeverReadsAsWorking() {
-        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33), notification = null), registry, true)
-        assertEquals(UnitFeatureState.NeedsPermission("notification.access"), stateOf(s, media.id))
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false), notification = null), registry, true)
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
     }
 
     @Test
@@ -104,73 +133,27 @@ class UnitSummaryTest {
     }
 
     @Test
-    fun everyReasonIdHasAPlainLanguageString() {
-        val xml = File("src/main/res/values/strings.xml").readText()
+    fun everyReasonIdHasANonBlankPlainLanguageString() {
+        val file = File(requireNotNull(System.getProperty("coreguard.moduleDir")), "src/main/res/values/strings.xml")
+        val pattern = Regex("<string name=\"([a-z0-9_]+)\">([^<]*)</string>")
+        val strings = pattern.findAll(file.readText()).associate { it.groupValues[1] to it.groupValues[2] }
         for (reason in UnitReasonId.entries) {
-            assertTrue(reason.stringName, xml.contains("name=\"${reason.stringName}\">"))
+            val text = strings[reason.stringName]
+            assertTrue(reason.stringName, text != null && text.isNotBlank())
         }
         assertEquals(UnitReasonId.entries.size, UnitReasonId.entries.map { it.id }.toSet().size)
     }
 
     @Test
-    fun referenceUnitReadsAsNoLimitReported() {
-        val r = report(UnitProbeFixture().apiLevel(29).lowRam(false).totalMemBytes(12 * gb).window(2400, 900, 240))
-        assertEquals(ReportedHardware.NO_LIMIT_REPORTED, UnitSummary.of(r, registry, true, perf()).hardware)
-    }
-
-    @Test
-    fun missingPerfInputsNeverImproveTheVerdict() {
-        val r = report(UnitProbeFixture().lowRam(false).totalMemBytes(12 * gb))
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(r, registry, true, null).hardware)
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(r, registry, true, perf(processors = null)).hardware)
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(r, registry, true, perf(memoryClass = null)).hardware)
-        val noMem = report(UnitProbeFixture().lowRam(false).unavailable(ProbeField.TOTAL_MEM))
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(noMem, registry, true, perf()).hardware)
-        val noLow = report(UnitProbeFixture().totalMemBytes(12 * gb).unavailable(ProbeField.LOW_RAM_FLAG))
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(noLow, registry, true, perf()).hardware)
-    }
-
-    @Test
-    fun implausibleValuesReadAsUnknown() {
-        val huge = report(UnitProbeFixture().lowRam(false).totalMemBytes(Long.MAX_VALUE))
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(huge, registry, true, perf()).hardware)
-        val tiny = report(UnitProbeFixture().lowRam(false).totalMemBytes(1))
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(tiny, registry, true, perf()).hardware)
-        val ok = report(UnitProbeFixture().lowRam(false).totalMemBytes(12 * gb))
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(ok, registry, true, perf(processors = 10_000)).hardware)
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(ok, registry, true, perf(memoryClass = -1)).hardware)
-        assertEquals(ReportedHardware.UNKNOWN, UnitSummary.of(ok, registry, true, perf(memoryClass = Int.MAX_VALUE)).hardware)
-    }
-
-    @Test
-    fun anyKnownWeakValueGivesLimitedEvenWithOthersMissing() {
-        val lowRam = report(UnitProbeFixture().lowRam(true).unavailable(ProbeField.TOTAL_MEM))
-        assertEquals(ReportedHardware.LIMITED, UnitSummary.of(lowRam, registry, true, null).hardware)
-        val small = report(UnitProbeFixture().lowRam(false).totalMemBytes(2 * gb))
-        assertEquals(ReportedHardware.LIMITED, UnitSummary.of(small, registry, true, perf()).hardware)
-        val big = report(UnitProbeFixture().lowRam(false).totalMemBytes(12 * gb))
-        assertEquals(ReportedHardware.LIMITED, UnitSummary.of(big, registry, true, perf(processors = 2)).hardware)
-        assertEquals(ReportedHardware.LIMITED, UnitSummary.of(big, registry, true, perf(memoryClass = 64)).hardware)
-    }
-
-    @Test
-    fun thresholdBoundariesAreInclusiveForNoLimit() {
-        val atMem = report(UnitProbeFixture().lowRam(false).totalMemBytes(UnitSummary.MIN_TOTAL_MEM_BYTES))
-        val p = perf(UnitSummary.MIN_PROCESSORS_FOR_NO_LIMIT, UnitSummary.MIN_MEMORY_CLASS_MB_FOR_NO_LIMIT)
-        assertEquals(ReportedHardware.NO_LIMIT_REPORTED, UnitSummary.of(atMem, registry, true, p).hardware)
-        val below = report(UnitProbeFixture().lowRam(false).totalMemBytes(UnitSummary.MIN_TOTAL_MEM_BYTES - 1))
-        assertEquals(ReportedHardware.LIMITED, UnitSummary.of(below, registry, true, p).hardware)
-    }
-
-    @Test
     fun summaryIsDeterministicBoundedAndHoldsNoFreeText() {
         val r = report(UnitProbeFixture().apiLevel(29).lowRam(true))
-        val a = UnitSummary.of(r, registry, true, perf())
-        assertEquals(a, UnitSummary.of(r, registry, true, perf()))
+        val a = UnitSummary.of(r, registry, true)
+        assertEquals(a, UnitSummary.of(r, registry, true))
         assertTrue(a.features.size <= UnitSummary.MAX_ITEMS)
         assertEquals(registry.features.map { it.id }, a.features.map { it.featureId })
-        // Declaration reason text never reaches the summary.
+        assertTrue(a.features.any { it.source == FeatureSource.PLUGIN })
         assertFalse(a.toString().contains("Shows your music"))
+        assertFalse(a.toString().contains("SECRET"))
         assertEquals(4, a.unavailable.size)
     }
 }

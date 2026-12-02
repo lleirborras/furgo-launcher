@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="unit_reason_notification_access_blocked">Not available: this unit blocks notification access.</string>
+    <string name="unit_reason_notification_access_unknown">Not available: this unit did not say whether it allows notification access.</string>
     <string name="unit_reason_app_widgets_missing">Not available: this unit does not support app widgets.</string>
     <string name="unit_reason_app_widgets_unknown">Not available: this unit did not say whether it supports app widgets.</string>
     <string name="unit_reason_multi_window_missing">Not available: this unit does not support showing two apps at once.</string>
