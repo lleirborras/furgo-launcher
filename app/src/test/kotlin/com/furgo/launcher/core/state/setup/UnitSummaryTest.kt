@@ -1,0 +1,159 @@
+package com.furgo.launcher.core.state.setup
+
+import com.furgo.launcher.core.common.ProbeField
+import com.furgo.launcher.core.common.UnitProbeFixture
+import com.furgo.launcher.core.state.features.FeatureCapabilities
+import com.furgo.launcher.core.state.features.FeatureDeclaration
+import com.furgo.launcher.core.state.features.FeaturePermissions
+import com.furgo.launcher.core.state.features.FeatureRegistry
+import com.furgo.launcher.core.state.features.FeatureSource
+import com.furgo.launcher.core.state.features.launcherDeclaration
+import com.furgo.launcher.core.system.unitcheck.Reading
+import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
+import com.furgo.launcher.core.system.unitcheck.UnitStateValues
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** REQ-CORE-046, REQ-CORE-034. */
+class UnitSummaryTest {
+    private val notificationId = FeaturePermissions.NOTIFICATION_ACCESS.id
+    private val media = launcherDeclaration(
+        "media.now_playing",
+        permissions = listOf(FeaturePermissions.NOTIFICATION_ACCESS),
+        reason = "Shows your music.",
+    )
+    private val notifications = launcherDeclaration(
+        "notifications",
+        permissions = listOf(FeaturePermissions.NOTIFICATION_ACCESS),
+        reason = "Shows notifications.",
+    )
+    private val widgets = launcherDeclaration("widgets", capabilities = listOf(FeatureCapabilities.APP_WIDGETS), reason = "Widgets.")
+    private val split = launcherDeclaration("split", capabilities = listOf(FeatureCapabilities.MULTI_WINDOW), reason = "Two apps.")
+    private val pluginFeature = FeatureDeclaration(
+        id = "plugin.secret-vin-1234",
+        reason = "Plugin free text SECRET.",
+        source = FeatureSource.PLUGIN,
+    )
+    private val registry = FeatureRegistry.of(listOf(media, notifications, widgets, split, pluginFeature))
+
+    private fun report(
+        fixture: UnitProbeFixture = UnitProbeFixture(),
+        notification: Boolean? = true,
+        multiWindow: Boolean? = true,
+    ) = UnitCapabilityReport.from(
+        fixture.values(),
+        UnitStateValues(notification, true, multiWindow, true, null, null),
+    )
+
+    private fun stateOf(s: UnitSummary, id: String) = s.features.single { it.featureId == id }.state
+
+    private val blocked = UnitFeatureState.Unavailable(UnitReasonId.NOTIFICATION_ACCESS_BLOCKED)
+    private val blockUnknown = UnitFeatureState.Unavailable(UnitReasonId.NOTIFICATION_ACCESS_UNKNOWN)
+
+    @Test
+    fun lowRamApi29ListsEveryNotificationFeatureAsBlocked() {
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(29).lowRam(true)), registry, true)
+        assertEquals(blocked, stateOf(s, media.id))
+        assertEquals(blocked, stateOf(s, notifications.id))
+    }
+
+    @Test
+    fun lowRamBlockHoldsEvenWhenGrantFlagSaysGranted() {
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(29).lowRam(true), notification = true), registry, true)
+        assertEquals(blocked, stateOf(s, media.id))
+    }
+
+    @Test
+    fun api33ReportDoesNotBlockNotificationFeatures() {
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), registry, true)
+        assertEquals(UnitFeatureState.Working, stateOf(s, media.id))
+        assertEquals(UnitFeatureState.Working, stateOf(s, notifications.id))
+        assertTrue(s.features.none { it.state == blocked })
+    }
+
+    @Test
+    fun unknownLowRamWithGrantedFlagNeverReadsAsWorking() {
+        val fixture = UnitProbeFixture().apiLevel(29).unavailable(ProbeField.LOW_RAM_FLAG)
+        val s = UnitSummary.of(report(fixture, notification = true), registry, true)
+        assertEquals(blockUnknown, stateOf(s, media.id))
+        assertEquals(blockUnknown, stateOf(s, notifications.id))
+    }
+
+    @Test
+    fun unknownApiLevelWithGrantedFlagNeverReadsAsWorking() {
+        val fixture = UnitProbeFixture().lowRam(true).unavailable(ProbeField.API_LEVEL)
+        val s = UnitSummary.of(report(fixture, notification = true), registry, true)
+        assertEquals(blockUnknown, stateOf(s, media.id))
+        val both = UnitProbeFixture().unavailable(ProbeField.API_LEVEL, ProbeField.LOW_RAM_FLAG)
+        assertEquals(blockUnknown, stateOf(UnitSummary.of(report(both), registry, true), media.id))
+    }
+
+    @Test
+    fun unknownLowRamDoesNotHideAMissingGrant() {
+        val fixture = UnitProbeFixture().unavailable(ProbeField.LOW_RAM_FLAG)
+        val s = UnitSummary.of(report(fixture, notification = false), registry, true)
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+    }
+
+    @Test
+    fun api33LowRamIsNotBlockedAndNotGrantedNeedsPermission() {
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(true), notification = false), registry, true)
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+    }
+
+    @Test
+    fun unknownGrantNeverReadsAsWorking() {
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false), notification = null), registry, true)
+        assertEquals(UnitFeatureState.NeedsPermission(notificationId), stateOf(s, media.id))
+    }
+
+    @Test
+    fun unknownCapabilityIsUnavailableNotWorking() {
+        val fixture = UnitProbeFixture().unavailable(ProbeField.FEATURES)
+        val s = UnitSummary.of(report(fixture, multiWindow = null), registry, true)
+        assertEquals(UnitFeatureState.Unavailable(UnitReasonId.APP_WIDGETS_UNKNOWN), stateOf(s, widgets.id))
+        assertEquals(UnitFeatureState.Unavailable(UnitReasonId.MULTI_WINDOW_UNKNOWN), stateOf(s, split.id))
+    }
+
+    @Test
+    fun missingCapabilityNamesItsReason() {
+        val s = UnitSummary.of(report(UnitProbeFixture().lowRam(false), multiWindow = false), registry, true)
+        assertEquals(UnitFeatureState.Unavailable(UnitReasonId.APP_WIDGETS_MISSING), stateOf(s, widgets.id))
+        assertEquals(UnitFeatureState.Unavailable(UnitReasonId.MULTI_WINDOW_MISSING), stateOf(s, split.id))
+    }
+
+    @Test
+    fun shortcutsAreRecordedAndUnknownStaysUnknown() {
+        assertEquals(Reading.Known(true), UnitSummary.of(report(), registry, true).shortcutsAvailable)
+        assertEquals(Reading.Known(false), UnitSummary.of(report(), registry, false).shortcutsAvailable)
+        assertEquals(Reading.Unknown, UnitSummary.of(report(), registry, null).shortcutsAvailable)
+    }
+
+    @Test
+    fun everyReasonIdHasANonBlankPlainLanguageString() {
+        val file = File(requireNotNull(System.getProperty("coreguard.moduleDir")), "src/main/res/values/strings.xml")
+        val pattern = Regex("<string name=\"([a-z0-9_]+)\">([^<]*)</string>")
+        val strings = pattern.findAll(file.readText()).associate { it.groupValues[1] to it.groupValues[2] }
+        for (reason in UnitReasonId.entries) {
+            val text = strings[reason.stringName]
+            assertTrue(reason.stringName, text != null && text.isNotBlank())
+        }
+        assertEquals(UnitReasonId.entries.size, UnitReasonId.entries.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun summaryIsDeterministicBoundedAndHoldsNoFreeText() {
+        val r = report(UnitProbeFixture().apiLevel(29).lowRam(true))
+        val a = UnitSummary.of(r, registry, true)
+        assertEquals(a, UnitSummary.of(r, registry, true))
+        assertTrue(a.features.size <= UnitSummary.MAX_ITEMS)
+        assertEquals(registry.features.map { it.id }, a.features.map { it.featureId })
+        assertTrue(a.features.any { it.source == FeatureSource.PLUGIN })
+        assertFalse(a.toString().contains("Shows your music"))
+        assertFalse(a.toString().contains("SECRET"))
+        assertEquals(4, a.unavailable.size)
+    }
+}
