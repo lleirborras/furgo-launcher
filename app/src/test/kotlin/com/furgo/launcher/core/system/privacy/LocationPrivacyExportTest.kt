@@ -140,6 +140,27 @@ class LocationPrivacyExportTest {
     }
 
     @Test
+    fun marksAndFillersInsideAVinOrEmailDoNotHideIt() {
+        val vins = listOf(
+            "1HG${u(0x0334)}CM82633A004352", "1HG${u(0xFE0F)}CM82633A004352", "1HG${u(0x034F)}CM82633A004352",
+            "WVWZZ${u(0x0332)}Z1JZXW000001", "1HGH${u(0x0301)}M82633A004352", "1HG${u(0xE0100)}CM82633A004352",
+        )
+        for (v in vins) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
+            assertFalse(v + " in:\n" + text, text.contains("82633") || text.contains("000001"))
+        }
+        val mail = UnitCheckExport.text(report, withSection(UnitCheckLine("M", "jo${u(0x0334)}hn.doe@example.com")))
+        assertFalse(mail, mail.contains("doe") || mail.contains("example"))
+    }
+
+    @Test
+    fun aLabelWithTheLocationLetterRunInsideAWordIsAlsoDropped() {
+        val text = UnitCheckExport.text(report, withSection(UnitCheckLine("Allocation", "x"), UnitCheckLine("Keep", "y")))
+        assertFalse(text, text.contains("Allocation"))
+        assertTrue(text, text.contains("Keep: y\n"))
+    }
+
+    @Test
     fun hostileLongCoreAndSectionValuesFinish() {
         val text = UnitCheckExport.text(
             report,

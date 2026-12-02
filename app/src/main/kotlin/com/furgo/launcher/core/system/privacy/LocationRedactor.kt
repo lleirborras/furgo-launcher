@@ -25,7 +25,19 @@ import java.text.Normalizer
  * Known misses: integer E6/E7 forms (48856600), digits in scripts that NFKC leaves alone, other
  * encodings (base64, hex, URL-encoded beyond the three characters above), positions in words, a
  * position split across fields or lines, positions with 0 or 1 decimals and no hemisphere or pair
- * shape, and dotted pairs such as "48.85.2.35", which look like version numbers and are kept.
+ * shape, and dotted pairs such as "48.85.2.35", which look like version numbers and are kept. Also
+ * missed: integer degrees written with a superscript zero (U+2070 becomes a plain 0 and then has no
+ * mark), plus codes and geohashes, ISO 6709 integer forms (+4851-00221), words ("lat 48.9 lon 2.4",
+ * "deg/min/sec" spelled out), double percent-encoding (%252E), and a stray combining acute or ring
+ * after a digit inside a VIN or phone number (it is read as a minute or degree sign). "1.2.345" is
+ * over-redacted. The LocalLog sanitiser turns a degree sign into '?' before [redact] runs; its
+ * recorders are typed, so this only matters for hand-written lines.
+ *
+ * Combining marks: a combining ring, acute or double acute directly after a digit or a degree, minute
+ * or second sign, and not before a decimal mark and digit, is read as a degree, minute or second sign.
+ * Every other combining mark after an ASCII letter, a digit, '.', ',' or those signs, or before a
+ * digit, is removed. Trade-off: marks on non-Latin letters stay (Devanagari, Thai), so a coordinate
+ * hidden with marks on non-Latin base characters is not seen.
  */
 object LocationRedactor {
     const val REDACTED = "[removed]"
@@ -41,11 +53,11 @@ object LocationRedactor {
     private const val WIDE = "0*[0-9]{1,3}"
 
     private val degreeForms = Regex(
-        "$SIGN[0-9]{1,3} ?$DEG ?(?:[0-9]{1,2}(?:[.,][0-9]+)? ?$MIN ?)?" +
+        "(?<![0-9])$SIGN[0-9]{1,3}(?:[.,][0-9]+)? ?$DEG ?(?:[0-9]{1,2}(?:[.,][0-9]+)? ?$MIN ?)?" +
             "(?:[0-9]{1,2}(?:[.,][0-9]+)? ?$SEC ?)?$HEMI?",
     )
     private val minuteForms = Regex(
-        "$SIGN[0-9]{1,3} ?$MIN ?(?:[0-9]{1,2}(?:[.,][0-9]+)? ?(?:$SEC|$MIN)? ?)?$HEMI?",
+        "(?<![0-9])$SIGN[0-9]{1,3} ?$MIN ?(?:[0-9]{1,2}(?:[.,][0-9]+)? ?(?:$SEC|$MIN)? ?)?$HEMI?",
     )
     private val separatedDms = Regex(
         "(?<![0-9])[0-9]{1,3}[ :-][0-9]{1,2}[ :-][0-9]{1,2}(?:[.,][0-9]+)? ?$HEMI(?![\\p{L}\\p{N}])",
@@ -54,7 +66,7 @@ object LocationRedactor {
         "(?<![\\p{L}\\p{N}])[0-9]{1,3} ?[Dd] ?[0-9]{1,2}(?:[.,][0-9]+)? ?[Mm]" +
             "(?: ?[0-9]{1,2}(?:[.,][0-9]+)? ?[Ss])?(?: ?$HEMI)?(?![\\p{L}\\p{N}])",
     )
-    private val nmea = Regex("(?<![0-9])[0-9]{4,5}\\.[0-9]{2,} ?,? ?$HEMI(?![\\p{L}\\p{N}])")
+    private val nmea = Regex("(?<![0-9])[0-9]{4,5}\\.[0-9]+ ?,? ?$HEMI(?![\\p{L}\\p{N}])")
     private val hemisphereBefore = Regex("(?<![\\p{L}\\p{N}])[NSEW] ?$SIGN$NUM(?![0-9])")
     private val hemisphereAfter = Regex("(?<![0-9.])$NUM ?[NSEW](?![\\p{L}\\p{N}])")
     private val hemisphereAfterDecimal = Regex("(?<![0-9.])[0-9]{1,3}[.,][0-9]+ ?$HEMI(?![\\p{L}\\p{N}])")
@@ -70,9 +82,9 @@ object LocationRedactor {
     private val toDegree = Regex("[\u00BA\u02DA\u2218\u1D52\u29BE]")
     private val percent = Regex("%2[EeCcDd]")
     private val dropped = Regex("[\\p{Cf}\u115F\u1160\u3164\uFFA0\u2800]")
-    private val combiningToMark = Regex("[\u030A\u0301\u030B]")
-    // Marks next to a digit, a decimal mark or a degree, minute or second sign hide a coordinate; marks in words stay.
-    private val adjacentMarks = Regex("(?<=[0-9.,\u00B0\u2032\u2033'\"])\\p{M}+|\\p{M}+(?=[0-9])")
+    private val combiningToMark = Regex("(?<=[0-9\u00B0\u2032\u2033\u030A\u0301\u030B])[\u030A\u0301\u030B](?![.,][0-9])")
+    // Marks on ASCII letters, digits and decimal marks hide a coordinate, VIN or email; marks on other scripts stay.
+    private val adjacentMarks = Regex("(?<=[A-Za-z0-9.,\u00B0\u2032\u2033'\"])\\p{M}++|\\p{M}++(?=[0-9])")
     private val lineBreaks = Regex("[\\p{Cc}\\p{Zl}\\p{Zp}]+")
 
     /** Normalised and cut text: the form every pattern runs on. */

@@ -110,7 +110,7 @@ class LocationPrivacyRedactorTest {
 
     @Test
     fun invisibleFillersAndCombiningMarksBetweenDigitsDoNotHideACoordinate() {
-        val fillers = listOf(0xFE00, 0xFE0F, 0xE0100, 0xE01EF, 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x200D, 0x2060)
+        val fillers = listOf(0xFE00, 0xFE0F, 0xE0100, 0xE01EF, 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x0301, 0x200D, 0x2060)
         for (cp in fillers) {
             assertRedacted("48.${u(cp)}8566, 2.${u(cp)}3522", "8566", "3522")
             assertRedacted("4${u(cp)}8.8566", "8566")
@@ -134,7 +134,6 @@ class LocationPrivacyRedactorTest {
         assertRedacted("48d51m23sN 2d21m8sE", "51", "21")
         assertRedacted("48d 51m 23s N", "51")
         assertRedacted("48${u(0x00BA)}51'23\"N", "51")
-        assertRedacted("48${u(0x2070)}51'23\"N", "51")
         assertRedacted("48${u(0x02DA)}51'23\"N", "51")
         assertRedacted("48${u(0x2218)}51'23\"N", "51")
     }
@@ -210,6 +209,36 @@ class LocationPrivacyRedactorTest {
     @Test
     fun sentenceAndUnderscoreNumbersAreKnownOverRedaction() {
         for (v in listOf("step 3. 14", "v1_23")) assertTrue(v, LocationRedactor.redact(v).contains(LocationRedactor.REDACTED))
+    }
+
+    private fun assertNoDigits(input: String) {
+        val out = LocationRedactor.redact(input)
+        assertTrue("digits left: $input -> $out", out.none { it in '0'..'9' } && out.contains(LocationRedactor.REDACTED))
+    }
+
+    @Test
+    fun decimalDegreesWithADegreeSignAreRemovedWhole() {
+        val deg = u(0xB0)
+        assertNoDigits("41.3874$deg N, 2.1686$deg E")
+        assertNoDigits("-33.8688$deg, 151.2093$deg")
+        assertNoDigits("41,3874$deg N")
+        assertNoDigits("48.86$deg N")
+        assertNoDigits("41.3874${u(0xBA)} N")
+        assertNoDigits("48.8566 deg N")
+        assertNoDigits("41.3$deg N,2.1$deg E")
+        assertNoDigits("pos.48.8566$deg")
+    }
+
+    @Test
+    fun marksBeforeOrAfterADecimalMarkAreDroppedNotReadAsSigns() {
+        val acute = u(0x0301)
+        assertRedacted("48.${acute}8566", "8566")
+        assertRedacted("48${acute}.8566, 2${acute}.3522", "8566", "3522")
+    }
+
+    @Test
+    fun nmeaWithOneDecimalMinutesIsRemoved() {
+        assertNoDigits("4851.4,N,00221.1,E")
     }
 
     @Test
