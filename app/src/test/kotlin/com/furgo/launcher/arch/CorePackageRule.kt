@@ -5,7 +5,7 @@ import java.io.File
 import java.util.zip.ZipFile
 
 /**
- * This comment is the reference for the guard (ADR-0003 point 7 and architecture.md section 3 say less: see docs/dev-setup.md).
+ * ADR-0003 point 7 is the reference for the rule; this comment describes the mechanics and known gaps.
  *
  * `com.furgo.launcher.core.*` depends on nothing Android and on nothing outside `core` (`ui` and `platform` depend on
  * `core`, never the reverse). Core may reference `java`, `javax`, `kotlin`, `kotlinx`, the `org.jetbrains.annotations` that
@@ -63,7 +63,9 @@ import java.util.zip.ZipFile
  * classes as `classes.jar`) are scanned as a dependency, not recognised as first-party, so the variant scans (directories)
  * are the authority; `INVISIBLE_` written so that the text never appears (a name built at run time by a plugin) is not
  * seen in source, the relocation check on `pn` is the backstop; Type annotations are not read; a dependency class's own
- * string constants are not checked.
+ * string constants are not checked; dependency classes are checked against the named platform packages only, not against
+ * "any non-allowed package" (transitively); classes from other first-party modules (`:vehicle-obd`, `:plugin-sdk`) arrive
+ * as jars and are treated as dependencies, so a `kotlinx.*` bridge class there is not caught as first-party.
  */
 object CorePackageRule {
     const val CORE_PACKAGE = "com.furgo.launcher.core"

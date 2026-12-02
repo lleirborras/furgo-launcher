@@ -159,7 +159,7 @@ A home that shows media, navigation entry, and time at a glance and puts the fiv
 6. Fewer widgets while driving (REQ-UX-147): icon-only cells keep bounds (REQ-UX-025) but leave empty-looking space; reflow with the hysteresis of REQ-SYS-122 would use space better and conflicts with REQ-UX-025. Analyst and architect to choose.
 7. REQ-VEH-116 (last value kept while `stale`) conflicts with REQ-UX-148 and REQ-UX-222 ("--" when stale). Vehicle spec owner to align.
 8. 800x480 is not in the reference sizes of tokens.md section 2, yet REQ-UX-149 names it; the compact rail (REQ-UX-101) at that size leaves about 600 dp for one column plus the centre slot, untested on paper. Architect and designer.
-9. Label sizes (24 sp or 32 sp for dock links, widget captions, slot titles) are an open item for the architect: see design-language.md open question 8. Not resolved here.
+9. Closed 2026-12-02 (architect): dock links, widget captions and the centre slot's app name are secondary text, 24 sp; card titles and text-only button labels are primary, 32 sp (REQ-UX-005, design-language.md open question 8).
 10. Hosted-app specifics of the centre slot (focus, input routing, audio, parked-state video behaviour) wait for spike #296 (T-300). The restricted-state rule is already fixed (REQ-UX-153).
 11. Driving-use declarations of hosted widgets and plugin widgets are untrusted until the plugin spec defines verification (REQ-UX-027, REQ-UX-147, REQ-PLUG-016, REQ-PLUG-105); plugin spec owner.
 

@@ -426,6 +426,7 @@ These requirement IDs are verified by issues whose `spec` is another file, so th
 | REQ-UX-215 (per-app language) | Deferred 2026-11-30 to match `shell-and-first-run.md`; architect has not chosen the mechanism |
 | REQ-UX-216 (RTL mirroring, Arabic and Hebrew glyphs) | SHOULD; waits for an owner or market decision that names an RTL locale |
 | REQ-CORE-087 (jank advisor) | Now COULD; T-170 stays in M5 but is scheduled after the MUST and SHOULD work |
+| REQ-SYS-223 (identifier redaction in diagnostics exports) | Added 2026-12-02. The unit check export already redacts; the local log export and the shared sample test still need an issue |
 
 ## Decisions to record in PLAN.md (analyst; this run could not write PLAN.md)
 

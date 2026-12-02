@@ -1,6 +1,6 @@
 # 0003: Language, build baseline and module layout
 
-Status: accepted by the owner 2026-11-30 (`docs/specs/decisions-needed.md` HD-02 minSdk 26, HD-03 accept this ADR). The owner confirmed applicationId `com.furgo.launcher` (HD-01) and targetSdk 35 with compileSdk 36 on 2026-11-30.
+Status: accepted by the owner 2026-11-30 (`docs/specs/decisions-needed.md` HD-02 minSdk 26, HD-03 accept this ADR). The owner confirmed applicationId `com.furgo.launcher` (HD-01) and targetSdk 35 with compileSdk 36 on 2026-11-30. Point 7 amended 2026-12-02 (issue #293); the amendment tightens the package rule, status unchanged.
 
 Context: The bootstrap issue (T-001, `docs/workflow/implementation-workflow.md` section 14) and every draft issue assume a Gradle build with a `:app` module and `:app:testDebugUnitTest`. Overnight issues are only eligible when they run as plain JVM tests with no unsettled stack choice (`docs/workflow/issue-schema.md`). The drafts already name `:app`, `:vehicle-obd` and `plugin-sdk`. Cold start happens at most ignitions (`docs/research/performance-low-end-android.md` 3.9 item 7, `unverified`), so build choices that add startup work (reflection, annotation-processed DI graphs) carry a cost on every drive.
 
@@ -37,7 +37,16 @@ Decision:
 | `:benchmark` | Android test module (`com.android.test`) | Macrobenchmarks and Baseline Profile generation (ADR-0016; artifacts in ADR-0012) | run on a device only |
 | `samples/` | Separate Gradle build | One sample plugin per type, consuming the published `:plugin-sdk` (REQ-ENG-052) | its own `test` tasks |
 
-7. Package rule inside `:app` (root package = applicationId, `com.furgo.launcher`): `…core.<domain>` packages, listed in `docs/specs/architecture.md` section 3, contain no `android.*` or `androidx.*` imports and hold all decision logic; `…platform.<domain>` packages wrap framework APIs behind the interfaces in `core`; `…ui.<screen>` packages hold toolkit code once ADR-0002 is accepted. A JVM test in `:app` scans `core` sources and fails on an Android import. This keeps the logic testable by `:app:testDebugUnitTest` without Robolectric, which is what overnight issues need, while keeping the draft verify commands unchanged.
+7. Package rule inside `:app` (root package = applicationId, `com.furgo.launcher`). Amended 2026-12-02 (issue #293): the amendment tightens the rule, it does not loosen it, and the status stays accepted. This point is the reference for the rule; the guard test enforces it.
+   - `…core.<domain>` packages, listed in `docs/specs/architecture.md` section 3, hold all decision logic. `…platform.<domain>` packages wrap framework APIs behind the interfaces in `core`. `…ui.<screen>` packages hold toolkit code once ADR-0002 is accepted.
+   - Allowed in `core` main code: `java`, `javax`, `kotlin`, `kotlinx`, and `core` itself. A `javax`, `kotlin` or `kotlinx` class must come from the JDK runtime or `kotlin-stdlib`, or from a dependency jar that references none of the platform packages named below and whose `java`, `javax`, `kotlin` and `kotlinx` references pass the same test.
+   - `org.jetbrains.annotations` is allowed in compiled classes only, because the Kotlin compiler writes it there. Core sources do not import it.
+   - Denied in `core`, by name and by origin: `android`, `androidx`, `dalvik`, `com.android`, `org.json`, `org.xmlpull`, `org.apache.http`, `javax.microedition` and `kotlinx.coroutines.android`; any other package not listed as allowed; and any first-party class outside `core`. First-party means every class compiled by any project module, whatever its package, which includes `BuildConfig` and `R`.
+   - Test classes in core packages may also use JUnit and Hamcrest. Those two are allowed in test sources only, never in main code; the class scan enforces this, the source scan does not read test sources. Test classes in core packages are otherwise held to the same rule, so they use no Robolectric and no mocking library.
+   - Before this amendment the point named only `android.*` and `androidx.*` imports; the guard already enforced the wider rule above.
+   - A JVM test in `:app` (`CorePackageRuleTest`) scans `core` sources and the compiled classes of every variant and fails on any violation. Mechanics and known gaps are in the KDoc of `CorePackageRule` and in `docs/dev-setup.md` "Core package import guard"; they implement this point and do not widen it.
+   - Known gaps where the guard is weaker than this point, accepted until the guard covers them: dependency classes are checked against the named platform packages only, not against "any non-allowed package" (transitively); classes from other first-party modules (`:vehicle-obd`, `:plugin-sdk`) arrive as jars and are treated as dependencies, so a `kotlinx.*` bridge class there is not caught as first-party.
+   - Reason: this keeps the logic testable by `:app:testDebugUnitTest` without Robolectric, which is what overnight issues need, while keeping the draft verify commands unchanged.
 8. Test stack: JUnit 4, kotlinx-coroutines-test, Robolectric for `platform` adapter tests, AndroidX Test for instrumented tests on the CI API 29 emulator (artifacts in ADR-0012).
 
 Alternatives:
@@ -47,5 +56,5 @@ Alternatives:
 
 Consequences:
 - Easier: the drafts run as written; overnight JVM issues need only this ADR, ADR-0012 and, for state code, ADR-0011.
-- Harder: the Android-free rule in `core` is enforced by a source scan, not the compiler. Manual wiring must stay lazy, or startup grows.
+- Harder: the package rule of point 7 is enforced by a JVM test that scans sources and compiled classes, not by the compiler; that test has known gaps (listed in `docs/dev-setup.md`). Manual wiring must stay lazy, or startup grows.
 - Needs: T-001 creates `:app` only; other modules are created by the first issue that needs them.

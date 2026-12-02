@@ -87,6 +87,15 @@ com.moengage
 com.iterable
 com.pushwoosh
 
+# China-market push, analytics and map telemetry
+com.umeng
+com.tencent.bugly
+cn.jiguang
+com.baidu.mobstat
+com.getui
+com.mapbox.mapboxsdk:mapbox-android-telemetry
+com.mapbox.common
+
 # Remote crash, error and performance reporting
 io.sentry
 com.bugsnag

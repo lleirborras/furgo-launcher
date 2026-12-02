@@ -6,7 +6,12 @@ import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ModuleComponentSelector
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.repositories.FlatDirectoryArtifactRepository
+import org.gradle.api.artifacts.repositories.IvyArtifactRepository
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.api.artifacts.repositories.UrlArtifactRepository
+import org.gradle.api.internal.artifacts.repositories.ResolutionAwareRepository
+import org.gradle.api.internal.artifacts.repositories.descriptor.IvyRepositoryDescriptor
+import org.gradle.api.internal.artifacts.repositories.resolver.ResourcePattern
 import org.gradle.api.initialization.Settings
 
 class DenyRule(val group: String, val artifact: String?) {
@@ -74,7 +79,14 @@ tasks.register("checkDependencyDenylist") {
                 ).distinctBy { System.identityHashCode(it.second) }
         val violations = sortedSetOf<String>()
         // A flat directory repository has no coordinates, so nothing it serves can be checked. Project and buildscript repositories
-        // also refuse file: URLs (maven, ivy, mavenLocal): local files bypass the checksum and metadata rules. Settings repositories may use file: URLs.
+        // also refuse local files (maven, ivy, mavenLocal): they bypass the checksum and metadata rules. That covers the repository url,
+        // maven artifactUrls and every ivy artifact/metadata pattern. Settings repositories may use file: URLs.
+        fun isLocalLocation(location: String): Boolean {
+            val head = location.trim().substringBefore('[').substringBefore('(')
+            val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(head)?.groupValues?.get(1)
+            // No scheme, "file", or a one-letter scheme (a Windows drive) all mean a path on this machine.
+            return scheme == null || scheme.length == 1 || scheme.equals("file", ignoreCase = true)
+        }
         mapOf(
             "settings pluginManagement" to (settings.pluginManagement.repositories to false),
             "settings dependencyResolutionManagement" to (settings.dependencyResolutionManagement.repositories to false),
@@ -86,20 +98,32 @@ tasks.register("checkDependencyDenylist") {
             val (repos, refuseFileUrls) = entry
             repos.forEach { r ->
                 if (r is FlatDirectoryArtifactRepository) violations += "$where: declares flatDir repository '${r.name}', which cannot be checked"
-                if (refuseFileUrls && r is UrlArtifactRepository && r.url.scheme.equals("file", ignoreCase = true)) {
-                    violations += "$where: declares file: repository '${r.name}' (${r.url}), which cannot be checked"
+                if (!refuseFileUrls) return@forEach
+                fun local(what: String, location: String) {
+                    violations += "$where: declares file: repository '${r.name}' ($what $location), which cannot be checked"
+                }
+                if (r is UrlArtifactRepository && r.url != null && r.url.scheme.equals("file", ignoreCase = true)) local("url", r.url.toString())
+                if (r is MavenArtifactRepository) r.artifactUrls.filter { isLocalLocation(it.toString()) }.forEach { local("artifactUrl", it.toString()) }
+                if (r is IvyArtifactRepository) {
+                    // Ivy has no public getter for its patterns; the internal descriptor lists the ones in effect (url + layout + artifactPattern/ivyPattern).
+                    val d = (r as? ResolutionAwareRepository)?.descriptor as? IvyRepositoryDescriptor
+                    if (d == null) violations += "$where: ivy repository '${r.name}' patterns cannot be read, so cannot be checked"
+                    else listOf("getArtifactResources", "getMetadataResources").flatMap { getter ->
+                        // Reflection: the lists are Guava types, which the script classpath does not expose.
+                        (IvyRepositoryDescriptor::class.java.getMethod(getter).invoke(d) as Iterable<*>).map { (it as ResourcePattern).pattern }
+                    }.filter(::isLocalLocation).forEach { local("pattern", it) }
                 }
             }
         }
         val trustedRoots: List<java.nio.file.Path> = run {
             val props = java.util.Properties()
             File(denylistRootDir, "local.properties").takeIf { it.isFile }?.inputStream()?.use { props.load(it) }
-            // The one SDK directory AGP uses (sdk.dir, then ANDROID_HOME, then ANDROID_SDK_ROOT), and only its platforms/ folder: android.jar and
-            // core-for-system-modules.jar live there; extras/ (Play services, Google Repository) must not be trusted.
+            // The one SDK directory AGP uses (sdk.dir, then ANDROID_HOME, then ANDROID_SDK_ROOT; AGP 9.5.3 reads all three and fails when the
+            // environment ones differ), and only its platforms/ folder: android.jar and core-for-system-modules.jar live there; extras/ (Play
+            // services, Google Repository) must not be trusted. A relative path is taken from the root project, as AGP does. No JDK path is trusted.
             val sdk = listOf(props.getProperty("sdk.dir"), System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT")).firstOrNull { !it.isNullOrBlank() }
-            // The JDK home is trusted only when the nested-test fixture sets this property.
-            val jdk = if (System.getProperty("denylist.trustJavaHome") == "true") System.getProperty("java.home") else null
-            listOfNotNull(sdk?.let { File(it, "platforms").path }, jdk).map { File(it).canonicalFile.toPath() }
+            listOfNotNull(sdk?.let { File(it.trim()).let { f -> if (f.isAbsolute) f else File(denylistRootDir, it.trim()) } }?.let { File(it, "platforms") })
+                .map { it.canonicalFile.toPath() }
         }
         fun outsideTrustedRoots(f: File) = trustedRoots.none { f.canonicalFile.toPath().startsWith(it) }
         // Only a project configuration with an exempt name is exempt; same-named buildscript or settings configurations are not.

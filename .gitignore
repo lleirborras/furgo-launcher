@@ -15,3 +15,6 @@ scripts/overnight/state/
 STOP
 .kotlin/
 .cxx/
+
+# local adb probe output (adb-unit-probe.sh)
+adb-probe-out/
