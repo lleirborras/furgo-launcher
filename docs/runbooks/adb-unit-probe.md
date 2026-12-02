@@ -16,7 +16,7 @@ Who does what: the assistant cannot touch the unit. You run the commands and pas
 1. On the unit: Settings, About, tap "Build number" 7 times to turn on Developer options. The menu name differs by firmware. If the unit hides it, look for a "Developer options" entry in the factory or vendor settings.
 2. Developer options: turn on "USB debugging".
 3. Connect your Mac to the unit with a USB data cable (a charge-only cable will not work). Use the unit's USB port that is wired for data. Some units use a second port or a hidden switch for "device mode"; check the unit's manual.
-4. When the unit shows "Allow USB debugging?", tap Allow (tick "Always allow" if you like).
+4. When the unit shows "Allow USB debugging?", tap Allow. Do not tick "Always allow"; the cleanup section at the end removes the authorisation anyway.
 5. Install adb on the Mac if `adb version` prints "command not found": `brew install --cask android-platform-tools`.
 6. Only one Android device or emulator may be connected. `adb get-state` must print `device`.
 
@@ -40,7 +40,7 @@ If you want another folder, pass it as the argument: `bash scripts/adb-unit-prob
 
 ### What the script reads
 
-Named system properties (model, SoC platform, Android version, low-RAM flag), `wm size`, `wm density`, the first lines of `/proc/meminfo`, a summary of `/proc/cpuinfo`, summary lines of `dumpsys display` and `dumpsys window displays`, package counts, whether a short list of map, YouTube, VLC, Spotify and NewPipe packages are installed (by exact package name), three flags from `dumpsys package` for those apps (`resizeableActivity`, `supportsPictureInPicture`, `allowEmbedded`; a missing line means the app does not declare it), and five window-related global settings (`development_settings_enabled`, `enable_freeform_support`, `force_resizable_activities`, `enable_non_resizable_multi_window`, `overlay_display_devices`).
+Named system properties (model, SoC platform, Android version, low-RAM flag), `wm size`, `wm density`, the first lines of `/proc/meminfo`, a summary of `/proc/cpuinfo`, summary lines of `dumpsys display` and `dumpsys window displays`, package counts, whether 14 named packages are installed (by exact package name: ten map apps, YouTube, VLC, Spotify and NewPipe; the list is at the top of the script), the app-level resize mode from `dumpsys package` for those that are installed (`PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_*`; picture-in-picture support and `allowEmbedded` are not observable with adb on Android 10, so they are not collected, and no line means the flag is not printed, not that the app lacks it), and five window-related global settings (`development_settings_enabled`, `enable_freeform_support`, `force_resizable_activities`, `enable_non_resizable_multi_window`, `overlay_display_devices`).
 
 ### What it does not read
 
@@ -69,8 +69,10 @@ Notation used below:
 - `PKG` is an app package from the Part 1 output, for example `org.videolan.vlc`. `PKG_MAP` is the map app's package, `COMP_MAP` its `COMP`, and `COMP_OTHER` the `COMP` of the second app.
 - `COMP` is the app's start screen, written `package/activity`. Find it with:
   `adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER PKG`
-  The last line printed is `COMP`. If that command fails, start the app with `adb shell monkey -p PKG -c android.intent.category.LAUNCHER 1` instead (**[window state only]**) and leave out the `-n COMP` part below.
-- Undo for any app window you opened: `adb shell input keyevent KEYCODE_HOME`, then `adb shell am force-stop PKG`. If the unit looks stuck, use the unit's own Home or Back key. If the unit stops responding to touch, power-cycle it with its normal power button; nothing here is persistent.
+  The last line printed is `COMP`. If that command fails, start the app with `adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p PKG` instead (**[window state only]**) and leave out the `-n COMP` part below.
+- Undo for any app window you opened: `adb shell input keyevent KEYCODE_HOME`, then `adb shell am force-stop PKG`. Note that `am force-stop` also stops the app's background work (music playback, navigation, downloads), not only its window. If the unit looks stuck, use the unit's own Home or Back key, or its normal power button. The one step that changes a saved setting is the optional last step of Way 1, which has its own undo.
+- Before the window and activity dumps, close unrelated apps (Home, then swipe them away or `am force-stop` them). The dumps list every app that is on screen or recent, including package names you may not want to share.
+- Before pasting any dump into the chat, filter it: `... | grep -v -i -E 'uniqueid|serial|imei|mac|ssid|account|email'`, or read it and delete such lines yourself. The commands below do not add that filter, to stay short; add it.
 - Do the checks with the car parked and the engine off or the unit on a bench.
 
 Before any step: record what the unit offers, **[read-only]**:
@@ -78,24 +80,27 @@ Before any step: record what the unit offers, **[read-only]**:
 ```bash
 adb shell pm list features | grep -E 'freeform|picture_in_picture|secondary_displays|multi_window'
 adb shell dumpsys activity activities | grep -E 'mSupportsMultiWindow|mSupportsSplitScreenMultiWindow|mSupportsFreeformWindowManagement|mSupportsPictureInPicture'
-adb shell dumpsys display | grep -E 'mDisplayId|FLAG_'
+adb shell dumpsys display | grep -o -E 'mDisplayId=[0-9]+' | sort -u
 ```
 
-Report the lines. Missing lines are an answer too ("not shown").
+Report the lines. A missing line means the firmware did not print that line, which is not proof that the feature is unsupported; say "not shown" and do not guess.
 
 ### Way 1: embed the app in the launcher (virtual display, ActivityView style, `setLaunchDisplayId`)
 
 Embedding itself (`ActivityView` or `TaskEmbedder`) needs a test app, which is the work of #296 and is not an adb step. What you can check by hand is whether the unit can run an activity on a second display at all, because every embedding method needs that.
 
-1. **[read-only]** Look at the feature and display lines from "Before any step". Report whether `android.software.activities_on_secondary_displays` is listed and how many `mDisplayId=` entries `dumpsys display` shows.
-2. **[display setting]** Read the current value first and write it down: `adb shell settings get global overlay_display_devices` (`null` means unset). Then create a simulated second display:
-   `adb shell settings put global overlay_display_devices 1280x720/160`
-3. **[read-only]** Check that a second display appeared: `adb shell dumpsys display | grep mDisplayId`. Report whether `mDisplayId=1` (or higher) shows up and whether a small window appears on the unit's screen.
-4. **[window state only]** Start an app on that display: `adb shell am start --display 1 -n COMP` (use the id from step 3). Report: did it open on the second display, did it show nothing, or did it print an error. Copy the error line.
-5. **[read-only]** If it opened, check frame timing for the map app: `adb shell dumpsys gfxinfo PKG | grep -E 'Total frames|Janky|90th|95th|99th'`. Report the lines.
-6. Undo. **[window state only]** `adb shell am force-stop PKG`. **[display setting]** If step 2 printed `null`, run `adb shell settings delete global overlay_display_devices`; otherwise put the written-down value back with `adb shell settings put global overlay_display_devices "<old value>"`. Check with `adb shell settings get global overlay_display_devices`. If the unit misbehaves after this, a normal restart from the unit's own menu also clears the simulated display.
+1. **[read-only]** Look at the feature and display lines from "Before any step". Report whether `android.software.activities_on_secondary_displays` is listed and which `mDisplayId=` values `dumpsys display` shows.
+2. **[window state only]** Only if a second display id exists already, start an app on it: `adb shell am start --display 1 -n COMP` (use the id you saw). Report: did it open on that display, did it show nothing, or did it print an error. Copy the error line. Undo with `adb shell am force-stop PKG`.
+3. **[read-only]** If it opened, check frame timing for the map app: `adb shell dumpsys gfxinfo PKG | grep -E 'Total frames|Janky|90th|95th|99th'`. Report the lines.
+4. **OPTIONAL, do this last in Way 1, skip if unsure. [display setting, saved on the unit]** The firmware's "Simulate secondary displays" option creates a second display for testing. The setting is stored and survives a reboot until you remove it.
+   1. Read the current value and write it down exactly: `adb shell settings get global overlay_display_devices` (`null` means unset).
+   2. Create the display: `adb shell settings put global overlay_display_devices 1280x720/160`
+   3. Check: `adb shell dumpsys display | grep -o -E 'mDisplayId=[0-9]+' | sort -u`. Report whether id 1 or higher appears and whether a small window shows on the unit's screen.
+   4. Repeat step 2 of this way with the new id, and step 3 if it opened. Then `adb shell am force-stop PKG`.
+   5. **Undo (required).** If step 4.1 printed `null`: `adb shell settings delete global overlay_display_devices`. Otherwise put the old value back, quoted so that any `;` in it survives: `adb shell "settings put global overlay_display_devices '<old value>'"`. Check with `adb shell settings get global overlay_display_devices`; it must print what you wrote down in 4.1.
+   6. The same undo on the unit: Developer options, "Simulate secondary displays", choose "None".
 
-If step 2 is refused ("security exception" or no second display appears), report that line. It is the answer for this unit.
+If step 4.2 is refused ("security exception" or no second display appears), report that line. It is the answer for this unit.
 
 ### Way 2: split screen or freeform multi-window (`am start --windowingMode`)
 
@@ -133,3 +138,13 @@ Drawing the overlay itself needs the test app of #296. By hand you can check onl
 ### What to paste back
 
 For each of the four ways: works, partly works, or fails, the app type it was tried with, the command outputs requested above, and one line of what you saw on screen. Also note any step that you skipped and why. The assistant fills `docs/specs/test-plans/home-slot-hosting.md` from this; the recommendation there (embed, split, or full screen with overlay) follows the results. Whether the unit's firmware is system-signed is recorded only as information; no privileged build is made (HD-12 stays open).
+
+## Cleanup when you are done (you)
+
+Leave the unit as you found it.
+
+1. On the unit: Developer options, "Revoke USB debugging authorizations", confirm. This removes the Mac's saved approval, including any "Always allow".
+2. Turn "USB debugging" off.
+3. Turn Developer options off (the switch at the top of the Developer options screen). On some firmware this switch is the only way back to the normal settings menu.
+4. On the Mac: `adb kill-server`. Delete the probe output folder when the results are in the chat or the repository (`adb-probe-out/` is ignored by git, so it is never committed by accident).
+5. Confirm the simulated display is gone: Developer options, "Simulate secondary displays" shows "None" (skip if Developer options is already off and you never ran the optional step).

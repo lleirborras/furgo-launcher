@@ -2,7 +2,7 @@
 # Read-only probe of one connected Android head unit. Facts for HD-07 and hosting spike #296.
 # Usage: scripts/adb-unit-probe.sh [--dry-run] [OUT_DIR]     (default OUT_DIR: ./adb-probe-out)
 # Only reads: getprop (named keys), wm size/density, /proc/meminfo, /proc/cpuinfo,
-# dumpsys display/window, pm list packages (counts + named apps), dumpsys package (3 flags), settings get global.
+# dumpsys display/window, pm list packages (counts + named apps), dumpsys package (resize mode flag), settings get global.
 # It never installs, pushes, reboots, changes settings, takes screenshots or reads user data.
 set -u
 
@@ -69,11 +69,20 @@ probe() {
     printf '%s\n' "$cpu" | grep -E '^(Hardware|model name|CPU implementer|CPU part|CPU architecture)' | sort -u
   fi
 
-  section "dumpsys display (summary lines)" "grep -E 'real [0-9]+ x [0-9]+|density|fps|refreshRate|mDisplayId|FLAG_' | head -n 40"
-  adbsh dumpsys display | grep -E 'real [0-9]+ x [0-9]+|density|fps|refreshRate|mDisplayId|FLAG_' | head -n 40
+  # DisplayInfo lines also carry uniqueId, so only the numbers are extracted, host-side.
+  section "dumpsys display (summary values)" "sed: display ids, real WxH, density, fps (sort -u)"
+  if [ "$DRY" -eq 1 ]; then
+    adbsh dumpsys display
+  else
+    disp=$(adbsh dumpsys display)
+    printf '%s\n' "$disp" | grep -o -E 'mDisplayId=[0-9]+' | sort -u
+    printf '%s\n' "$disp" | sed -n -E 's/.*real ([0-9]+ x [0-9]+).*/real \1/p' | sort -u
+    printf '%s\n' "$disp" | sed -n -E 's/.*[ ,]density ([0-9]+).*/density \1/p' | sort -u
+    printf '%s\n' "$disp" | sed -n -E 's/.*[ ,]fps ([0-9.]+).*/fps \1/p' | sort -u
+  fi
 
-  section "dumpsys window displays (summary lines)" "grep -E 'Display: mDisplayId|init=|cur=|app=|freeform' | head -n 30"
-  adbsh dumpsys window displays | grep -E 'Display: mDisplayId|init=|cur=|app=|freeform' | head -n 30
+  section "dumpsys window displays (summary lines)" "grep -E '^ *Display: mDisplayId=[0-9]+|^ *init=[0-9]+x[0-9]+' | head -n 20"
+  adbsh dumpsys window displays | grep -E '^ *Display: mDisplayId=[0-9]+|^ *init=[0-9]+x[0-9]+' | head -n 20
 
   section "settings get global (window-related flags)" "none"
   for key in development_settings_enabled enable_freeform_support force_resizable_activities \
@@ -110,10 +119,11 @@ probe() {
     done
   fi
 
-  section "dumpsys package flags per installed named app" "grep -E 'resizeableActivity|supportsPictureInPicture|allowEmbedded' | sort -u | head -n 20"
+  # Android 10 prints only the app-level resize mode here; PiP and allowEmbedded are not observable via dumpsys package.
+  section "dumpsys package resize mode per installed named app" "grep -o 'PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_[A-Z_]*' | sort -u"
   for p in $installed; do
     if [ "$DRY" -eq 0 ]; then printf -- '-- %s\n' "$p"; fi
-    adbsh dumpsys package "$p" | grep -E 'resizeableActivity|supportsPictureInPicture|allowEmbedded' | sort -u | head -n 20
+    adbsh dumpsys package "$p" | grep -o 'PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_[A-Z_]*' | sort -u
   done
 }
 
@@ -137,13 +147,22 @@ fi
 
 mkdir -p "$OUT_DIR" || { echo "cannot create $OUT_DIR" >&2; exit 1; }
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-RAW="$OUT_DIR/.raw-$stamp.tmp"
+RAW=$(mktemp "${TMPDIR:-/tmp}/adb-probe-raw.XXXXXX") || { echo "cannot create temp file" >&2; exit 1; }
+trap 'rm -f "$RAW"' EXIT INT TERM
 OUT="$OUT_DIR/adb-probe-$stamp.txt"
+# Serial values only ever sit in memory; adb error text can contain one, so it is removed as a fixed string too.
+SER1=$(adb get-serialno 2>/dev/null)
+SER2="${ANDROID_SERIAL:-}"
 {
   echo "adb-unit-probe $stamp (read-only)"
   probe
 } > "$RAW" 2>&1
-grep -v -i -E 'serial|imei|meid|mac|ssid|bssid|account|email|uniqueid' "$RAW" > "$OUT"
-rm -f "$RAW"
+grep -v -i -E 'serial|imei|meid|mac|ssid|bssid|account|email|uniqueid' "$RAW" > "$OUT.tmp"
+for s in "$SER1" "$SER2"; do
+  case "$s" in ""|unknown) continue ;; esac
+  grep -v -F -- "$s" "$OUT.tmp" > "$OUT.tmp2"
+  mv "$OUT.tmp2" "$OUT.tmp"
+done
+mv "$OUT.tmp" "$OUT"
 echo "Done. Paste the contents of this file into the chat:"
 echo "$OUT"
