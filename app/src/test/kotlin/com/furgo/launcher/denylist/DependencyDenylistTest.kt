@@ -147,6 +147,34 @@ class DependencyDenylistTest {
         assertTrue(s.message("settings_flat_user"), s.message("settings_flat_user").contains("settings buildscript: declares flatDir repository"))
     }
 
+    @Test fun fileLocationsInIvyPatternsAndMavenArtifactUrlsFail() {
+        assertDenied("project_ivy_artifact_pattern_repo", "declares file: repository", "pattern file:/nonexistent/ivy")
+        assertDenied("project_ivy_ivy_pattern_repo", "declares file: repository", "pattern file:/nonexistent/ivy/[module]")
+        assertDenied("project_maven_artifact_url_repo", "declares file: repository", "artifactUrl file:/nonexistent/m2")
+        assertClean("project_remote_pattern_repos")
+    }
+
+    @Test fun chinaMarketAndTelemetryGroupsFail() {
+        newGroups.forEachIndexed { i, (g, a) -> assertDenied("new_group_$i", "$g:$a") }
+        assertClean("new_group_sibling")
+    }
+
+    @Test fun jdkHomeIsNeverTrustedForTheExemption() =
+        assertDenied("exempt_jdk_home", "androidJdkImage: exempt configuration declares file", "outside <sdk>/platforms")
+
+    @Test fun relativeSdkDirIsTakenFromTheRootProject() {
+        val r = sdkRelativeRun
+        assertTrue(r.output, r.passed("exempt_sdk_platforms"))
+        assertTrue(r.output, r.failed("exempt_sdk_extras"))
+    }
+
+    @Test fun sdkFromAndroidHomeAndAndroidSdkRootIsTrustedWhenThereIsNoSdkDir() {
+        listOf(sdkAndroidHomeRun, sdkAndroidSdkRootRun).forEach { r ->
+            assertTrue(r.output, r.passed("exempt_sdk_platforms"))
+            assertTrue(r.output, r.failed("exempt_sdk_extras"))
+        }
+    }
+
     @Test fun flatDirectoryModulesFail() = assertDenied("flat_dir", "without a group")
 
     @Test fun artifactsThatAreNeitherModuleNorProjectFail() =
@@ -222,6 +250,8 @@ class DependencyDenylistTest {
         listOf(
             "com.google.android.gms", "com.google.firebase", "com.google.gms", "io.appmetrica", "com.yandex.android:mobmetricalib*",
             "com.microsoft.clarity", "io.sentry", "com.bytedance.sdk", "net.hockeyapp.android",
+            "com.umeng", "com.tencent.bugly", "cn.jiguang", "com.baidu.mobstat", "com.getui",
+            "com.mapbox.mapboxsdk:mapbox-android-telemetry", "com.mapbox.common",
         ).forEach { assertTrue(it, it in entries) }
         assertEquals(entries.size, entries.toSet().size)
     }
@@ -241,7 +271,7 @@ class DependencyDenylistTest {
         private val denylistFile: String = System.getProperty("denylist.file").orEmpty()
         private val script: String = System.getProperty("denylist.script").orEmpty()
 
-        /** A file that exists inside the JDK home, which is a trusted root of the exemption (the nested build runs on the same JDK). */
+        /** A file inside the JDK home: never trusted, whatever property the nested build gets. */
         private val jdkFile: String = File(System.getProperty("java.home"), "release").path.replace('\\', '/')
 
         private const val DEFAULT = "\u0000default"
@@ -257,6 +287,12 @@ class DependencyDenylistTest {
         )
 
         private fun cleanWith(name: String, list: String) = P(name, """implementation("org.example:clean-lib:1.0")""", list = list)
+
+        /** China-market and telemetry groups added to the real list (issue 285 item 5): group, an artifact in it. */
+        private val newGroups = listOf(
+            "com.umeng" to "umsdk", "com.tencent.bugly" to "crashreport", "cn.jiguang" to "jpush", "com.baidu.mobstat" to "mtj-sdk",
+            "com.getui" to "push", "com.mapbox.mapboxsdk" to "mapbox-android-telemetry", "com.mapbox.common" to "common",
+        )
 
         private val projects = listOf(
             P("clean_project", """implementation("org.example:clean-lib:1.0")"""),
@@ -334,24 +370,44 @@ class DependencyDenylistTest {
                 "custom_config_files", """"customTool"(files("libs/local.jar"))""",
                 """configurations.create("customTool") { isCanBeResolved = true; isCanBeConsumed = false }""",
             ),
-            P("exempt_android_apis", """"androidApis"(files("$jdkFile"))""", """configurations.create("androidApis")"""),
-            P("exempt_jdk_image", """"androidJdkImage"(files("$jdkFile"))""", """configurations.create("androidJdkImage")"""),
+            P("exempt_android_apis", """"androidApis"(files("SDKDIR/platforms/android-1/android.jar"))""", """configurations.create("androidApis")"""),
+            P("exempt_jdk_image", """"androidJdkImage"(files("SDKDIR/platforms/android-1/android.jar"))""", """configurations.create("androidJdkImage")"""),
+            P("exempt_jdk_home", """"androidJdkImage"(files("$jdkFile"))""", """configurations.create("androidJdkImage")"""),
             P("exempt_sdk_platforms", """"androidApis"(files("SDKDIR/platforms/android-1/android.jar"))""", """configurations.create("androidApis")"""),
             P("exempt_sdk_extras", """"androidApis"(files("SDKDIR/extras/google/m2repository/play.jar"))""", """configurations.create("androidApis")"""),
             P("exempt_outside_sdk", """"androidApis"(files("libs/local.jar"))""", """configurations.create("androidApis")"""),
             P(
-                "exempt_extended", """"androidApis"(files("$jdkFile"))""",
+                "exempt_extended", """"androidApis"(files("SDKDIR/platforms/android-1/android.jar"))""",
                 """configurations.create("androidApis")
                 configurations.create("viaApis") { extendsFrom(configurations["androidApis"]) }""",
             ),
             P(
                 "exempt_buildscript_classpath", "",
-                head = """buildscript { dependencies { classpath(files("$jdkFile")) } }""",
+                head = """buildscript { dependencies { classpath(files("SDKDIR/platforms/android-1/android.jar")) } }""",
             ),
             P("project_flat_repo", "", """repositories { flatDir { dirs("../flat") } }"""),
             P(
                 "project_file_repo", "",
                 """repositories { maven { url = uri("file:///nonexistent/m2") }; ivy { url = uri("file:///nonexistent/ivy") } }""",
+            ),
+            P(
+                "project_ivy_artifact_pattern_repo", "",
+                """repositories { ivy { url = uri("https://example.invalid/ivy"); artifactPattern("file:///nonexistent/ivy/[artifact]-[revision].[ext]") } }""",
+            ),
+            P(
+                "project_ivy_ivy_pattern_repo", "",
+                """repositories { ivy { url = uri("https://example.invalid/ivy"); ivyPattern("/nonexistent/ivy/[module]-[revision].xml") } }""",
+            ),
+            P(
+                "project_maven_artifact_url_repo", "",
+                """repositories { maven { url = uri("https://example.invalid/m2"); artifactUrls("file:///nonexistent/m2") } }""",
+            ),
+            P(
+                "project_remote_pattern_repos", "",
+                """repositories {
+                    ivy { url = uri("https://example.invalid/ivy"); artifactPattern("https://example.invalid/a/[artifact].[ext]"); ivyPattern("https://example.invalid/i/[module].xml") }
+                    maven { url = uri("https://example.invalid/m2"); artifactUrls("https://example.invalid/more") }
+                }""",
             ),
             P("buildscript_flat_repo", "", head = """buildscript { repositories { flatDir { dirs("../flat") } } }"""),
             P(
@@ -365,6 +421,8 @@ class DependencyDenylistTest {
                     dependencies { classpath("com.google.firebase:firebase-analytics:1.0") }
                 }""",
             ),
+            P("new_group_sibling", """implementation("com.mapbox.mapboxsdk:mapbox-android-core:1.0")"""),
+            *newGroups.mapIndexed { i, (g, a) -> P("new_group_$i", """implementation("$g:$a:1.0")""") }.toTypedArray(),
             cleanWith("list_exact", "org.example:clean-lib"),
             cleanWith("list_glob", "org.example:clean-*"),
             cleanWith("list_other", "org.other"),
@@ -425,6 +483,8 @@ class DependencyDenylistTest {
             repo = File(dir, "repo")
             pom("org.example", "clean-lib")
             pom("org.example", "sibling-lib")
+            pom("com.mapbox.mapboxsdk", "mapbox-android-core")
+            newGroups.forEach { (g, a) -> pom(g, a) }
             pom("com.google.android.gms", "play-services-base")
             pom("com.google.android.gms.ads", "ads-lite")
             pom("com.google.firebase", "firebase-analytics")
@@ -456,6 +516,7 @@ class DependencyDenylistTest {
             settingsHead: String = "",
             settingsExtra: String = "",
             registerSettings: Boolean = true,
+            localProperties: String? = "sdk.dir=SDKDIR",
         ): File {
             val root = File(dir, "build").also { it.mkdirs() }
             writeRepo(dir)
@@ -464,6 +525,7 @@ class DependencyDenylistTest {
                 File(dir, "sdk/$it").also { f -> f.parentFile.mkdirs() }.let(::jar)
             }
             val sdkDir = path(File(dir, "sdk"))
+            localProperties?.let { File(root, "local.properties").writeText(it.replace("SDKDIR", sdkDir)) }
             File(dir, "flat").mkdirs()
             File(root, "flat").mkdirs()
             File(root, "flat/flatlib-1.0.jar").also { jar(it) }
@@ -521,30 +583,42 @@ class DependencyDenylistTest {
             return File(home)
         }
 
-        private fun runGradle(scratch: File, root: File): Run {
+        private fun runGradle(scratch: File, root: File, env: Map<String, String> = emptyMap()): Run {
             val windows = System.getProperty("os.name").lowercase().startsWith("windows")
             val launcher = File(gradleHome(), if (windows) "bin/gradle.bat" else "bin/gradle")
             check(launcher.isFile) { "Gradle launcher not found: $launcher" }
             val tmp = File(System.getProperty("denylist.tmpDir").orEmpty().ifBlank { scratch.path }).also { it.mkdirs() }
             val pb = ProcessBuilder(
                 launcher.path, "--no-daemon", "--offline", "--console=plain", "--continue",
+                // The removed JDK-trust switch must stay inert: exempt_jdk_home fails although it is set.
                 "-Ddenylist.trustJavaHome=true", "--gradle-user-home", File(tmp, "gradle-user-home").path,
                 "-p", root.path, "checkDependencyDenylist",
             ).redirectErrorStream(true)
             // Minimal environment: nothing from the developer's or CI's shell leaks into the nested build.
             pb.environment().clear()
             pb.environment()["JAVA_HOME"] = System.getProperty("java.home")
-            pb.environment()["ANDROID_HOME"] = File(scratch, "sdk").path
-            System.getenv("PATH")?.let { pb.environment()["PATH"] = it }
-            System.getenv("SystemRoot")?.let { pb.environment()["SystemRoot"] = it }
+            pb.environment().putAll(env)
+            // Gradle on Windows needs these; TEMP/TMP point at the scratch folder so nothing lands in the user's profile temp.
+            listOf("PATH", "SystemRoot", "USERPROFILE").forEach { n -> System.getenv(n)?.let { pb.environment()[n] = it } }
+            pb.environment()["TEMP"] = tmp.path
+            pb.environment()["TMP"] = tmp.path
             val log = File(scratch, "nested.log")
             pb.redirectOutput(log)
             val p = pb.start()
             if (!p.waitFor(10, TimeUnit.MINUTES)) {
+                killDescendants(p)
                 p.destroyForcibly()
                 error("nested Gradle timed out:\n${log.readText()}")
             }
             return Run(log.readText())
+        }
+
+        /** Gradle starts a launcher and a JVM; destroying only the launcher would leave the build running. Reflection: the unit-test classpath has no Java 9 API. */
+        private fun killDescendants(p: Process) {
+            val handleClass = Class.forName("java.lang.ProcessHandle")
+            val handle = Process::class.java.getMethod("toHandle").invoke(p)
+            val all = handleClass.getMethod("descendants").invoke(handle) as java.util.stream.Stream<*>
+            all.forEach { handleClass.getMethod("destroyForcibly").invoke(it) }
         }
 
         private fun nested(prefix: String, build: (File) -> File): Run {
@@ -600,6 +674,26 @@ class DependencyDenylistTest {
                 )
             }
         }
+
+        private val sdkProbes = listOf(
+            P("exempt_sdk_platforms", """"androidApis"(files("SDKDIR/platforms/android-1/android.jar"))""", """configurations.create("androidApis")"""),
+            P("exempt_sdk_extras", """"androidApis"(files("SDKDIR/extras/google/m2repository/play.jar"))""", """configurations.create("androidApis")"""),
+        )
+
+        private fun sdkRun(prefix: String, localProperties: String?, env: (File) -> Map<String, String>): Run {
+            val dir = Files.createTempDirectory(prefix).toFile()
+            try {
+                val root = writeBuild(dir, sdkProbes, withLibDenied = false, localProperties = localProperties)
+                return runGradle(dir, root, env(File(dir, "sdk")))
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+
+        /** sdk.dir written relative to the root project; the nested build starts in another working directory. */
+        val sdkRelativeRun: Run by lazy { sdkRun("denylist-sdk-rel", "sdk.dir=../sdk") { emptyMap() } }
+        val sdkAndroidHomeRun: Run by lazy { sdkRun("denylist-sdk-home", null) { mapOf("ANDROID_HOME" to path(it)) } }
+        val sdkAndroidSdkRootRun: Run by lazy { sdkRun("denylist-sdk-root", null) { mapOf("ANDROID_SDK_ROOT" to path(it)) } }
 
         val noSettingsRun: Run by lazy { settingsRun("denylist-nosettings", "no_settings_user", register = false) }
 

@@ -210,7 +210,7 @@ val denylistWiring = lazy {
     listOf("assembleDebug", "assembleRelease", "lint", "testDebugUnitTest").filter(::reachesCheck).joinToString(",")
 }.let { l -> provider { l.value } }
 // State of the check task itself, read when the task graph is ready: a disabled task, an onlyIf or a missing action keeps the edges above green.
-val denylistOnlyIfBaseline = tasks.register("denylistOnlyIfBaseline") { description = "No-op reference for DependencyDenylistTest; never runs." }.also { it.get() }
+val denylistOnlyIfBaseline = tasks.register("denylistOnlyIfBaseline") { description = "No-op reference for DependencyDenylistTest; never runs." }
 val denylistTaskState = lazy {
     val t = tasks.getByName("checkDependencyDenylist")
     // Gradle adds its own specs to every task's onlyIf, so compare with a freshly registered no-op task instead of testing for an empty spec.
