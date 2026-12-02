@@ -48,7 +48,7 @@ class UnitCheckPerfTest {
         assertEquals("1800 MHz", l["CPU 0 max frequency"])
         assertEquals("1200 MHz", l["CPU 1 max frequency"])
         assertEquals("light", l["Thermal status"])
-        assertEquals("0.46", l["Thermal headroom"])
+        assertEquals("46 %", l["Thermal headroom"])
     }
 
     @Test
@@ -153,9 +153,9 @@ class UnitCheckPerfTest {
         for (h in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, -0.1f, 10.1f, 1e30f)) {
             assertEquals("h=$h", UnitCheckPerf.NOT_AVAILABLE, lines(values(headroom = h))["Thermal headroom"])
         }
-        assertEquals("0.00", lines(values(headroom = 0f))["Thermal headroom"])
-        assertEquals("1.00", lines(values(headroom = 1f))["Thermal headroom"])
-        assertEquals("10.00", lines(values(headroom = 10f))["Thermal headroom"])
+        assertEquals("0 %", lines(values(headroom = 0f))["Thermal headroom"])
+        assertEquals("100 %", lines(values(headroom = 1f))["Thermal headroom"])
+        assertEquals("1000 %", lines(values(headroom = 10f))["Thermal headroom"])
     }
 
     @Test
@@ -187,10 +187,24 @@ class UnitCheckPerfTest {
                 "CPU 0 max frequency: 1800 MHz\n" +
                 "CPU 1 max frequency: 1200 MHz\n" +
                 "Thermal status: light\n" +
-                "Thermal headroom: 0.46\n",
+                "Thermal headroom: 46 %\n",
             tail,
         )
         assertFalse(text.contains(UnitCheckExport.REDACTED))
+    }
+
+    @Test
+    fun `no performance value is ever redacted whatever the reading`() {
+        val freqKhz = listOf("100000", "1234567", "1800000", "2208000", "6000000", "1111111", "2222222")
+        for (cpus in listOf(1, 2, 8, 33, 64)) for (mem in listOf(16, 128, 512, 1000, 2048)) for (status in 0..6) {
+            for (percent in 0..1000 step 7) {
+                val registry = UnitCheckRegistry()
+                val v = values(mem = mem, cpus = cpus, status = status, headroom = percent / 100f)
+                UnitCheckPerf.register(registry, { v }, freqs(*Array(cpus) { freqKhz[it % freqKhz.size] }))
+                val text = UnitCheckExport.text(report(), registry)
+                assertFalse("cpus=$cpus mem=$mem status=$status percent=$percent:\n$text", text.contains(UnitCheckExport.REDACTED))
+            }
+        }
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.furgo.launcher.core.system.unitcheck
 
+import com.furgo.launcher.core.system.privacy.LocationRedactor
+import com.furgo.launcher.core.system.privacy.RoundedLocation
 import java.text.Normalizer
 
 /** A titled block of lines that another domain adds to the unit check export. */
@@ -41,26 +43,39 @@ class UnitCheckRegistry {
  *
  * Redaction here is a backstop only. The real control is that producers pass typed values (numbers,
  * enums, booleans) and never free text from the vehicle, the user or an account. REQ-SYS-221 covers
- * stored location; no requirement yet covers identifier redaction in exports (spec follow-up).
+ * stored location (best-effort heuristic, see [LocationRedactor]); no requirement yet covers
+ * identifier redaction in exports (spec follow-up).
  */
 object UnitCheckExport {
     const val HEADER = "Unit check"
-    const val REDACTED = "[removed]"
+    const val REDACTED = LocationRedactor.REDACTED
+    const val LOCATION_LABEL = "Last location (rounded)"
     const val SECTION_PREFIX = "[section] "
     const val MAX_FIELD_CHARS = 256
     const val SCAN_CHARS = 1024
     const val MAX_LINES = 64
     const val MAX_SECTIONS = 32
 
-    fun text(report: UnitCapabilityReport, registry: UnitCheckRegistry): String {
+    /**
+     * [includedLocation] is the user's opt-in (REQ-SYS-221). Null by default, so the export has no
+     * coordinates. When set, its rounded text is added as [LOCATION_LABEL] after the core lines. Free
+     * text from sections is redacted either way, so a section cannot carry a position past the option.
+     */
+    fun text(report: UnitCapabilityReport, registry: UnitCheckRegistry, includedLocation: RoundedLocation? = null): String {
         val out = StringBuilder(HEADER).append('\n')
         val coreLines = report.lines()
         for (line in coreLines) {
             out.append(line.label)
             if (line.reported) out.append(UnitCapabilityReport.REPORTED_SUFFIX)
-            out.append(": ").append(clean(line.value, allowPackageNames = false)).append('\n')
+            val value = try {
+                clean(line.value, allowPackageNames = false)
+            } catch (e: StackOverflowError) {
+                REDACTED
+            }
+            out.append(": ").append(value).append('\n')
         }
-        val coreLabels = coreLines.map { it.label.lowercase() }.toSet()
+        if (includedLocation != null) out.append(LOCATION_LABEL).append(": ").append(includedLocation.text()).append('\n')
+        val coreLabels = coreLines.map { skeleton(it.label) }.toSet() + reservedSkeleton
         for (entry in registry.snapshot().take(MAX_SECTIONS)) {
             out.append('\n')
             val section = try {
@@ -86,7 +101,10 @@ object UnitCheckExport {
         val out = StringBuilder(SECTION_PREFIX).append(title).append('\n')
         for (line in section.lines.take(MAX_LINES)) {
             val name = label(line.label)
-            require(name.isNotBlank() && name.lowercase() !in coreLabels && !name.startsWith(SECTION_PREFIX)) { "bad label" }
+            val folded = skeleton(name)
+            require(name.isNotBlank() && folded !in coreLabels && !folded.startsWith(reservedSkeleton) && !name.startsWith(SECTION_PREFIX)) { "bad label" }
+            // A label that only mentions a location is dropped alone; the reserved label rejects the section.
+            if (LOCATION_WORD in folded) continue
             out.append(name)
             if (line.reported) out.append(UnitCapabilityReport.REPORTED_SUFFIX)
             out.append(": ").append(clean(line.value, entry.allowPackageNames)).append('\n')
@@ -95,8 +113,48 @@ object UnitCheckExport {
     }
 
     /** Titles and labels of plugin sections: cleaned, with ':' and "(reported)" removed so they cannot pose as core lines. */
-    private fun label(text: String): String =
-        reportedText.replace(clean(text, allowPackageNames = false), "").replace(':', '-').trim()
+    private fun label(text: String): String {
+        // Removing "(reported)" can join two halves of a coordinate, so clean again until nothing changes.
+        var s = clean(text, allowPackageNames = false)
+        repeat(MAX_LABEL_PASSES) {
+            val stripped = clean(reportedText.replace(s, ""), allowPackageNames = false)
+            if (stripped == s) return s.replace(':', '-').trim()
+            s = stripped
+        }
+        // Still changing after the passes (hostile nesting): no label at all, which the caller rejects.
+        return ""
+    }
+
+    private const val MAX_LABEL_PASSES = 16
+
+    /**
+     * Lowercase letters and digits only, with Cyrillic and Greek look-alikes folded to Latin and
+     * i, l, 1, | folded to one letter and 0 to o, for label comparison. Best effort: other look-alikes
+     * (for example Armenian or Cherokee letters) are not folded; the real control is that the
+     * location line is added by [text] from a typed value and a section line is always redacted.
+     */
+    private fun skeleton(text: String): String {
+        val folded = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase()
+        val out = StringBuilder()
+        for (c in folded) {
+            val m = CONFUSABLES[c] ?: c
+            when {
+                m == 'i' || m == 'l' || m == '1' || m == '|' -> out.append('l')
+                m == '0' -> out.append('o')
+                m.isLetterOrDigit() -> out.append(m)
+            }
+        }
+        return out.toString()
+    }
+
+    private val CONFUSABLES: Map<Char, Char> = mapOf(
+        '\u0430' to 'a', '\u0435' to 'e', '\u043E' to 'o', '\u0440' to 'p', '\u0441' to 'c', '\u0445' to 'x',
+        '\u0443' to 'y', '\u0456' to 'i', '\u0458' to 'j', '\u0455' to 's', '\u04CF' to 'l', '\u0501' to 'd',
+        '\u03BF' to 'o', '\u03B1' to 'a', '\u03B9' to 'i', '\u03BD' to 'v', '\u03C1' to 'p', '\u0131' to 'i',
+    )
+
+    private val reservedSkeleton = skeleton(LOCATION_LABEL)
+    private val LOCATION_WORD = skeleton("location")
 
     private val reportedText = Regex("\\( *reported *\\)", RegexOption.IGNORE_CASE)
 
@@ -105,11 +163,6 @@ object UnitCheckExport {
 
     private val email = Regex("(?<![\\p{L}\\p{N}._%+-])[\\p{L}\\p{N}._%+-]{1,64}@[\\p{L}\\p{N}.-]{1,255}")
     private val vin = Regex("(?<![$ALNUM])(?:[$VIN_CHAR][ -]?){16}[$VIN_CHAR](?![$ALNUM])")
-    private val dms = Regex(
-        "[0-9]{1,3} ?° ?(?:[0-9]{1,2}(?:[.,][0-9]+)? ?['′’] ?)?" +
-            "(?:[0-9]{1,2}(?:[.,][0-9]+)? ?(?:[\"″”]|'') ?)?[NSEWnsew]?",
-    )
-    private val decimalCoordinate = Regex("(?<![0-9.,])-?[0-9]{1,3}[.,][0-9]{3,}(?![0-9])")
 
     /** Seven or more digits with up to two separator characters between them: phone, IMEI, serial. */
     private val phone = Regex("(?<![0-9])\\+?[0-9](?:[ ().-]{0,2}[0-9]){6,}")
@@ -119,25 +172,23 @@ object UnitCheckExport {
     private val dottedVersion = Regex("[1-9][0-9]?(?:\\.[0-9]{1,2}){3}")
     private val units = listOf("kHz", "MHz", "GHz", "Hz", "MB", "GB", "KB", "ms", "%")
     private val packageName = Regex("(?<![\\p{L}\\p{N}_.])\\p{L}[\\p{L}\\p{N}_]*(?:\\.\\p{L}[\\p{L}\\p{N}_]*)+")
-    private val dropped = Regex("[\\p{Cf}]")
-    private val lineBreaks = Regex("[\\p{Cc}\\p{Zl}\\p{Zp}]+")
 
     /**
      * Scans a bounded window (SCAN_CHARS), normalises it (NFKC, no format or control characters),
      * removes email, VIN, DMS, phone, decimal-coordinate and package-name patterns, and only then cuts
      * the result to MAX_FIELD_CHARS, so an identifier straddling the cut leaves no prefix. The window
-     * bound is also what keeps the repeating groups of the phone and package patterns from a
-     * StackOverflowError on long input. Phone runs before the decimal rule so "123.456.789" leaves no
+     * bound keeps the repeating groups of the phone and package patterns shallow, which makes a
+     * StackOverflowError unlikely on a normal stack but not impossible on a tiny one (the JVM regex
+     * recurses per group); callers therefore catch it and redact the whole value. Phone runs before the decimal rule so "123.456.789" leaves no
      * tail. Only explicit classes and lookarounds are used, so the JVM and Android regex engines agree.
      */
     internal fun clean(text: String, allowPackageNames: Boolean): String {
-        val normal = Normalizer.normalize(text.take(SCAN_CHARS), Normalizer.Form.NFKC).take(SCAN_CHARS)
-        var s = lineBreaks.replace(dropped.replace(normal, ""), " ").trim()
+        var s = LocationRedactor.normalise(text.take(SCAN_CHARS)).take(SCAN_CHARS).trim()
         s = email.replace(s, REDACTED)
         s = vin.replace(s, REDACTED)
-        s = dms.replace(s, REDACTED)
+        s = LocationRedactor.degreeForms(s)
         s = phone.replace(s) { if (isBenign(s, it)) it.value else REDACTED }
-        s = decimalCoordinate.replace(s, REDACTED)
+        s = LocationRedactor.decimals(s)
         if (!allowPackageNames) s = packageName.replace(s, REDACTED)
         return s.take(MAX_FIELD_CHARS).trim()
     }

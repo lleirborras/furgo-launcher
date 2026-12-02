@@ -1,0 +1,195 @@
+package com.furgo.launcher.core.system.privacy
+
+import com.furgo.launcher.core.common.FakeClock
+import com.furgo.launcher.core.common.UnitProbeFixture
+import com.furgo.launcher.core.common.u
+import com.furgo.launcher.core.system.log.AutostartRefusalReason
+import com.furgo.launcher.core.system.log.LocalLog
+import com.furgo.launcher.core.system.start.StartPath
+import com.furgo.launcher.core.system.unitcheck.BrightnessWriteResult
+import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
+import com.furgo.launcher.core.system.unitcheck.UnitCheckExport
+import com.furgo.launcher.core.system.unitcheck.UnitCheckLine
+import com.furgo.launcher.core.system.unitcheck.UnitCheckRegistry
+import com.furgo.launcher.core.system.unitcheck.UnitCheckSection
+import com.furgo.launcher.core.system.unitcheck.UnitStateValues
+import java.io.ByteArrayOutputStream
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** REQ-SYS-221: default export has no coordinates; the include option adds the rounded position only. */
+class LocationPrivacyExportTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val state = UnitStateValues(
+        notificationAccess = true,
+        overlayPermission = false,
+        multiWindowSupported = true,
+        defaultHome = true,
+        lastStartPath = StartPath.WAKE,
+        brightnessWrite = BrightnessWriteResult.DENIED,
+    )
+    private val report = UnitCapabilityReport.from(UnitProbeFixture().values(), state)
+    private val stored = LocationPrivacy.round(41.38879, 2.15899)!!
+
+    private fun withSection(vararg lines: UnitCheckLine): UnitCheckRegistry =
+        UnitCheckRegistry().also { r -> r.register("p") { UnitCheckSection("Plugin", lines.toList()) } }
+
+    @Test
+    fun defaultExportContainsNoCoordinates() {
+        val text = UnitCheckExport.text(report, UnitCheckRegistry())
+        assertFalse(text, text.contains("41.39") || text.contains("2.16") || text.contains(UnitCheckExport.LOCATION_LABEL))
+    }
+
+    @Test
+    fun withTheIncludeOptionTheRoundedPositionIsInTheExportAndNothingFiner() {
+        val text = UnitCheckExport.text(report, UnitCheckRegistry(), includedLocation = stored)
+        assertTrue(text, text.contains("${UnitCheckExport.LOCATION_LABEL}: 41.39, 2.16\n"))
+        assertFalse(text.contains("41.388"))
+        assertFalse(text.contains("2.158"))
+    }
+
+    @Test
+    fun theIncludeOptionDoesNotLetFreeTextCoordinatesThrough() {
+        val text = UnitCheckExport.text(
+            report,
+            withSection(UnitCheckLine("Where", "41.38879, 2.15899"), UnitCheckLine("Dms", "41${u(0xB0)}23'19\"N")),
+            includedLocation = stored,
+        )
+        assertFalse(text.contains("38879"))
+        assertFalse(text.contains("19\""))
+        assertTrue(text.contains("Where: ${UnitCheckExport.REDACTED}, ${UnitCheckExport.REDACTED}\n"))
+    }
+
+    @Test
+    fun aSectionCannotPoseAsTheLocationLine() {
+        val text = UnitCheckExport.text(
+            report,
+            withSection(UnitCheckLine(UnitCheckExport.LOCATION_LABEL, "x")),
+            includedLocation = stored,
+        )
+        assertTrue(text.contains("[section] p: unavailable\n"))
+    }
+
+    @Test
+    fun reportedMarkersCannotReassembleACoordinateInALabelOrTitle() {
+        val registry = UnitCheckRegistry()
+        registry.register("p") {
+            UnitCheckSection(
+                "48.8(reported)566",
+                listOf(UnitCheckLine("48.8( reported )566,2.3(reported)522", "x"), UnitCheckLine("Q(rep(reported)orted)", "y")),
+            )
+        }
+        val text = UnitCheckExport.text(report, registry)
+        for (leak in listOf("8566", "566", "3522", "522")) assertFalse("$leak in:\n$text", text.contains(leak))
+        assertTrue(text, text.contains(UnitCheckExport.REDACTED))
+    }
+
+    @Test
+    fun invisibleFillersCannotHideACoordinateInAValue() {
+        val text = UnitCheckExport.text(
+            report,
+            withSection(UnitCheckLine("A", "48.${u(0xFE0F)}8566"), UnitCheckLine("B", "48.${u(0x3164)}8566"), UnitCheckLine("C", "48.${u(0x2800)}8566")),
+        )
+        assertFalse(text, text.contains("8566"))
+    }
+
+    @Test
+    fun reservedLabelCannotBeSpoofedByFormOrLookalike() {
+        val spoofs = listOf(
+            "Last  location (rounded)", "Lastlocation(rounded)", "Last location (rounded):", "LAST LOCATION (ROUNDED)",
+            "Last l${u(0x043E)}cation (rounded)", "Last-location (rounded)", "Last l0cation (rounded)",
+            "Last locat1on (rounded)", "Iast location (rounded)",
+        )
+        for (label in spoofs) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine(label, "41.39, 2.16")), includedLocation = stored)
+            assertTrue(label, text.contains("[section] p: unavailable\n"))
+            assertEquals(label, 1, Regex("rounded", RegexOption.IGNORE_CASE).findAll(text).count())
+        }
+    }
+
+    @Test
+    fun aLabelMentioningLocationDropsOnlyThatLine() {
+        val text = UnitCheckExport.text(report, withSection(UnitCheckLine("Location", "x"), UnitCheckLine("Keep", "y"), UnitCheckLine("Geo-l0cation", "z")), includedLocation = stored)
+        assertTrue(text, text.contains("Keep: y\n"))
+        assertFalse(text, text.contains("Location: "))
+        assertFalse(text, text.contains("Geo-l0cation"))
+        assertFalse(text, text.contains("[section] p: unavailable"))
+    }
+
+    @Test
+    fun deepReportedNestingCannotSurvive() {
+        val nested = "Q(rep(rep(rep(rep(reported)orted)orted)orted)orted)"
+        val text = UnitCheckExport.text(report, withSection(UnitCheckLine(nested, "y")))
+        assertTrue(text, text.contains("\nQ: y\n"))
+        assertFalse(text, text.substringAfter("[section]").contains("orted)"))
+    }
+
+    @Test
+    fun superscriptZeroDoesNotHideAVinOrPhone() {
+        val text = UnitCheckExport.text(
+            report,
+            withSection(UnitCheckLine("Vin", "1HGCM82633A${u(0x2070)}04352"), UnitCheckLine("Tel", "06112${u(0x2070)}3344")),
+        )
+        assertFalse(text, text.contains("82633") || text.contains("3344") || text.contains("0611"))
+    }
+
+    @Test
+    fun marksAndFillersInsideAVinOrEmailDoNotHideIt() {
+        val vins = listOf(
+            "1HG${u(0x0334)}CM82633A004352", "1HG${u(0xFE0F)}CM82633A004352", "1HG${u(0x034F)}CM82633A004352",
+            "WVWZZ${u(0x0332)}Z1JZXW000001", "1HGH${u(0x0301)}M82633A004352", "1HG${u(0xE0100)}CM82633A004352",
+        )
+        for (v in vins) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
+            assertFalse(v + " in:\n" + text, text.contains("82633") || text.contains("000001"))
+        }
+        val mail = UnitCheckExport.text(report, withSection(UnitCheckLine("M", "jo${u(0x0334)}hn.doe@example.com")))
+        assertFalse(mail, mail.contains("doe") || mail.contains("example"))
+    }
+
+    @Test
+    fun composedAccentsInsideAVinAreAKnownLimitTrackedSeparately() {
+        // The VIN pattern is ASCII only; VIN-versus-composed-accent handling is a separate follow-up, not part of REQ-SYS-221.
+        for (v in listOf("1H${u(0x01F4)}CM82633A004352", "1HG${u(0x0106)}M82633A004352")) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
+            assertTrue(v, text.contains("82633"))
+        }
+    }
+
+    @Test
+    fun aLabelWithTheLocationLetterRunInsideAWordIsAlsoDropped() {
+        val text = UnitCheckExport.text(report, withSection(UnitCheckLine("Allocation", "x"), UnitCheckLine("Keep", "y")))
+        assertFalse(text, text.contains("Allocation"))
+        assertTrue(text, text.contains("Keep: y\n"))
+    }
+
+    @Test
+    fun hostileLongCoreAndSectionValuesFinish() {
+        val text = UnitCheckExport.text(
+            report,
+            withSection(UnitCheckLine("A", "1 ".repeat(600)), UnitCheckLine("B", "a.b".repeat(300)), UnitCheckLine("C", "+1".repeat(500))),
+        )
+        assertTrue(text, text.startsWith(UnitCheckExport.HEADER))
+    }
+
+    @Test
+    fun theLocalLogExportIsUnchangedForTypedEntriesAndHasNoCoordinates() {
+        val log = LocalLog(File(folder.root, "diag.log"), FakeClock(monotonicNanos = 1L, wallMillis = 1_700_000_000_000L))
+        log.recordFreeze(5000)
+        log.recordAutostartRefusal(AutostartRefusalReason.PLATFORM_REFUSED, 2)
+        log.recordCrash(IllegalStateException("41.38879, 2.15899"), attributed = true)
+        val out = ByteArrayOutputStream()
+        log.export(out)
+        val text = out.toString(Charsets.US_ASCII.name())
+        assertFalse(text.contains("41.388"))
+        assertEquals(0, text.split("\n").count { it.contains(LocationRedactor.REDACTED) })
+        assertTrue(text.contains("FREEZE\tstalledMs=5000\n"))
+        assertTrue(text.contains("AUTOSTART_REFUSAL\treason=platform_refused position=2\n"))
+    }
+}

@@ -1,6 +1,7 @@
 package com.furgo.launcher.core.system.log
 
 import com.furgo.launcher.core.common.Clock
+import com.furgo.launcher.core.system.privacy.LocationRedactor
 import com.furgo.launcher.core.system.start.StartClassification
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -45,7 +46,7 @@ data class LocalLogConfig(
 /**
  * Local diagnostics log (REQ-SYS-052). Kept in [file], bounded in bytes, entries and entry length;
  * the oldest entries go first. Leaves the unit only through [export] to a stream the caller chose
- * (REQ-SYS-222). The module has no network code and no Android code.
+ * (REQ-SYS-222); [export] also runs [LocationRedactor] over each message: defence in depth for typed messages, best effort. The module has no network code and no Android code.
  *
  * Privacy (REQ-SYS-221): the recorders take typed values only. A crash entry holds the exception class
  * and stack frames only when they belong to the launcher or the platform; the exception message and
@@ -115,7 +116,10 @@ class LocalLog(
     fun export(out: OutputStream): Int {
         val snapshot = entries()
         val body = StringBuilder(EXPORT_HEADER).append('\n').append("entries=").append(snapshot.size).append('\n')
-        for (entry in snapshot) body.append(line(entry))
+        for (entry in snapshot) {
+            body.append(entry.wallMillis).append('\t').append(entry.type.name).append('\t')
+                .append(LocationRedactor.redact(entry.message)).append('\n')
+        }
         out.write(body.toString().toByteArray(Charsets.US_ASCII))
         out.flush()
         return snapshot.size
