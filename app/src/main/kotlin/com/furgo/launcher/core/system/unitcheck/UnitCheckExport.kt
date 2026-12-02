@@ -153,8 +153,7 @@ object UnitCheckExport {
         '\u03BF' to 'o', '\u03B1' to 'a', '\u03B9' to 'i', '\u03BD' to 'v', '\u03C1' to 'p', '\u0131' to 'i',
         '\u043A' to 'k', '\u043C' to 'm', '\u043D' to 'h', '\u0442' to 't', '\u0432' to 'b',
         '\u03B2' to 'b', '\u03B5' to 'e', '\u03BA' to 'k', '\u03C4' to 't', '\u03C5' to 'u', '\u03C7' to 'x',
-        '\u03B7' to 'n', '\u03B6' to 'z',
-        '\u0585' to 'o', '\u0578' to 'n', '\u057D' to 'u', '\u0570' to 'h', '\u0581' to 'g', '\u0575' to 'j',
+        '\u03B7' to 'n', '\u03B6' to 'z',        '\u0585' to 'o', '\u0578' to 'n', '\u057D' to 'u', '\u0570' to 'h', '\u0581' to 'g', '\u0575' to 'j',
     )
 
     private val reservedSkeleton = skeleton(LOCATION_LABEL)
@@ -208,13 +207,35 @@ object UnitCheckExport {
      * normaliser can read a mark as a minute or degree sign.
      */
     private fun redactIdentifiers(original: String): String {
-        val fold = IdentifierFold.of(original)
+        // Over the cap (NFKD can multiply the length) the whole value goes: the caller catches this.
+        val fold = IdentifierFold.of(original, SCAN_CHARS)
         val folded = fold.text
         val spans = ArrayList<IntRange>()
         for (m in email.findAll(folded)) spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
-        for (m in vin.findAll(folded)) spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
+        // A VIN has no I, O or Q, so those letters stand in for 1 and 0 in this copy only.
+        val vinText = folded.map { c ->
+            when (c) {
+                'I', 'i' -> '1'
+                'O', 'o', 'Q', 'q' -> '0'
+                else -> c
+            }
+        }.joinToString("")
+        for (m in vin.findAll(vinText)) {
+            // A match that needed the I/O/Q swap must hold 4 real digits, so "CPU 10 max frequency" stays.
+            val real = folded.substring(m.range.first, m.range.last + 1)
+            if (vin.matches(real) || real.count { it in '0'..'9' } >= 4) {
+                spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
+            }
+        }
+        val location = LocationRedactor.locationSpans(folded)
         for (m in phone.findAll(folded)) {
-            if (!isBenign(folded, m)) spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
+            if (isBenign(folded, m)) continue
+            val span = fold.originalSpan(m.range.first, m.range.last + 1)
+            // A digit run inside a position the location rules remove whole is left to them, unless the
+            // fold changed it (then the original may not match those rules, so the phone rule redacts it).
+            val inLocation = location.any { it.first <= m.range.last && m.range.first <= it.last }
+            if (inLocation && original.substring(span.first, span.last + 1) == m.value) continue
+            spans.add(span)
         }
         if (spans.isEmpty()) return original
         spans.sortBy { it.first }

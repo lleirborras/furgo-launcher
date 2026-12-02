@@ -154,6 +154,17 @@ object LocationRedactor {
         return hemisphereAfter.replace(out, REDACTED)
     }
 
+    /** Spans that any location pattern matches in [s], each pattern run on its own; the spans may overlap. */
+    internal fun locationSpans(s: String): List<IntRange> {
+        val patterns = listOf(
+            degreeForms, minuteForms, separatedDms, letterDms, hemisphereAfterDecimal, nmeaPrefixedTight, nmea,
+            nmeaPrefixed, wordForms, hemisphereBefore, hemisphereAfter, decimal, oneDecimalPair,
+        )
+        val spans = ArrayList<IntRange>()
+        for (p in patterns) for (m in p.findAll(s)) spans.add(m.range)
+        return spans
+    }
+
     /** Plain decimal numbers. Run after phone-number removal so "123.456.789" leaves no tail. */
     internal fun decimals(s: String): String {
         // A second pass sees the text after the first replacement, so "48.8566.2.3522" loses both halves.

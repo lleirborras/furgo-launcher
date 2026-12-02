@@ -274,6 +274,15 @@ class LocationPrivacyRedactorTest {
     }
 
     @Test
+    fun harmlessWordsAndNumbersNearTheNewPatternsStayUnchanged() {
+        for (v in listOf("plateau 12.5", "long press 1.5", "Salon 2.5", "1800 MHz", "10.0.19.1")) {
+            assertEquals(v, LocationRedactor.redact(v))
+        }
+        // Log path only: a 3-part version with a 2-digit last part is now removed.
+        assertRedacted("1.0.23", "0.23")
+    }
+
+    @Test
     fun aShortDottedPrefixBeforeTwoDecimalsIsRemovedOnTheLogPath() {
         assertRedacted("v1.48.85", "48.85")
         assertRedacted("app 12.48.85 x", "48.85")

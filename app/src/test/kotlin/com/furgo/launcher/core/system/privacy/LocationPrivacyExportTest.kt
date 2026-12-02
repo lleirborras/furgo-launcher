@@ -161,6 +161,7 @@ class LocationPrivacyExportTest {
             "1HGCM82633${u(0x0301)}A004352", "1HGCM8${u(0x0308)}2633A004352",
             "1HGCM82633${u(0x0410)}004352", "1HGCM${u(0x0668)}2633A004352", "1HG${u(0x0421)}M82633A004352", "1HGCM82633A00${u(0xFF14)}352",
             "1HGCM82633A${u(0x041E)}04352", "1HGCM82633A${u(0x0585)}04352",
+            "1HGC${u(0x039C)}82633A004352", "1HGC${u(0x03BC)}82633A004352", "1${u(0x04BB)}GCM82633A004352",
         )
         for (v in vins) {
             val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
@@ -177,13 +178,39 @@ class LocationPrivacyExportTest {
         )
         for (v in values) {
             val text = UnitCheckExport.text(report, withSection(UnitCheckLine("P", v)))
-            assertFalse(v + " in:\n" + text, text.contains("doe") || text.contains("3344") || text.contains("33 44") || text.contains("example"))
+            assertTrue(v + " in:\n" + text, text.contains("P: ${UnitCheckExport.REDACTED}\n"))
+            assertFalse(v + " in:\n" + text, text.contains("john") || text.contains("0611") || text.contains("+33 6 11") || text.contains("doe"))
         }
+    }
+
+    @Test
+    fun coordinatesThatMasterRemovedWholeAreStillRemovedWhole() {
+        val values = listOf(
+            "48 51 23,4567891 N", "48:51:23.4567891N", "48${u(0x00B0)}51'23,4567891\"N", "48${u(0x00B0)} 51,4567891' N",
+            "48,8566123 N", "48,1234567S 002,1234567W", "lat 48,8566123",
+        )
+        for (v in values) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("C", v)))
+            val line = text.lines().first { it.startsWith("C: ") }
+            assertFalse(v + " -> " + line, line.any { it in '0'..'9' })
+        }
+    }
+
+    @Test
+    fun iAndOAndQStandInForDigitsInAVinOnly() {
+        val vins = listOf("IHGCM82633A004352", "1HGCM82633A${u(0xFF2F)}04352", "1HGCM82633AQ04352", "1HGCM82633A${u(0x03BC)}04352")
+        for (v in vins) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
+            assertFalse(v + " in:\n" + text, text.contains("82633") || text.contains("04352"))
+        }
+        val m = UnitCheckExport.text(report, withSection(UnitCheckLine("V", "1HGCM82633A${u(0x1D0D)}04352")))
+        assertFalse(m, m.contains("82633"))
     }
 
     @Test
     fun identifierFoldingFinishesOnHostile4096CharInputs() {
         val inputs = listOf(
+            u(0x2487).repeat(1024), u(0xFDFA).repeat(1024), u(0x2473).repeat(1024),
             "A${u(0x0301)}".repeat(2048), "1${u(0x0301)}".repeat(2048), "a.b@".repeat(1024), "${u(0x0410)}1".repeat(2048),
             "+1 ".repeat(1400), u(0x0301).repeat(4096),
         )
@@ -193,6 +220,18 @@ class LocationPrivacyExportTest {
             val ms = (System.nanoTime() - start) / 1_000_000
             assertTrue(text, text.startsWith(UnitCheckExport.HEADER))
             assertTrue("took $ms ms", ms < 2000)
+        }
+        for (v in listOf(u(0x2473).repeat(1024), u(0xFDFA).repeat(1024))) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("H", v)))
+            assertTrue(text, text.contains("H: ${UnitCheckExport.REDACTED}\n") || text.contains("unavailable"))
+        }
+    }
+
+    @Test
+    fun harmlessValuesNearTheNewPatternsStayUnchanged() {
+        for (v in listOf("plateau 12.5", "long press 1.5", "Salon 2.5", "1800 MHz", "10.0.19.1", "1.0.23")) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("K", v)))
+            assertTrue(v + " in:\n" + text, text.contains("K: $v\n"))
         }
     }
 

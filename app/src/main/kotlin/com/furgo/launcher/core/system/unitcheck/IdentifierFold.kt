@@ -5,7 +5,8 @@ import java.text.Normalizer
 /**
  * A copy of a text for identifier matching: NFKD per code point, combining marks and format characters
  * removed, non-ASCII digits turned into ASCII digits, Cyrillic, Greek and Armenian look-alikes turned into
- * Latin. Every folded character remembers the span of the original it came from, so a match on the copy
+ * Latin. Plain ASCII and fullwidth I, O and Q stay letters here; only the VIN match folds them to 1 and 0
+ * (see UnitCheckExport.redactIdentifiers). Every folded character remembers the span of the original it came from, so a match on the copy
  * can be redacted in the original. Marks stay with the character before them.
  */
 internal class IdentifierFold private constructor(
@@ -17,15 +18,20 @@ internal class IdentifierFold private constructor(
     fun originalSpan(from: Int, to: Int): IntRange = starts[from] until ends[to - 1]
 
     companion object {
-        private val invisible = setOf(0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800)
+        /** Look-alikes for identifier matching only; not for labels (a lowercase mu is not an m there). */
+        private val FOLD_ONLY = mapOf('μ' to 'm', 'ᴍ' to 'm', 'һ' to 'h')
 
-        fun of(original: String): IdentifierFold {
+        private val invisible =setOf(0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800)
+
+        /** Throws [IllegalArgumentException] when the folded copy would exceed [maxChars]. */
+        fun of(original: String, maxChars: Int): IdentifierFold {
             val out = StringBuilder()
             val from = ArrayList<Int>()
             var i = 0
             while (i < original.length) {
                 val cp = original.codePointAt(i)
                 emit(cp, i, out, from)
+                require(out.length <= maxChars) { "folded copy too long" }
                 i += Character.charCount(cp)
             }
             val starts = IntArray(from.size) { from[it] }
@@ -61,16 +67,8 @@ internal class IdentifierFold private constructor(
                     t == Character.DECIMAL_DIGIT_NUMBER.toInt() -> put('0' + Character.digit(c, 10))
                     c.code < 0x80 -> put(c)
                     else -> {
-                        val latin = UnitCheckExport.CONFUSABLES[Character.toLowerCase(c)]
-                        // A VIN has no I, O or Q: those look-alikes stand in for 1 and 0.
-                        put(
-                            when (latin) {
-                                null -> c
-                                'i' -> '1'
-                                'o', 'q' -> '0'
-                                else -> latin
-                            },
-                        )
+                        val lower = Character.toLowerCase(c)
+                        put(UnitCheckExport.CONFUSABLES[lower] ?: FOLD_ONLY[lower] ?: c)
                     }
                 }
             }
