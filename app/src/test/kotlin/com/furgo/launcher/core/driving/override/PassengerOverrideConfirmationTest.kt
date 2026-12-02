@@ -27,6 +27,7 @@ import com.furgo.launcher.core.driving.state.UnknownPolicy
 import com.furgo.launcher.core.system.start.StartPath
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import org.junit.Test
 
@@ -280,14 +281,41 @@ class PassengerOverrideConfirmationTest {
     }
 
     @Test
+    fun configThatDiffersFromTheOverridesIsRejected() { // REQ-UX-032
+        val other = OverrideConfig(challengeMillis = 4_000L)
+        assertThrows(IllegalArgumentException::class.java) { OverrideConfirmation(clock, inputs, override, other) }
+        assertEquals(OverrideConfig(), override.config)
+        val custom = PassengerOverride(clock, inputs, other)
+        val f = OverrideConfirmation(clock, inputs, custom)
+        assertEquals(OverrideOutcome.ConfirmationRequested, f.onInput(NOT_DRIVING, TAP))
+        assertEquals(OverrideUiState.Confirming, f.state())
+        clock.advanceMillis(3_999)
+        assertEquals(OverrideUiState.Confirming, f.state())
+        clock.advanceMillis(1)
+        assertEquals(OverrideUiState.Idle, f.state())
+    }
+
+    @Test
+    fun remainingMillisSeesTheEndOfTheRestriction() { // REQ-SYS-124
+        requested()
+        state = PARKED
+        assertEquals(null, flow.remainingMillis())
+        state = MOVING
+        epoch++
+        requested()
+        epoch++
+        assertEquals(null, flow.remainingMillis())
+        assertEquals(OverrideUiState.Idle, flow.state())
+    }
+
+    @Test
     fun concurrentFirstTapsRequestOnce() { // REQ-UX-032
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        var blockOnce = true
+        val blockOnce = AtomicBoolean(true)
         val blocking = object : DrivingStateSource {
             override fun state(): DrivingState {
-                if (blockOnce) {
-                    blockOnce = false
+                if (blockOnce.getAndSet(false)) {
                     entered.countDown()
                     release.await(5, TimeUnit.SECONDS)
                 }
@@ -302,9 +330,14 @@ class PassengerOverrideConfirmationTest {
         val t1 = thread { results[0] = f.onInput(NOT_DRIVING, TAP) }
         assertTrue(entered.await(5, TimeUnit.SECONDS))
         val t2 = thread { results[1] = f.onInput(NOT_DRIVING, TAP) }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (t2.state != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.sleep(1)
+        assertEquals(Thread.State.BLOCKED, t2.state)
         release.countDown()
         t1.join(5_000)
         t2.join(5_000)
+        assertFalse(t1.isAlive)
+        assertFalse(t2.isAlive)
         assertEquals(1, results.count { it == OverrideOutcome.ConfirmationRequested })
         assertEquals(1, results.count { it == OverrideOutcome.Ignored })
     }
