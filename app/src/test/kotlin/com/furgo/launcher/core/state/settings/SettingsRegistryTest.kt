@@ -320,10 +320,71 @@ class SettingsRegistryTest {
     }
 
     @Test
-    fun pluginTitleMixingScriptsInOneWordIsRejected() {
+    fun pluginTitleMixingLookalikeScriptsInOneWordIsRejected() {
         val r = SettingsRegistry()
         assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("a", "B${u(0x430)}ckup")))
-        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("b", "${u(0x420)}${u(0x435)}${u(0x436)}${u(0x438)}${u(0x43C)} 2 backup")))
+        assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("b", "Alph${u(0x3B1)}")))
+        assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("c", "A${u(0x531)}b")))
+        assertEquals(
+            RegistrationResult.REGISTERED,
+            r.registerPluginDetailed("p", pluginSetting("d", u(0x420, 0x435, 0x436, 0x438, 0x43C) + " 2 backup")),
+        )
+    }
+
+    @Test
+    fun pluginTitlesMixingCjkScriptsWithLatinAreAccepted() {
+        val r = SettingsRegistry()
+        val titles = listOf(
+            u(0x5929, 0x6C17, 0x306E, 0x8A2D, 0x5B9A),
+            u(0x8868, 0x793A, 0x30E2, 0x30FC, 0x30C9),
+            u(0x8868, 0x793A, 0x30E2, 0x30FC, 0x30C9) + "x",
+            "GPS" + u(0x8BBE, 0x7F6E),
+            "USB" + u(0x8A2D, 0x5B9A),
+            "Wi" + u(0xD55C, 0xAD6D, 0xC5B4),
+            u(0x3105, 0x3106) + "ab" + u(0x4E2D),
+        )
+        for ((i, t) in titles.withIndex()) {
+            assertEquals(t, RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("s$i", t)))
+        }
+    }
+
+    @Test
+    fun searchingAFullCjkTitleFindsIt() {
+        val r = SettingsRegistry()
+        val title = u(0x8868, 0x793A, 0x30E2, 0x30FC, 0x30C9)
+        r.registerPlugin("p", pluginSetting("a", title))
+        assertEquals("p.a", r.search(title).first().id.id)
+    }
+
+    @Test
+    fun titleWithTooManyCombiningMarksOnOneBaseIsRejected() {
+        val r = SettingsRegistry()
+        val marks3 = u(0x301, 0x302, 0x303)
+        assertEquals(REGISTERED, r.register(entry("a", "Cafe$marks3 one")))
+        assertEquals(RegistrationResult.BAD_TITLE, r.register(entry("b", "Cafe$marks3${u(0x304)} two")))
+        assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("c", "Zalgo" + u(0x301).repeat(50))))
+    }
+
+    @Test
+    fun findPluginChecksTheDotAndTheOwner() {
+        val r = SettingsRegistry()
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("com.foo", pluginSetting("bar", "Bar")))
+        assertNotNull(r.findPlugin("com.foo", "bar"))
+        assertNull(r.findPlugin("com", "foo.bar"))
+        assertNull(r.findPlugin("com.foo", "bar.baz"))
+        assertNull(r.findPlugin("other", "bar"))
+    }
+
+    @Test
+    fun registryBuiltWithReservedTitlesBlocksPluginsBeforeFeaturesRegister() {
+        val featureTitles = listOf("Brightness", "Day/night theme", "Speed units")
+        val r = SettingsRegistry(reservedCoreTitles = featureTitles.toSet())
+        for ((i, t) in featureTitles.withIndex()) {
+            assertEquals(t, RegistrationResult.RESERVED_TITLE, r.registerPluginDetailed("p", pluginSetting("s$i", t.uppercase())))
+        }
+        assertTrue(r.pluginEntries().isEmpty())
+        featureTitles.forEachIndexed { i, t -> assertEquals(REGISTERED, r.register(entry("f$i", t))) }
+        assertEquals(featureTitles.size, r.all().size)
     }
 
     @Test

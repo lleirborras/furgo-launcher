@@ -46,8 +46,13 @@ object SettingSections {
  * Accepted entries: new id, folded title unique in its namespace, a single category id as section path
  * (one level: the root lists categories, each opens one screen, REQ-UX-130), titles of at most
  * [SettingsRegistry.MAX_QUERY_WORDS] words, text without control, format or separator characters, and a
- * letter or digit in title, explanation and synonyms. Titles of plugin entries must not mix scripts
- * inside one word. Lookalike letters from another script are not detected. Content never throws.
+ * letter or digit in title, explanation and synonyms. A title has at most [MAX_MARKS_PER_BASE] combining
+ * marks on one base character. Titles of plugin entries must not mix look-alike scripts (Latin, Cyrillic,
+ * Greek, Armenian, Cherokee) inside one word; CJK scripts mix freely with Latin. A word wholly in a
+ * look-alike script is not detected. Content never throws.
+ *
+ * The composition root must pass [reservedCoreTitles] (the titles that first-party features will register),
+ * or a plugin can take a title before the feature registers it.
  *
  * Thread-safe.
  */
@@ -100,7 +105,7 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
             id, listOf(SettingSections.PLUGINS), setting.title, setting.explanation, setting.synonyms.toList(), owner,
         )
         return synchronized(lock) {
-            if (!hasSingleScriptWords(entry.title)) return@synchronized RegistrationResult.BAD_TITLE
+            if (!hasNoLookalikeMix(entry.title)) return@synchronized RegistrationResult.BAD_TITLE
             store(entry, "plugin:" + id.id, pluginTitles, MAX_PLUGIN_ENTRIES, MAX_ENTRIES_PER_PLUGIN)
         }
     }
@@ -124,9 +129,15 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
     /** The feature entry with [id], never a plugin entry. */
     fun find(id: SettingId): SettingEntry? = synchronized(lock) { entries[id.id]?.entry }
 
-    /** The plugin entry of [ownerId] with the built id `ownerId.localId`. */
-    fun findPlugin(ownerId: String, localId: String): SettingEntry? =
-        synchronized(lock) { entries["plugin:$ownerId.$localId"]?.entry }
+    /**
+     * The plugin entry of [ownerId] with the built id `ownerId.localId`. Null for a [localId] with a dot
+     * or when the stored owner is not [ownerId]. A plugin [SettingId] string can equal a feature id, so UI
+     * code must route by owner and id together, never by the id string alone.
+     */
+    fun findPlugin(ownerId: String, localId: String): SettingEntry? {
+        if (localId.contains('.')) return null
+        return synchronized(lock) { entries["plugin:$ownerId.$localId"]?.entry }?.takeIf { it.owner.id == ownerId }
+    }
 
     /** The entries owned by plugins, all under [SettingSections.PLUGINS]. */
     fun pluginEntries(): List<SettingEntry> = all().filter { it.owner is SettingOwner.Plugin }
@@ -175,7 +186,7 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
         perOwner: Int,
     ): RegistrationResult {
         val titleWords = SearchText.words(entry.title)
-        if (!isLine(entry.title, MAX_TITLE_LENGTH) || titleWords.isEmpty() || titleWords.size > MAX_QUERY_WORDS) {
+        if (!isLine(entry.title, MAX_TITLE_LENGTH) || !marksWithinCap(entry.title) || titleWords.isEmpty() || titleWords.size > MAX_QUERY_WORDS) {
             return RegistrationResult.BAD_TITLE
         }
         val explanationWords = SearchText.words(entry.explanation)
@@ -222,18 +233,40 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
         return hasLetterOrDigit
     }
 
-    private fun hasSingleScriptWords(title: String): Boolean = SearchText.words(title).all { word ->
+    /**
+     * False when one word has letters from two or more look-alike scripts (Latin, Cyrillic, Greek,
+     * Armenian, Cherokee). Han, Hiragana, Katakana, Hangul and Bopomofo mix freely with Latin.
+     */
+    private fun hasNoLookalikeMix(title: String): Boolean = SearchText.words(title).all { word ->
         val scripts = HashSet<Character.UnicodeScript>()
         var i = 0
         while (i < word.length) {
             val cp = word.codePointAt(i)
             if (Character.isLetter(cp)) {
                 val script = Character.UnicodeScript.of(cp)
-                if (script != Character.UnicodeScript.COMMON && script != Character.UnicodeScript.INHERITED) scripts.add(script)
+                if (script in LOOKALIKE_SCRIPTS) scripts.add(script)
             }
             i += Character.charCount(cp)
         }
         scripts.size <= 1
+    }
+
+    /** False when a base character carries more than [MAX_MARKS_PER_BASE] combining marks in a row. */
+    private fun marksWithinCap(text: String): Boolean {
+        var run = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val type = Character.getType(cp).toByte()
+            if (type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK || type == Character.ENCLOSING_MARK) {
+                run++
+                if (run > MAX_MARKS_PER_BASE) return false
+            } else {
+                run = 0
+            }
+            i += Character.charCount(cp)
+        }
+        return true
     }
 
     companion object {
@@ -248,5 +281,10 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
         const val MAX_SYNONYMS = 16
         const val MAX_SYNONYM_LENGTH = 64
         const val MAX_QUERY_WORDS = 8
+        const val MAX_MARKS_PER_BASE = 3
+        private val LOOKALIKE_SCRIPTS = setOf(
+            Character.UnicodeScript.LATIN, Character.UnicodeScript.CYRILLIC, Character.UnicodeScript.GREEK,
+            Character.UnicodeScript.ARMENIAN, Character.UnicodeScript.CHEROKEE,
+        )
     }
 }
