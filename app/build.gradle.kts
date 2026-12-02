@@ -178,7 +178,7 @@ androidComponents {
 // from the cache) and carry no filter, exclude or ignoreFailures of their own. It depends on the unit-test tasks, so a plain `assembleRelease` (the CI release step) runs them too.
 // This cannot be turned off silently ONLY while CI asserts that this task's line ran: the ci.yml release-step loop must list verifyCoreGuardResults (owner .github step); until then
 // `-x verifyCoreGuardResults`, `enabled = false` or a deleted finalizedBy line passes CI.
-// A `--tests` filter on the command line alone (no check, assembleRelease, bundleRelease or packageRelease in the same run) is a focused developer run and is not verified; never when the CI env var is set.
+// A `--tests` filter on the command line alone (no check, assembleRelease, bundleRelease or packageRelease in the same run) is a focused developer run and is not verified; never when `CI` or `GITHUB_ACTIONS` is set.
 val coreGuardTestSource = layout.projectDirectory.file("src/test/kotlin/com/furgo/launcher/arch/CorePackageRuleTest.kt")
 val coreGuardUnitTests = tasks.withType<Test>().matching { it.name.matches(coreGuardTestName) }
 // The one exclude that the unit-test tasks carry on purpose: the harness check runs as its own task (T-006 block below).
@@ -213,7 +213,7 @@ val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
         val pinned = listOf("realCoreSourcesHaveNoAndroidReference", "realCompiledCoreClassesHaveNoAndroidReference", "realClassesOfEveryVariantAreScanned", "realCoreClassesComeFromSourcesTheScanTreatedAsCore", "realKotlinStdlibIsIdentifiedByComponentIdInEveryVariant")
         if (!real.containsAll(pinned)) throw GradleException("$coreGuardTestSource no longer declares the real tests ${pinned.filter { it !in real }}")
         val graph = gradle.taskGraph
-        val focused = System.getenv("CI").isNullOrEmpty() && unitTests.any { (it.filter as org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter).commandLineIncludePatterns.isNotEmpty() } && !graph.hasTask(":app:check") && !listOf("assembleRelease", "bundleRelease", "packageRelease").any { graph.hasTask(":app:$it") }
+        val focused = !coreGuardInCi && unitTests.any { (it.filter as org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter).commandLineIncludePatterns.isNotEmpty() } && !graph.hasTask(":app:check") && !listOf("assembleRelease", "bundleRelease", "packageRelease").any { graph.hasTask(":app:$it") }
         if (focused) { logger.lifecycle("verifyCoreGuardResults: command-line --tests filter without check or assembleRelease; the core import guard is not verified"); return@doLast }
         for (t in unitTests) {
             val state = t.state

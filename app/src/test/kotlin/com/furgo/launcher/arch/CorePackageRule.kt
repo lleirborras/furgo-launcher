@@ -48,8 +48,9 @@ import java.util.zip.ZipFile
  * `AnnotationDefault`). There is no exemption. The classes of the `kotlin-stdlib` component are trusted and not read, so their own
  * `"android.os.Build$VERSION"` probe is not seen. kotlinx-coroutines-core 1.10.2 would trip this check on two probes in
  * `FastServiceLoader`/`FastServiceLoaderKt` if it ever became a dependency that core reaches (a known future false positive: the owner
- * decides then). Generic signatures are read token by token (identifiers, nesting depth and name count are capped, and the regex runs
- * on anything the tokeniser rejects and in addition to it), so a name after a primitive array in a type argument
+ * decides then). Generic signatures are read token by token (identifiers, nesting depth, inner-class chain and name count are capped). A structural
+ * descriptor or signature that the tokeniser rejects is a violation (a compiler never writes one, and the pattern misses a name after a
+ * primitive); free text keeps the names read before it broke, plus the pattern. The patterns are non-recursive, so a 64k-character chain cannot overflow the stack. So a name after a primitive array in a type argument
  * (`Ljava/util/Map<[ILx/Y;>;`) is seen.
  *
  * Result binding, `CorePackageRuleTest` prints `coreguard-stamp=<sha256>` (an `@AfterClass`) into its result XML. The hash covers the
@@ -720,7 +721,7 @@ object CorePackageRule {
                 else readCapped(zip(origin).let { it.getInputStream(it.getEntry("$name.class")) }, name)
                 val cf = parse(name, bytes)
                 val found = linkedSetOf<String>()
-                for (ref in references(cf)) {
+                for (ref in references(cf, found)) {
                     PLATFORM_PATHS.firstOrNull { ref.startsWith(it) }?.let { found += "platform type $ref" }
                     resolveClass(ref)?.let { found += it }
                 }
@@ -744,13 +745,13 @@ object CorePackageRule {
         }
 
         /** Every type that [cf] names in a class reference or a descriptor or signature, not in a plain string constant. */
-        private fun references(cf: ClassFile): List<String> {
+        private fun references(cf: ClassFile, problems: MutableCollection<String>): List<String> {
             val out = mutableListOf<String>()
             for (idx in cf.classRefs) {
                 val name = cf.utf8[idx] ?: continue
-                if (name.startsWith("[")) out += structuralTypes(name) else out += name
+                if (name.startsWith("[")) out += structuralTypes(name, problems) else out += name
             }
-            for (idx in cf.descriptors) cf.utf8[idx]?.let { out += structuralTypes(it) }
+            for (idx in cf.descriptors) cf.utf8[idx]?.let { out += structuralTypes(it, problems) }
             return out
         }
 
@@ -806,7 +807,7 @@ object CorePackageRule {
             val structural = cf.classRefs.toSet() + cf.descriptors
             cf.utf8.forEachIndexed { idx, s ->
                 if (s != null && idx !in structural) {
-                    (looseTypes(s) + (signatureTypes(s) ?: emptyList())).forEach { name ->
+                    (looseTypes(s) + readSignature(s).names).forEach { name ->
                         if (name.startsWith("android/") || name.startsWith("androidx/")) found += "Android type $name"
                         else if (PLATFORM_PATHS.any { name.startsWith(it) }) found += "platform type $name"
                     }
@@ -823,19 +824,19 @@ object CorePackageRule {
             val found = linkedSetOf<String>()
             for (idx in cf.classRefs) {
                 val name = cf.utf8[idx] ?: continue
-                if (name.startsWith("[")) structuralTypes(name).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } }
+                if (name.startsWith("[")) structuralTypes(name, found).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } }
                 else forbidden(name, extraAllowed)?.let { found += it }
             }
             for (idx in cf.descriptors) {
-                cf.utf8[idx]?.let { s -> structuralTypes(s).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } } }
+                cf.utf8[idx]?.let { s -> structuralTypes(s, found).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } } }
             }
             found += constantHits(cf)
             return found.map { Violation(entry, 0, "references $it") }
         }
     }
 
-    private val FALLBACK_LOOSE = Regex("""(?<![\w/$])L([a-z_][\w$]*(?:/[\w$]+)+)[;<]""")
-    private val FALLBACK_STRUCTURAL = Regex("""(?<![\w/$])L([\w$]+(?:/[\w$]+)*)[;<]""")
+    private val FALLBACK_LOOSE = Regex("""(?<![\w/$])L([a-z_][\w$]*+/[\w$/]++)[;<]""")
+    private val FALLBACK_STRUCTURAL = Regex("""(?<![\w/$])L([\w$/]++)[;<]""")
 
     /** Object types named by a method or field descriptor; null if [s] is not a plain descriptor. */
     private fun descriptorTypes(s: String): List<String>? {
@@ -862,7 +863,7 @@ object CorePackageRule {
      * Class types named by a generic signature (JVMS 4.7.9.1: class, method or field signature), read token by token; null if [s] is not
      * well formed. A type variable (`TT;`) names no class; an inner class of a parameterised type (`Lp/O<TT;>.I;`) names `p/O` and `p/O$I`.
      */
-    internal fun signatureTypes(s: String): List<String>? {
+    internal fun readSignature(s: String): SignatureRead {
         val out = mutableListOf<String>()
         var i = 0
         var depth = 0
@@ -873,7 +874,9 @@ object CorePackageRule {
                 if (s[i] in ".;[<>:" || (!path && s[i] == '/')) return null
                 i++
             }
-            return if (i > start && i < s.length) s.substring(start, i) else null
+            if (i == start || i >= s.length) return null
+            val name = s.substring(start, i)
+            return if (path && (name.startsWith("/") || name.endsWith("/") || name.contains("//"))) null else name
         }
         fun refType(): Boolean {
             if (++depth > MAX_SIGNATURE_DEPTH || out.size > MAX_SIGNATURE_NAMES) return false
@@ -921,13 +924,13 @@ object CorePackageRule {
         }
         if (s.startsWith("<")) {
             i++
-            if (s.getOrNull(i) == '>') return null
+            if (s.getOrNull(i) == '>') return SignatureRead(out, false)
             while (s.getOrNull(i) != '>') {
-                if (ident(":", false) == null) return null
-                if (s.getOrNull(i) != ':') return null
+                if (ident(":", false) == null) return SignatureRead(out, false)
+                if (s.getOrNull(i) != ':') return SignatureRead(out, false)
                 while (s.getOrNull(i) == ':') {
                     i++
-                    if (s.getOrNull(i) != ':' && !refType()) return null
+                    if (s.getOrNull(i) != ':' && !refType()) return SignatureRead(out, false)
                 }
             }
             i++
@@ -935,20 +938,35 @@ object CorePackageRule {
         while (i < s.length) {
             when (s[i]) {
                 '(', ')' -> i++
-                '^' -> { i++; if (!refType()) return null }
+                '^' -> { i++; if (!refType()) return SignatureRead(out, false) }
                 'V' -> i++
-                else -> if (!refType()) return null
+                else -> if (!refType()) return SignatureRead(out, false)
             }
         }
-        return out
+        return SignatureRead(out, true)
     }
+
+    /** [names]: the class names read so far (all of them when [ok]); a cap or a malformed signature makes [ok] false and keeps the partial list. */
+    internal class SignatureRead(val names: List<String>, val ok: Boolean)
+
+    internal fun signatureTypes(s: String): List<String>? = readSignature(s).takeIf { it.ok }?.names
 
     private const val MAX_SIGNATURE_DEPTH = 64
     private const val MAX_SIGNATURE_NAMES = 10_000
 
-    /** Types in a descriptor or generic signature, which the compiler wrote itself: any name counts. */
-    private fun structuralTypes(s: String): List<String> =
-        descriptorTypes(s) ?: ((signatureTypes(s) ?: emptyList()) + FALLBACK_STRUCTURAL.findAll(s).map { it.groupValues[1] }).distinct()
+    /**
+     * Types in a descriptor or generic signature, which the compiler wrote itself: any name counts. Anything that a compiler never writes
+     * (malformed, past the tokeniser's caps) adds [UNREADABLE] to [problems]: it fails instead of being read by pattern, because the
+     * pattern misses a name that follows a primitive (`[ILx/Y;`).
+     */
+    private fun structuralTypes(s: String, problems: MutableCollection<String>): List<String> {
+        descriptorTypes(s)?.let { return it }
+        val read = readSignature(s)
+        if (!read.ok) problems += "$UNREADABLE: ${s.take(60)}"
+        return (read.names + FALLBACK_STRUCTURAL.findAll(s).map { it.groupValues[1] }).distinct()
+    }
+
+    private const val UNREADABLE = "signature too large or malformed to read"
 
     /** Types that a free-form string merely looks like it names: package-qualified, lower-case package only. */
     private fun looseTypes(s: String): List<String> = FALLBACK_LOOSE.findAll(s).map { it.groupValues[1] }.toList()

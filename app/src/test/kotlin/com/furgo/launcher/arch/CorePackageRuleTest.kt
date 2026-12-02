@@ -1223,6 +1223,71 @@ class CorePackageRuleTest {
         assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", (System.nanoTime() - started) < 5_000_000_000L)
     }
 
+    /** A core class file that holds nothing but a `Signature` attribute with [signature], written by hand (javac never writes the hostile ones). */
+    private fun classWithSignature(signature: String): File {
+        val dir = File(tmp, "hand${compiles++}")
+        val file = File(dir, "com/furgo/launcher/core/x/Hand.class").also { it.parentFile!!.mkdirs() }
+        java.io.DataOutputStream(file.outputStream()).use { o ->
+            o.writeInt(0xCAFEBABE.toInt()); o.writeShort(0); o.writeShort(52); o.writeShort(7)
+            o.writeByte(1); o.writeUTF("com/furgo/launcher/core/x/Hand")
+            o.writeByte(7); o.writeShort(1)
+            o.writeByte(1); o.writeUTF("java/lang/Object")
+            o.writeByte(7); o.writeShort(3)
+            o.writeByte(1); o.writeUTF("Signature")
+            o.writeByte(1); o.writeUTF(signature)
+            o.writeShort(0x21); o.writeShort(2); o.writeShort(4); o.writeShort(0); o.writeShort(0); o.writeShort(0)
+            o.writeShort(1); o.writeShort(5); o.writeInt(2); o.writeShort(6)
+        }
+        return dir
+    }
+
+    private fun handHits(signature: String): List<CorePackageRule.Violation> {
+        val started = System.nanoTime()
+        val hits = scan(listOf(classWithSignature(signature), libJar)).violations
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", (System.nanoTime() - started) < 10_000_000_000L)
+        return hits
+    }
+
+    @Test fun signatureBeyondTheCapsFailsInsteadOfBeingReadByPattern() {
+        // The regex fallback misses a name right after a primitive (`[ILandroid/os/Bundle;`), so a cap must not fall back to it silently.
+        for (levels in listOf(64, 65, 200)) {
+            val hits = handHits("La/B<".repeat(levels) + "[ILandroid/os/Bundle;" + ">;".repeat(levels))
+            assertTrue("$levels: ${hits.joinToString("\n") { it.toString().take(200) }}", hits.any { it.detail.contains("too large or malformed to read") })
+        }
+        val repro = handHits("Ljava/util/Map<[ILandroid/os/Bundle;" + "Ljava/util/List<".repeat(65))
+        assertTrue(repro.joinToString("\n") { it.toString().take(200) }, repro.any { it.detail.contains("too large or malformed to read") })
+        val ok = handHits("La/B<".repeat(10) + "[ILx/Y;" + ">;".repeat(10))
+        assertTrue(ok.joinToString("\n") { it.toString().take(200) }, ok.none { it.detail.contains("too large") } && ok.any { it.detail.contains("x/Y") })
+    }
+
+    @Test fun hostileSignaturesThroughTheScanNeverErrorOut() {
+        val chain = handHits("L" + "a/".repeat(32_000) + "a;")
+        assertTrue(chain.isNotEmpty())
+        val deep = handHits("La/B<".repeat(8_000) + "Lx/Y;" + ">;".repeat(8_000))
+        assertTrue(deep.any { it.detail.contains("too large or malformed to read") })
+        val many = handHits("La/B<" + "Lx/Y;".repeat(12_000) + ">;")
+        assertTrue(many.any { it.detail.contains("too large or malformed to read") })
+        val inner = handHits("La/B" + "<TT;>.I".repeat(8_000) + ";")
+        assertTrue(inner.any { it.detail.contains("too large or malformed to read") })
+        assertTrue(handHits("L" + "/".repeat(60_000) + "x;").isNotEmpty())
+        // The two pattern fallbacks run over a 64k-character chain without a stack overflow.
+        assertTrue(handHits("L" + "a/".repeat(32_000) + "a<").any { it.detail.contains("too large or malformed to read") })
+        val text = "L" + "a/".repeat(32_000) + "a;"
+        val viaString = hitsOf(coreJava("Chain", "public class Chain { String s = \"$text\"; }"))
+        assertTrue(viaString.joinToString("\n") { it.toString().take(200) }, viaString.none { it.detail.contains("android") })
+    }
+
+    @Test fun freeTextSignatureKeepsTheNamesReadBeforeItBreaks() {
+        // Best effort for free text: the name after the primitive was read before the stray `!`, and the pattern alone would miss it.
+        val hits = hitsOf(coreJava("Txt", "public class Txt { String s = \"Ljava/util/Map<[ILandroid/os/Bundle;>;!\"; }"))
+        assertTrue(hits.joinToString("\n"), hits.any { it.where.endsWith("core/x/Txt.class") && it.detail.contains("android/os/Bundle") })
+    }
+
+    @Test fun classNameWithAStrayOrDoubledSlashIsNotAValidSignature() {
+        for (bad in listOf("L/a/B;", "La/B/;", "La//B;")) assertEquals(bad, null, CorePackageRule.signatureTypes(bad))
+        assertEquals(listOf("a/B"), CorePackageRule.signatureTypes("La/B;"))
+    }
+
     @Test fun signatureInALocalVariableTypeTableIsReported() {
         javacExtra = listOf("-g")
         val hits = hitsOf(coreJava("Lv", "public class Lv { void f() { java.util.Map<int[], android.os.Bundle> m = null; } }"))
