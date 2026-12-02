@@ -78,7 +78,7 @@ shutdown
 
 ### 4.1 Builder lane
 
-1. Create worktree `../launcher-wt/issue-<n>` on branch `agent/issue-<n>-<slug>` from the current `main`.
+1. Create worktree `../launcher-wt/issue-<n>` on branch `agent/issue-<n>-<slug>` from the current `master`.
 2. Run the builder headless with the issue body, the spec file, relevant ADRs and design docs named in the prompt, and the rules from `.claude/agents/builder.md`.
 3. Builder implements, writes unit tests, runs the issue's `verify` commands, commits, and returns a JSON result (`done` / `needs_human` / `blocked`) with real command output tails.
 4. Driver re-runs the `verify` commands itself in the worktree. A builder claim without a green re-run is a failure.
@@ -88,7 +88,7 @@ shutdown
 
 ### 4.2 Review lane
 
-Triggered whenever the PR has no verdict for its current **patch-id** (the stable hash of the PR's own diff; a rebase onto a newer `main` keeps it, a code change does not).
+Triggered whenever the PR has no verdict for its current **patch-id** (the stable hash of the PR's own diff; a rebase onto a newer `master` keeps it, a code change does not).
 
 1. Driver writes the PR diff and file list to files in a scratch directory.
 2. `reviewer` and `security-reviewer` run **in parallel**, read-only, each with the diff, the issue, the spec and the NFR doc, and each returns a verdict JSON.
@@ -132,10 +132,10 @@ One GitHub identity cannot approve its own PR, and the driver acts as one identi
 One PR merges at a time:
 
 1. Candidate = PR with `gate:review-pass`, `gate:security-pass`, green `ci-ok`, `agent-gate = success`, oldest first.
-2. If behind `main`: `gh pr update-branch`; wait for CI. Patch-id is unchanged, so verdicts stay valid. If the update conflicts, the builder gets a rebase-conflict iteration (counts toward the loop cap, and a changed patch-id means new review).
+2. If behind `master`: `gh pr update-branch`; wait for CI. Patch-id is unchanged, so verdicts stay valid. If the update conflicts, the builder gets a rebase-conflict iteration (counts toward the loop cap, and a changed patch-id means new review).
 3. `gh pr merge --squash --delete-branch`.
 4. Poll until merged; then close issue if still open; promote dependents to `status:ready`.
-5. Remaining open PRs are now behind `main`; they update on their turn.
+5. Remaining open PRs are now behind `master`; they update on their turn.
 
 Squash-only keeps history linear and each PR one revertable commit.
 

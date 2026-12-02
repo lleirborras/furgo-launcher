@@ -24,7 +24,7 @@ run_agent() {
 
 echo "scratch repo: $SCRATCH"
 cd "$SCRATCH" || exit 1
-git init -q -b main
+git init -q -b master
 git config user.email smoke@example.com
 git config user.name smoke
 mkdir -p .claude/agents
