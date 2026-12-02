@@ -42,6 +42,12 @@ sealed interface RevalidationState {
     data class Reason(val reason: String, val fix: PermissionFix?, val sinceNanos: Long) : RevalidationState
 }
 
+/**
+ * Proof of ownership of one registration. Only [RevalidationCoordinator.register] creates it; whoever holds it may
+ * unregister that registration, and nobody else can, because the id alone is not enough. Compared by identity.
+ */
+class RevalidationHandle internal constructor(val id: String)
+
 fun interface RevalidationSink {
     fun publish(checkId: String, state: RevalidationState)
 }
@@ -83,23 +89,33 @@ fun interface RevalidationScheduler {
  * A repeated visible event without hidden is a new event. Each check runs once per event, its repair at most once,
  * and a repaired check is re-checked once. Only checks registered when the first frame is signalled run in that
  * event; a late registrant waits for the next visible event. [unregister] means the feature no longer applies, so it
- * also clears the check's published reason.
+ * also clears the check's published reason. Ownership: [register] returns a [RevalidationHandle] and [unregister]
+ * needs it. A handle that is stale (already unregistered, or the id was registered again since) or that came from
+ * another coordinator does nothing. A caller that holds no handle cannot remove or replace a check. The cap of
+ * [MAX_CHECKS] is global, not per owner, so a caller can still fill it; the plugin host must police that.
+ *
+ * Order: when a new run starts, the checks that were not checked in the latest event they were part of come first, so
+ * rapid repeated visible events cannot starve the later checks; ties keep registration order.
  *
  * Re-entrancy: a lifecycle, register or unregister call made from inside the sink is deferred until the sink returns
  * and then applied in order, so the sink is never entered twice at once. A deferred [register] is validated at call
  * time (bad id, duplicate, full, counting the ones still deferred) and throws to its caller then, so it is never lost
  * later. The same calls made from inside a check or repair body (on the owner thread, as a test scheduler may do)
- * apply at once. If the sink or a delivery throws a [VirtualMachineError], it is rethrown and the deferred calls
- * still queued are dropped. A deferred call that throws any [Throwable] also drops the rest and rethrows it.
+ * apply at once. A deferred call raised from the sink while a deferred call is itself being applied (a nested drain,
+ * for example a deferred first-frame signal whose run publishes) waits until that whole deferred call returns, so the
+ * run it started finishes against the old state: its remaining steps still publish. If the sink or a delivery throws
+ * a [VirtualMachineError], it is rethrown and the deferred calls still queued are dropped. A deferred call that throws any [Throwable] also drops the rest and rethrows it.
  *
  * Fail closed: a check that throws (any [Throwable] except [VirtualMachineError], which is rethrown on the owner
- * thread) publishes a generic reason and does not stop the others; a repair that throws or returns false publishes
+ * thread, after the failing check and the checks of the run not yet delivered get the generic reason) publishes a
+ * generic reason and does not stop the others; a repair that throws or returns false publishes
  * the check's reason; a healthy check, or a repair followed by a healthy re-check, clears the reason. An
  * [InterruptedException] restores the thread's interrupt flag and publishes the generic reason for that check. The
  * same reason published again keeps its earlier `sinceNanos`.
  *
  * A [VirtualMachineError] from a check body is rethrown on the owner thread at delivery and abandons the run for that
- * event; the next visible event starts clean. A check body that hangs is not stopped here: the deadline is the
+ * event, after the failing check and the unrun checks have been published as "Check failed"; the next visible event
+ * starts clean. A check body that hangs is not stopped here: the deadline is the
  * production scheduler's duty (T-086, T-140).
  */
 class RevalidationCoordinator(
@@ -112,6 +128,10 @@ class RevalidationCoordinator(
     private val deferred = ArrayDeque<() -> Unit>()
     private val pendingIds = HashSet<String>()
     private val removedTokens = HashMap<String, AtomicBoolean>()
+    private val handles = HashMap<String, RevalidationHandle>()
+
+    /** The event in which each check was last delivered live; absent means never. */
+    private val lastChecked = HashMap<String, Long>()
     private var visible = false
     private var frameDrawn = false
     private var inSink = false
@@ -130,32 +150,42 @@ class RevalidationCoordinator(
     }
 
     /** Throws [IllegalArgumentException] for a bad or duplicate id, [IllegalStateException] when full. */
-    fun register(check: RevalidationCheck) {
+    fun register(check: RevalidationCheck): RevalidationHandle {
         val id = check.id
         require(FeatureRegistry.ID_PATTERN.matches(id)) { "check id" }
         require(id !in checks && id !in pendingIds) { "duplicate check id" }
         check(checks.size + pendingIds.size < MAX_CHECKS) { "too many checks" }
+        val handle = RevalidationHandle(id)
         if (inSink) {
             pendingIds.add(id)
             deferred.addLast {
                 pendingIds.remove(id)
-                add(id, check)
+                add(handle, check)
             }
         } else {
-            add(id, check)
+            add(handle, check)
         }
+        return handle
     }
 
-    private fun add(id: String, check: RevalidationCheck) {
+    private fun add(handle: RevalidationHandle, check: RevalidationCheck) {
+        val id = handle.id
         checks[id] = check
         removedTokens[id] = AtomicBoolean(false)
+        handles[id] = handle
+        lastChecked.remove(id)
     }
 
-    /** Removes the check and clears its published reason. */
-    fun unregister(id: String) {
+    /** Removes the check and clears its published reason. Does nothing for a stale or foreign [handle]. */
+    fun unregister(handle: RevalidationHandle) {
         guarded {
-            removedTokens.remove(id)?.set(true)
-            if (checks.remove(id) != null) publish(id, RevalidationState.Ok)
+            val id = handle.id
+            if (handles[id] === handle) {
+                handles.remove(id)
+                lastChecked.remove(id)
+                removedTokens.remove(id)?.set(true)
+                if (checks.remove(id) != null) publish(id, RevalidationState.Ok)
+            }
         }
     }
 
@@ -179,7 +209,10 @@ class RevalidationCoordinator(
         guarded {
             if (visible && !frameDrawn) {
                 frameDrawn = true
-                pump(Run(checks.entries.map { Entry(it.key, it.value, removedTokens.getValue(it.key)) }, event))
+                val list = checks.entries
+                    .map { Entry(it.key, it.value, removedTokens.getValue(it.key)) }
+                    .sortedBy { lastChecked[it.id] ?: -1L }
+                pump(Run(list, event))
             }
         }
     }
@@ -272,9 +305,19 @@ class RevalidationCoordinator(
         run.index++
         if (outcome is Outcome.Fatal) {
             run.abandoned = true
-            throw outcome.error
+            val error = outcome.error
+            try {
+                for (i in run.index - 1 until run.list.size) {
+                    val e = run.list[i]
+                    if (event == run.mine && live(e)) publishReason(e.id, CHECK_FAILED_REASON, null)
+                }
+            } catch (t: Throwable) {
+                if (t !== error) error.addSuppressed(t)
+            }
+            throw error
         }
         if (event == run.mine && live(entry)) {
+            lastChecked[entry.id] = run.mine
             when (outcome) {
                 null, Outcome.Interrupted -> publishReason(entry.id, CHECK_FAILED_REASON, null)
                 is Outcome.Done -> when (val result = outcome.result) {
@@ -372,6 +415,7 @@ class RevalidationCoordinator(
         const val MAX_CHECKS = 32
         const val MAX_REASON_LENGTH = FeatureRegistry.MAX_REASON_LENGTH
         const val CHECK_FAILED_REASON = "Check failed"
+        const val MAX_COMBINING_MARKS = 2
 
         private fun isForbidden(type: Byte): Boolean = when (type) {
             Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
@@ -380,21 +424,39 @@ class RevalidationCoordinator(
             else -> false
         }
 
+        /** Letters and symbols that draw nothing: Hangul fillers, halfwidth Hangul filler, braille blank. */
+        private fun isInvisibleFiller(cp: Int): Boolean =
+            cp == 0x115F || cp == 0x1160 || cp == 0x3164 || cp == 0xFFA0 || cp == 0x2800
+
+        private fun isMark(type: Byte): Boolean =
+            type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK ||
+                type == Character.COMBINING_SPACING_MARK
+
         /**
          * One line, at most [MAX_REASON_LENGTH] chars. Walks code points: control, format (bidi, tag, musical
-         * format), separator, private-use and unassigned code points become a space; lone surrogates are dropped.
+         * format), separator, private-use and unassigned code points and the invisible filler letters become a space;
+         * lone surrogates are dropped, and so are combining marks beyond [MAX_COMBINING_MARKS] in a row.
          */
         internal fun clean(text: String): String {
             val sb = StringBuilder()
             var i = 0
+            var marks = 0
             while (i < text.length) {
                 val cp = text.codePointAt(i)
                 val width = Character.charCount(cp)
                 i += width
                 val type = Character.getType(cp).toByte()
                 if (type == Character.SURROGATE) continue
+                val mark = isMark(type)
+                if (mark && marks >= MAX_COMBINING_MARKS) continue
                 if (sb.length + width > MAX_REASON_LENGTH) break
-                if (isForbidden(type)) sb.append(' ') else sb.appendCodePoint(cp)
+                if (isForbidden(type) || isInvisibleFiller(cp)) {
+                    sb.append(' ')
+                    marks = 0
+                } else {
+                    sb.appendCodePoint(cp)
+                    marks = if (mark) marks + 1 else 0
+                }
             }
             return sb.toString().trim().ifEmpty { CHECK_FAILED_REASON }
         }

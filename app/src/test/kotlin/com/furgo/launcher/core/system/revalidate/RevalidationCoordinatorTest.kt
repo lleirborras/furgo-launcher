@@ -177,29 +177,30 @@ class RevalidationCoordinatorTest {
 
     // REQ-SYS-003
     @Test fun unregisterClearsReasonAndInFlightResultIsDropped() {
+        lateinit var ha: RevalidationHandle
         val a = FakeCheck("a", result = {
-            coordinator.unregister("a")
+            coordinator.unregister(ha)
             CheckResult.Unrepairable("Lost")
         })
-        coordinator.register(a)
+        ha = coordinator.register(a)
         coordinator.onVisible()
         frame()
         assertEquals(listOf("a" to RevalidationState.Ok), published)
         val b = FakeCheck("b", result = { CheckResult.Unrepairable("Lost") })
-        coordinator.register(b)
+        val hb = coordinator.register(b)
         coordinator.onVisible()
         frame()
-        coordinator.unregister("b")
+        coordinator.unregister(hb)
         assertEquals(RevalidationState.Ok, last("b"))
     }
 
     // REQ-SYS-003
     @Test fun checkUnregisteredBeforeItsStepIsSkipped() {
         val a = FakeCheck("a")
-        coordinator.register(a)
+        val ha = coordinator.register(a)
         coordinator.onVisible()
         coordinator.onFirstFrameDrawn()
-        coordinator.unregister("a")
+        coordinator.unregister(ha)
         while (step()) { /* drain */ }
         assertEquals(0, a.checks)
     }
@@ -352,8 +353,7 @@ class RevalidationCoordinatorTest {
     // REQ-SYS-003
     @Test fun unregisteredCheckDoesNotRun() {
         val a = FakeCheck("a")
-        coordinator.register(a)
-        coordinator.unregister("a")
+        coordinator.unregister(coordinator.register(a))
         coordinator.onVisible()
         frame()
         assertEquals(0, a.checks)
@@ -379,13 +379,13 @@ class RevalidationCoordinatorTest {
 
     // REQ-SYS-003
     @Test fun registrationsAreBounded() {
-        repeat(RevalidationCoordinator.MAX_CHECKS) { coordinator.register(FakeCheck("c$it")) }
+        val handles = List(RevalidationCoordinator.MAX_CHECKS) { coordinator.register(FakeCheck("c$it")) }
         try {
             coordinator.register(FakeCheck("extra"))
             fail("accepted")
         } catch (expected: IllegalStateException) {
         }
-        coordinator.unregister("c0")
+        coordinator.unregister(handles[0])
         coordinator.register(FakeCheck("extra"))
     }
 
@@ -492,19 +492,20 @@ class RevalidationCoordinatorTest {
         var maxDepth = 0
         var count = 0
         lateinit var c: RevalidationCoordinator
+        val owned = HashMap<String, RevalidationHandle>()
         c = RevalidationCoordinator(clock, scheduler) { id, _ ->
             depth++
             maxDepth = maxOf(maxDepth, depth)
             count++
-            c.unregister(id)
+            owned[id]?.let { c.unregister(it) }
             c.onHidden()
-            c.unregister("zz")
+            c.unregister(RevalidationHandle("zz"))
             depth--
         }
         val a = FakeCheck("a", result = { CheckResult.Unrepairable("Lost") })
         val b = FakeCheck("b")
-        c.register(a)
-        c.register(b)
+        owned["a"] = c.register(a)
+        owned["b"] = c.register(b)
         c.onVisible()
         c.onFirstFrameDrawn()
         while (step()) { /* drain */ }
@@ -763,10 +764,10 @@ class RevalidationCoordinatorTest {
     // REQ-SYS-003
     @Test fun reRegisteredSameInstanceDropsTheOldStep() {
         val a = FakeCheck("a")
-        coordinator.register(a)
+        val first = coordinator.register(a)
         coordinator.onVisible()
         coordinator.onFirstFrameDrawn()
-        coordinator.unregister("a")
+        coordinator.unregister(first)
         coordinator.register(a)
         while (step()) { /* drain */ }
         assertEquals(0, a.checks)
@@ -774,14 +775,26 @@ class RevalidationCoordinatorTest {
     }
 
     // REQ-SYS-003
+    @Test fun reRegisteredInstanceRunsOnTheNextVisibleEvent() {
+        val a = FakeCheck("a")
+        coordinator.unregister(coordinator.register(a))
+        coordinator.register(a)
+        coordinator.onVisible()
+        frame()
+        assertEquals(1, a.checks)
+        assertEquals(RevalidationState.Ok, last("a"))
+    }
+
+    // REQ-SYS-003
     @Test fun checkUnregisteredByEarlierCheckIsNeverPosted() {
         val b = FakeCheck("b", result = { CheckResult.Repairable("x") })
+        lateinit var hb: RevalidationHandle
         val a = FakeCheck("a", result = {
-            coordinator.unregister("b")
+            coordinator.unregister(hb)
             CheckResult.Healthy
         })
         coordinator.register(a)
-        coordinator.register(b)
+        hb = coordinator.register(b)
         coordinator.onVisible()
         frame()
         assertEquals(0, b.checks)
@@ -937,11 +950,12 @@ class RevalidationCoordinatorTest {
         frame()
         assertEquals(1, a.checks)
         assertEquals(0, a.repairs)
+        lateinit var hb: RevalidationHandle
         val b = FakeCheck("b", result = {
-            coordinator.unregister("b")
+            coordinator.unregister(hb)
             CheckResult.Repairable("Lost")
         })
-        coordinator.register(b)
+        hb = coordinator.register(b)
         coordinator.onVisible()
         frame()
         assertEquals(1, b.checks)
@@ -951,15 +965,147 @@ class RevalidationCoordinatorTest {
     // REQ-SYS-003
     @Test fun sameInstanceReRegisteredBeforeItsTurnIsSkipped() {
         val b = FakeCheck("b")
+        lateinit var hb: RevalidationHandle
         val a = FakeCheck("a", result = {
-            coordinator.unregister("b")
+            coordinator.unregister(hb)
             coordinator.register(b)
             CheckResult.Healthy
         })
         coordinator.register(a)
-        coordinator.register(b)
+        hb = coordinator.register(b)
         coordinator.onVisible()
         frame()
         assertEquals(0, b.checks)
+    }
+
+    // REQ-SYS-003
+    @Test fun staleOrForeignHandleCannotUnregisterAnotherOwnersCheck() {
+        val old = coordinator.register(FakeCheck("a"))
+        coordinator.unregister(old)
+        val a = FakeCheck("a", result = { CheckResult.Unrepairable("Lost") })
+        val mine = coordinator.register(a)
+        coordinator.unregister(old)
+        coordinator.unregister(RevalidationHandle("a"))
+        val other = RevalidationCoordinator(clock, scheduler) { _, _ -> }
+        other.unregister(mine)
+        coordinator.onVisible()
+        frame()
+        assertEquals(1, a.checks)
+        assertEquals(RevalidationState.Reason("Lost", null, 5_000L), last("a"))
+        coordinator.unregister(mine)
+        assertEquals(RevalidationState.Ok, last("a"))
+    }
+
+    // REQ-SYS-003
+    @Test fun handleFromADeferredRegisterOwnsTheCheckOnceApplied() {
+        val own = HashMap<String, RevalidationHandle>()
+        val log = mutableListOf<String>()
+        lateinit var c: RevalidationCoordinator
+        c = RevalidationCoordinator(clock, scheduler) { id, _ ->
+            log += id
+            if (id == "seed") {
+                val h = c.register(FakeCheck("late"))
+                own["late"] = h
+                c.unregister(h)
+            }
+        }
+        val seed = c.register(FakeCheck("seed"))
+        c.unregister(seed)
+        assertEquals(listOf("seed", "late"), log)
+        assertEquals(1, own.size)
+    }
+
+    // REQ-SYS-003
+    @Test fun invisibleFillerLettersBecomeSpaces() {
+        for (cp in listOf(0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800)) {
+            assertEquals("cp $cp", "a b", RevalidationCoordinator.clean("a" + u(cp) + "b"))
+            assertEquals("cp $cp", "Check failed", RevalidationCoordinator.clean(u(cp, cp)))
+        }
+    }
+
+    // REQ-SYS-003
+    @Test fun consecutiveCombiningMarksAreCapped() {
+        val marks = u(0x301, 0x302, 0x303, 0x304, 0x305)
+        assertEquals("e" + u(0x301, 0x302) + "x", RevalidationCoordinator.clean("e" + marks + "x"))
+        assertEquals(
+            "e" + u(0x301, 0x302) + "f" + u(0x301, 0x302),
+            RevalidationCoordinator.clean("e" + marks + "f" + marks),
+        )
+        assertEquals("a" + u(0x20DD, 0x301), RevalidationCoordinator.clean("a" + u(0x20DD, 0x301, 0x302, 0x303)))
+    }
+
+    // REQ-SYS-003
+    @Test fun skippedChecksStartTheNextRunSoRapidVisibleEventsCannotStarveThem() {
+        val order = mutableListOf<String>()
+        val a = FakeCheck("a", result = { order += "a"; CheckResult.Healthy })
+        val b = FakeCheck("b", result = { order += "b"; CheckResult.Healthy })
+        val c = FakeCheck("c", result = { order += "c"; CheckResult.Healthy })
+        coordinator.register(a)
+        coordinator.register(b)
+        coordinator.register(c)
+        coordinator.onVisible()
+        coordinator.onFirstFrameDrawn()
+        step()
+        coordinator.onVisible()
+        step() // the cancelled step of the first event
+        coordinator.onFirstFrameDrawn()
+        step()
+        assertEquals(listOf("a", "b"), order)
+        coordinator.onVisible()
+        step()
+        coordinator.onFirstFrameDrawn()
+        step()
+        assertEquals(listOf("a", "b", "c"), order)
+        while (step()) { /* drain */ }
+        assertEquals(listOf("a", "b", "c", "a", "b"), order)
+    }
+
+    // REQ-SYS-003
+    @Test fun deferredCallRaisedDuringANestedDrainWaitsForTheWholeDeferredCall() {
+        val sync = RevalidationScheduler { work, deliver ->
+            work()
+            deliver()
+        }
+        val log = mutableListOf<String>()
+        var hiddenQueued = false
+        lateinit var c: RevalidationCoordinator
+        c = RevalidationCoordinator(clock, sync) { id, _ ->
+            log += id
+            if (id == "seed") {
+                c.onVisible()
+                c.onFirstFrameDrawn()
+            }
+            if (id == "a" && !hiddenQueued) {
+                hiddenQueued = true
+                c.onHidden()
+            }
+        }
+        val seed = c.register(FakeCheck("seed"))
+        c.register(FakeCheck("a", result = { CheckResult.Unrepairable("Lost") }))
+        c.register(FakeCheck("b", result = { CheckResult.Unrepairable("Lost") }))
+        c.unregister(seed)
+        assertEquals(listOf("seed", "a", "b"), log)
+    }
+
+    // REQ-SYS-003
+    @Test fun virtualMachineErrorFromACheckPublishesFailedForTheRestBeforeRethrowing() {
+        val a = FakeCheck("a", result = { throw OutOfMemoryError("boom") })
+        val b = FakeCheck("b")
+        val c = FakeCheck("c")
+        coordinator.register(a)
+        coordinator.register(b)
+        coordinator.register(c)
+        coordinator.onVisible()
+        coordinator.onFirstFrameDrawn()
+        try {
+            step()
+            fail("not rethrown")
+        } catch (expected: OutOfMemoryError) {
+        }
+        assertEquals(listOf("a", "b", "c"), published.map { it.first })
+        published.forEach { assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), it.second) }
+        assertEquals(0, b.checks)
+        while (step()) { /* drain */ }
+        assertEquals(0, c.checks)
     }
 }
