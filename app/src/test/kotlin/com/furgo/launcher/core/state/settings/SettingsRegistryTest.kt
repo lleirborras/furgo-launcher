@@ -339,6 +339,35 @@ class SettingsRegistryTest {
     }
 
     @Test
+    fun pluginTextWithOddSpacesIsRejectedAndPlainSpacesAreAccepted() {
+        val r = SettingsRegistry()
+        for ((i, sp) in listOf(0x200A, 0x2009, 0x202F, 0xA0).withIndex()) {
+            val space = u(sp)
+            assertEquals(
+                RegistrationResult.BAD_TITLE,
+                r.registerPluginDetailed("p", pluginSetting("t$i", u(0xA4D0) + space + "luetooth")),
+            )
+            assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("u$i", "Blue${space}tooth")))
+            assertEquals(
+                RegistrationResult.NO_EXPLANATION,
+                r.registerPluginDetailed("p", pluginSetting("e$i", "Title $i", explanation = "Some${space}text")),
+            )
+            assertEquals(
+                RegistrationResult.BAD_SYNONYMS,
+                r.registerPluginDetailed("p", pluginSetting("s$i", "Syn $i", synonyms = listOf("a${space}b"))),
+            )
+        }
+        assertTrue(r.pluginEntries().isEmpty())
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("ok1", "Blue tooth")))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("ok2", "Blue" + u(0x3000) + "tooth x")))
+    }
+
+    @Test
+    fun featureTextMayUseOtherSpaces() {
+        assertEquals(REGISTERED, SettingsRegistry().register(entry("a", "Blue" + u(0xA0) + "tooth")))
+    }
+
+    @Test
     fun pluginTitlesMixingCjkScriptsWithLatinAreAccepted() {
         val r = SettingsRegistry()
         val titles = listOf(

@@ -47,7 +47,7 @@ object SettingSections {
  * (one level: the root lists categories, each opens one screen, REQ-UX-130), titles of at most
  * [SettingsRegistry.MAX_QUERY_WORDS] words, text without control, format or separator characters, and a
  * letter or digit in title, explanation and synonyms. Title, explanation and synonyms have at most [MAX_MARKS_PER_BASE]
- * combining marks on one base character. Titles of plugin entries may mix, inside one word, only the CJK scripts (Han, Hiragana, Katakana,
+ * combining marks on one base character. Plugin text may use only U+0020 and U+3000 as spaces. Titles of plugin entries may mix, inside one word, only the CJK scripts (Han, Hiragana, Katakana,
  * Hangul, Bopomofo) and at most one other script. A word wholly in a
  * look-alike script is not detected. Content never throws.
  *
@@ -105,7 +105,9 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
             id, listOf(SettingSections.PLUGINS), setting.title, setting.explanation, setting.synonyms.toList(), owner,
         )
         return synchronized(lock) {
-            if (!hasNoLookalikeMix(entry.title)) return@synchronized RegistrationResult.BAD_TITLE
+            if (!plainSpacesOnly(entry.title) || !hasNoLookalikeMix(entry.title)) return@synchronized RegistrationResult.BAD_TITLE
+            if (!plainSpacesOnly(entry.explanation)) return@synchronized RegistrationResult.NO_EXPLANATION
+            if (!entry.synonyms.all { plainSpacesOnly(it) }) return@synchronized RegistrationResult.BAD_SYNONYMS
             store(entry, "plugin:" + id.id, pluginTitles, MAX_PLUGIN_ENTRIES, MAX_ENTRIES_PER_PLUGIN)
         }
     }
@@ -251,6 +253,17 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
             i += Character.charCount(cp)
         }
         scripts.size <= 1
+    }
+
+    /** False when [text] has a space separator other than U+0020 or U+3000, which could split a spoofed word. */
+    private fun plainSpacesOnly(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (Character.getType(cp).toByte() == Character.SPACE_SEPARATOR && cp != 0x20 && cp != 0x3000) return false
+            i += Character.charCount(cp)
+        }
+        return true
     }
 
     /** False when a base character carries more than [MAX_MARKS_PER_BASE] combining marks in a row. */
