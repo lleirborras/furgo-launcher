@@ -1224,12 +1224,12 @@ class CorePackageRuleTest {
     }
 
     /** A core class file that holds nothing but a `Signature` attribute with [signature], written by hand (javac never writes the hostile ones). */
-    private fun classWithSignature(signature: String): File {
+    private fun classWithSignature(signature: String, name: String = "com/furgo/launcher/core/x/Hand"): File {
         val dir = File(tmp, "hand${compiles++}")
-        val file = File(dir, "com/furgo/launcher/core/x/Hand.class").also { it.parentFile!!.mkdirs() }
+        val file = File(dir, "$name.class").also { it.parentFile!!.mkdirs() }
         java.io.DataOutputStream(file.outputStream()).use { o ->
             o.writeInt(0xCAFEBABE.toInt()); o.writeShort(0); o.writeShort(52); o.writeShort(7)
-            o.writeByte(1); o.writeUTF("com/furgo/launcher/core/x/Hand")
+            o.writeByte(1); o.writeUTF(name)
             o.writeByte(7); o.writeShort(1)
             o.writeByte(1); o.writeUTF("java/lang/Object")
             o.writeByte(7); o.writeShort(3)
@@ -1246,6 +1246,50 @@ class CorePackageRuleTest {
         val hits = scan(listOf(classWithSignature(signature), libJar)).violations
         assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", (System.nanoTime() - started) < 10_000_000_000L)
         return hits
+    }
+
+    /** Scans a core class that reaches the class `kotlinx/zz/Hand`, whose bytes are written by hand with [signature] (a jar, so it is a followed dependency). */
+    private fun depHits(signature: String): List<CorePackageRule.Violation> {
+        val stub = jarOf("stub${compiles}.jar", "kotlinx/zz/Hand.java" to "package kotlinx.zz; public class Hand { public static Object m() { return null; } }")
+        val core = compileWith(listOf(libJar, stub), coreJava("D2", "public class D2 { Object o = kotlinx.zz.Hand.m(); }"))
+        val hand = zip(classWithSignature(signature, "kotlinx/zz/Hand"), File(tmp, "hand${compiles++}.jar"))
+        return scan(listOf(core, hand, libJar)).violations
+    }
+
+    private val unreadable = "signature too large or malformed to read"
+
+    @Test fun descriptorNamesThatBreakTheClassNameRuleAreUnreadable() {
+        for (sig in listOf("Lcom/furgo/launcher/core/x[ILandroid/os/Bundle;", "Lcom/furgo/launcher/core//x;", "L/a/B;", "La/B/;")) {
+            val core = handHits(sig)
+            assertTrue("core $sig: ${core.joinToString("\n") { it.toString().take(200) }}", core.any { it.detail.contains(unreadable) })
+            val dep = depHits(sig)
+            assertTrue("dependency $sig: ${dep.joinToString("\n") { it.toString().take(200) }}", dep.any { it.detail.contains("dependency of core references $unreadable") })
+        }
+        // Real descriptors keep reading: `$` and `/` are ordinary.
+        assertTrue(handHits("Lcom/furgo/launcher/core/x/Hand\$In;").none { it.detail.contains(unreadable) })
+    }
+
+    @Test fun followedDependencyWithASignaturePastTheCapIsReported() {
+        val hits = depHits("La/B<".repeat(70) + "Lx/Y;" + ">;".repeat(70))
+        assertTrue(hits.joinToString("\n") { it.toString().take(200) }, hits.any { it.where.startsWith("kotlinx/zz/Hand") && it.detail.contains("dependency of core references $unreadable") })
+    }
+
+    private fun deepLocal(levels: Int) =
+        "public class %s { void f() { " + "java.util.List<".repeat(levels) + "java.util.Map<int[], android.os.Bundle>" + ">".repeat(levels) + " m = null; } }"
+
+    @Test fun androidTypeInAPastTheCapLocalVariableTypeTableIsReported() {
+        javacExtra = listOf("-g")
+        val core = hitsOf(coreJava("Deep", deepLocal(65).format("Deep")))
+        assertTrue(core.joinToString("\n") { it.toString().take(200) }, core.any { it.where.endsWith("core/x/Deep.class") && it.detail.contains("android/os/Bundle") })
+        val dep = hitsWith(
+            listOf(jarOf("deep.jar", "kotlinx/zz/Deep.java" to "package kotlinx.zz;\n" + deepLocal(65).format("Deep").replace("{ void f", "{ public static Object m() { return null; } void f"))),
+            coreJava("D3", "public class D3 { Object o = kotlinx.zz.Deep.m(); }"),
+        )
+        assertTrue(dep.joinToString("\n") { it.toString().take(200) }, dep.any { it.where.startsWith("kotlinx/zz/Deep") && it.detail.contains("android/os/Bundle") })
+        // The same string as a constant (free Utf8, no table).
+        val str = "Ljava/util/List<".repeat(65) + "Ljava/util/Map<[ILandroid/os/Bundle;>;" + ">;".repeat(65)
+        val viaString = hitsOf(coreJava("Deep2", "public class Deep2 { String s = \"$str\"; }"))
+        assertTrue(viaString.joinToString("\n") { it.toString().take(200) }, viaString.any { it.detail.contains("android/os/Bundle") })
     }
 
     @Test fun signatureBeyondTheCapsFailsInsteadOfBeingReadByPattern() {

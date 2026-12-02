@@ -50,8 +50,9 @@ import java.util.zip.ZipFile
  * `FastServiceLoader`/`FastServiceLoaderKt` if it ever became a dependency that core reaches (a known future false positive: the owner
  * decides then). Generic signatures are read token by token (identifiers, nesting depth, inner-class chain and name count are capped). A structural
  * descriptor or signature that the tokeniser rejects is a violation (a compiler never writes one, and the pattern misses a name after a
- * primitive); free text keeps the names read before it broke, plus the pattern. The patterns are non-recursive, so a 64k-character chain cannot overflow the stack. So a name after a primitive array in a type argument
- * (`Ljava/util/Map<[ILx/Y;>;`) is seen.
+ * primitive); free text keeps the names read before it broke, plus the pattern. The patterns are non-recursive, so a 64k-character chain cannot overflow the stack. A name after a primitive array in a
+ * type argument (`Ljava/util/Map<[ILx/Y;>;`) is seen. In free text that is not a well-formed signature, a platform-prefixed name is also
+ * looked for anywhere after an `L`, so a cap or a stray character cannot hide it.
  *
  * Result binding, `CorePackageRuleTest` prints `coreguard-stamp=<sha256>` (an `@AfterClass`) into its result XML. The hash covers the
  * `coreguard.*` values (paths), the content of the list files they name (paths) and the hashes of the rule and test sources
@@ -807,7 +808,10 @@ object CorePackageRule {
             val structural = cf.classRefs.toSet() + cf.descriptors
             cf.utf8.forEachIndexed { idx, s ->
                 if (s != null && idx !in structural) {
-                    (looseTypes(s) + readSignature(s).names).forEach { name ->
+                    val read = readSignature(s)
+                    // A string that is not a well-formed signature may hide a name right after a primitive (`[ILandroid/os/Bundle;`), where the anchored pattern cannot match.
+                    val unread = if (read.ok) emptyList() else PLATFORM_ANYWHERE.findAll(s).map { it.groupValues[1] }.toList()
+                    (looseTypes(s) + read.names + unread).forEach { name ->
                         if (name.startsWith("android/") || name.startsWith("androidx/")) found += "Android type $name"
                         else if (PLATFORM_PATHS.any { name.startsWith(it) }) found += "platform type $name"
                     }
@@ -835,10 +839,17 @@ object CorePackageRule {
         }
     }
 
+    private val PLATFORM_ANYWHERE = Regex(
+        """L((?:androidx|android|dalvik|com/android|org/json|org/xmlpull|org/apache/http|javax/microedition|kotlinx/coroutines/android)/[\w$/]++)[;<]""",
+    )
     private val FALLBACK_LOOSE = Regex("""(?<![\w/$])L([a-z_][\w$]*+/[\w$/]++)[;<]""")
     private val FALLBACK_STRUCTURAL = Regex("""(?<![\w/$])L([\w$/]++)[;<]""")
 
-    /** Object types named by a method or field descriptor; null if [s] is not a plain descriptor. */
+    /** A class name as the JVMS writes it (4.7.9.1): none of `. ; [ < > :`, no space or `(`, no leading, trailing or doubled `/`. */
+    private fun validClassName(name: String): Boolean =
+        name.isNotEmpty() && name.none { it in ".;[<>: (" } && !name.startsWith("/") && !name.endsWith("/") && !name.contains("//")
+
+    /** Object types named by a method or field descriptor; null if [s] is not a plain descriptor (a name that breaks the rule above makes it not one). */
     private fun descriptorTypes(s: String): List<String>? {
         val out = mutableListOf<String>()
         var i = 0
@@ -849,7 +860,7 @@ object CorePackageRule {
                     val e = s.indexOf(';', i)
                     if (e < 0) return null
                     val name = s.substring(i + 1, e)
-                    if (name.isEmpty() || name.any { it == '<' || it == '>' || it == ':' || it == '(' || it == ' ' }) return null
+                    if (!validClassName(name)) return null
                     out += name
                     i = e + 1
                 }
@@ -860,8 +871,8 @@ object CorePackageRule {
     }
 
     /**
-     * Class types named by a generic signature (JVMS 4.7.9.1: class, method or field signature), read token by token; null if [s] is not
-     * well formed. A type variable (`TT;`) names no class; an inner class of a parameterised type (`Lp/O<TT;>.I;`) names `p/O` and `p/O$I`.
+     * Class types named by a generic signature (JVMS 4.7.9.1: class, method or field signature), read token by token. Returns a
+     * [SignatureRead]: `ok = false` (malformed, or past a cap) with the names read so far. A type variable (`TT;`) names no class; an inner class of a parameterised type (`Lp/O<TT;>.I;`) names `p/O` and `p/O$I`.
      */
     internal fun readSignature(s: String): SignatureRead {
         val out = mutableListOf<String>()
