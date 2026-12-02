@@ -259,6 +259,27 @@ class LocationPrivacyRedactorTest {
     }
 
     @Test
+    fun hemispherePrefixedAndConcatenatedNmeaAreRemoved() {
+        assertRedacted("N4851.400 E12221.133", "4851", "12221")
+        assertRedacted("n4851.400,e12221.133", "4851", "12221")
+        assertRedacted("4851.400N00221.133E", "4851", "00221")
+        assertRedacted("4851.400 N 00221.133 E", "4851", "00221")
+    }
+
+    @Test
+    fun latLonWordFormsAreRemoved() {
+        assertRedacted("lat 48.9 lon 2.4", "48.9", "2.4")
+        assertRedacted("Latitude: 48.9, Longitude=-2.4", "48.9", "2.4")
+        assertRedacted("lng 2.4", "2.4")
+    }
+
+    @Test
+    fun aShortDottedPrefixBeforeTwoDecimalsIsRemovedOnTheLogPath() {
+        assertRedacted("v1.48.85", "48.85")
+        assertRedacted("app 12.48.85 x", "48.85")
+    }
+
+    @Test
     fun redactionIsIdempotent() {
         val once = LocationRedactor.redact("a 41.38879, 2.15899 b 41${deg}23'19\"N")
         assertEquals(once, LocationRedactor.redact(once))

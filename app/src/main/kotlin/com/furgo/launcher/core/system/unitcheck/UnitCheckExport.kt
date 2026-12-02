@@ -130,7 +130,7 @@ object UnitCheckExport {
     /**
      * Lowercase letters and digits only, with Cyrillic and Greek look-alikes folded to Latin and
      * i, l, 1, | folded to one letter and 0 to o, for label comparison. Best effort: other look-alikes
-     * (for example Armenian or Cherokee letters) are not folded; the real control is that the
+     * (for example Cherokee letters) are not folded; the real control is that the
      * location line is added by [text] from a typed value and a section line is always redacted.
      */
     private fun skeleton(text: String): String {
@@ -147,10 +147,14 @@ object UnitCheckExport {
         return out.toString()
     }
 
-    private val CONFUSABLES: Map<Char, Char> = mapOf(
+    internal val CONFUSABLES: Map<Char, Char> = mapOf(
         '\u0430' to 'a', '\u0435' to 'e', '\u043E' to 'o', '\u0440' to 'p', '\u0441' to 'c', '\u0445' to 'x',
         '\u0443' to 'y', '\u0456' to 'i', '\u0458' to 'j', '\u0455' to 's', '\u04CF' to 'l', '\u0501' to 'd',
         '\u03BF' to 'o', '\u03B1' to 'a', '\u03B9' to 'i', '\u03BD' to 'v', '\u03C1' to 'p', '\u0131' to 'i',
+        '\u043A' to 'k', '\u043C' to 'm', '\u043D' to 'h', '\u0442' to 't', '\u0432' to 'b',
+        '\u03B2' to 'b', '\u03B5' to 'e', '\u03BA' to 'k', '\u03C4' to 't', '\u03C5' to 'u', '\u03C7' to 'x',
+        '\u03B7' to 'n', '\u03B6' to 'z',
+        '\u0585' to 'o', '\u0578' to 'n', '\u057D' to 'u', '\u0570' to 'h', '\u0581' to 'g', '\u0575' to 'j',
     )
 
     private val reservedSkeleton = skeleton(LOCATION_LABEL)
@@ -183,7 +187,12 @@ object UnitCheckExport {
      * tail. Only explicit classes and lookarounds are used, so the JVM and Android regex engines agree.
      */
     internal fun clean(text: String, allowPackageNames: Boolean): String {
-        var s = LocationRedactor.normalise(text.take(SCAN_CHARS)).take(SCAN_CHARS).trim()
+        val window = try {
+            redactIdentifiers(text.take(SCAN_CHARS))
+        } catch (e: RuntimeException) {
+            return REDACTED
+        }
+        var s = LocationRedactor.normalise(window).take(SCAN_CHARS).trim()
         s = email.replace(s, REDACTED)
         s = vin.replace(s, REDACTED)
         s = LocationRedactor.degreeForms(s)
@@ -191,6 +200,34 @@ object UnitCheckExport {
         s = LocationRedactor.decimals(s)
         if (!allowPackageNames) s = packageName.replace(s, REDACTED)
         return s.take(MAX_FIELD_CHARS).trim()
+    }
+
+    /**
+     * Email, VIN and phone patterns run on an [IdentifierFold] copy (marks removed, look-alikes and
+     * non-ASCII digits folded) and the matching spans are replaced in the original, before the
+     * normaliser can read a mark as a minute or degree sign.
+     */
+    private fun redactIdentifiers(original: String): String {
+        val fold = IdentifierFold.of(original)
+        val folded = fold.text
+        val spans = ArrayList<IntRange>()
+        for (m in email.findAll(folded)) spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
+        for (m in vin.findAll(folded)) spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
+        for (m in phone.findAll(folded)) {
+            if (!isBenign(folded, m)) spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
+        }
+        if (spans.isEmpty()) return original
+        spans.sortBy { it.first }
+        val out = StringBuilder()
+        var pos = 0
+        for (span in spans) {
+            if (span.last < pos) continue
+            if (span.first > pos) out.append(original, pos, span.first)
+            out.append(REDACTED)
+            pos = span.last + 1
+        }
+        out.append(original, pos, original.length)
+        return out.toString()
     }
 
     private fun isBenign(whole: String, match: MatchResult): Boolean {

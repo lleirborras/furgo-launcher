@@ -154,11 +154,45 @@ class LocationPrivacyExportTest {
     }
 
     @Test
-    fun composedAccentsInsideAVinAreAKnownLimitTrackedSeparately() {
-        // The VIN pattern is ASCII only; VIN-versus-composed-accent handling is a separate follow-up, not part of REQ-SYS-221.
-        for (v in listOf("1H${u(0x01F4)}CM82633A004352", "1HG${u(0x0106)}M82633A004352")) {
+    fun composedAccentsInsideAVinAreRedacted() {
+        val vins = listOf(
+            "1H${u(0x01F4)}CM82633A004352", "1HG${u(0x0106)}M82633A004352",
+            "1HG${u(0x0043, 0x0301)}M82633A004352", "1HGCM82633${u(0x0041, 0x0308)}004352", "1H${u(0x0047, 0x0301)}CM82633A004352",
+            "1HGCM82633${u(0x0301)}A004352", "1HGCM8${u(0x0308)}2633A004352",
+            "1HGCM82633${u(0x0410)}004352", "1HGCM${u(0x0668)}2633A004352", "1HG${u(0x0421)}M82633A004352", "1HGCM82633A00${u(0xFF14)}352",
+            "1HGCM82633A${u(0x041E)}04352", "1HGCM82633A${u(0x0585)}04352",
+        )
+        for (v in vins) {
             val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
-            assertTrue(v, text.contains("82633"))
+            assertFalse(v + " in:\n" + text, text.contains("82633") || text.contains("004352") || text.contains("2633"))
+            assertTrue(text, text.contains("V: ${UnitCheckExport.REDACTED}"))
+        }
+    }
+
+    @Test
+    fun emailAndPhoneWithMarksOrLookAlikesAreRedacted() {
+        val values = listOf(
+            "jo${u(0x0065, 0x0301)}hn.doe@example.com", "john.doe@ex${u(0x0061, 0x0308)}mple.com", "j${u(0x043E)}hn.doe@example.com",
+            "0611${u(0x0301)}23344", "06112${u(0x0308)}3344", "+33 6 11 2${u(0x0301)}3 34 4", "${u(0x0660, 0x0666, 0x0661, 0x0661)}233 44",
+        )
+        for (v in values) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("P", v)))
+            assertFalse(v + " in:\n" + text, text.contains("doe") || text.contains("3344") || text.contains("33 44") || text.contains("example"))
+        }
+    }
+
+    @Test
+    fun identifierFoldingFinishesOnHostile4096CharInputs() {
+        val inputs = listOf(
+            "A${u(0x0301)}".repeat(2048), "1${u(0x0301)}".repeat(2048), "a.b@".repeat(1024), "${u(0x0410)}1".repeat(2048),
+            "+1 ".repeat(1400), u(0x0301).repeat(4096),
+        )
+        for (v in inputs) {
+            val start = System.nanoTime()
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("H", v)))
+            val ms = (System.nanoTime() - start) / 1_000_000
+            assertTrue(text, text.startsWith(UnitCheckExport.HEADER))
+            assertTrue("took $ms ms", ms < 2000)
         }
     }
 
