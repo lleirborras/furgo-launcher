@@ -17,7 +17,7 @@ interface SysfsReader {
 
 /**
  * What the unit reports about performance, before validation. A null field is unanswered.
- * [thermalStatus] is the raw `PowerManager` status int; [thermalHeadroom] the raw headroom float.
+ * [thermalStatus] is the raw `PowerManager` status int; [thermalHeadroom] the raw headroom float. The section shows headroom as a whole percent (1.0 = 100 %).
  */
 data class PerfProbeValues(
     val apiLevel: Int?,
@@ -110,7 +110,7 @@ object UnitCheckPerf {
     private fun headroom(api: Int?, value: Float?): String {
         if (api == null || api < MIN_HEADROOM_API || value == null) return NOT_AVAILABLE
         if (value.isNaN() || value.isInfinite() || value < 0f || value > MAX_HEADROOM) return NOT_AVAILABLE
-        val hundredths = Math.round(value * 100f)
-        return "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')}"
+        // Whole percent with a unit: a decimal such as "0.85" would look like a coordinate to the export redactor.
+        return "${Math.round(value * 100f)} %"
     }
 }
