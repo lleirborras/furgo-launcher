@@ -24,9 +24,11 @@ import com.furgo.launcher.core.common.Clock
  * - Restricted ([setRestricted]; the initial value is true, fail closed). The caller passes the one REQ-UX-024
  *   restricted value of the driving policy; what counts as restricted (Stopped, Unknown) is not decided here.
  *   While restricted: a member that is not allowed while restricted is never shown, and the visible member is
- *   replaced at once if it is one, or if it goes stale or empty. The only automatic switch otherwise is one
- *   caused by a guidance member whose activity changed since the restriction began (start or end). It is
- *   still held back by dwell and hold. A switch that dwell or hold deferred before the restriction does not
+ *   replaced at once if it is one, or if it goes stale or empty, but never faster than once per second
+ *   (an unusable member is then hidden and its replacement waits). The only automatic switch otherwise is
+ *   one caused by a guidance member whose activity changed since the restriction began (start or end),
+ *   and only to a live guidance member or back to the member shown before it. It is still held back by
+ *   dwell and hold. A switch that dwell or hold deferred before the restriction does not
  *   fire during it; it is evaluated again when the restriction ends. Non-guidance activity is frozen at its
  *   value when the restriction began.
  *
@@ -47,6 +49,7 @@ class MultiStateSlot(
     private var restricted = true
     private var frozenActive: Map<String, Boolean> = snapshotActive()
     private var guidanceChanged = false
+    private var returnId: String? = null
     private var visibleId: String? = null
     private var lastChangeNanos: Long? = null
     private var lastManualNanos: Long? = null
@@ -62,12 +65,16 @@ class MultiStateSlot(
         }
     }
 
-    /** [value] is the REQ-UX-024 restricted value. Repeating the current value changes nothing. */
+    /**
+     * [value] is the REQ-UX-024 restricted value, as the driving policy decides it. How Stopped and Unknown
+     * map to it is not decided here (T-023). Repeating the current value changes nothing.
+     */
     fun setRestricted(value: Boolean) {
         synchronized(lock) {
             if (value == restricted) return
             restricted = value
             guidanceChanged = false
+            returnId = null
             if (value) frozenActive = snapshotActive()
             apply()
         }
@@ -110,6 +117,9 @@ class MultiStateSlot(
     fun nextCheckAtNanos(): Long? = synchronized(lock) {
         apply()
         val now = clock.monotonicNanos()
+        if (restricted && visibleId == null && config.members.any { eligible(it) }) {
+            return lastChangeNanos?.plus(MIN_RESTRICTED_GAP_MILLIS * NANOS_PER_MILLI) ?: now
+        }
         if (!switchWanted()) return null
         val dwellEnd = lastChangeNanos?.plus(timing.dwellMillis * NANOS_PER_MILLI) ?: now
         val holdEnd = lastManualNanos?.plus(timing.holdMillis * NANOS_PER_MILLI) ?: now
@@ -143,21 +153,47 @@ class MultiStateSlot(
         lastManualNanos?.let { if (now < it) lastManualNanos = now }
     }
 
-    /** Replaces a visible member that can no longer be shown, ignoring dwell and hold. True if it did. */
+    /**
+     * Replaces a visible member that can no longer be shown, ignoring dwell and hold. True if it did.
+     * While restricted, replacements keep [MIN_RESTRICTED_GAP_MILLIS] between changes (REQ-UX-015): when
+     * that floor blocks, an unusable member is hidden (null, the placeholder) and the replacement waits.
+     * Hiding does not restart the floor.
+     */
     private fun replaceUnusable(now: Long): Boolean {
         val current = visibleId?.let { byId[it] }
         if (current != null && eligible(current)) return false
         val next = if (automatic) best()?.id else config.members.firstOrNull { eligible(it) }?.id
         if (next == visibleId) return false
+        if (restricted && next != null && elapsedMillis(lastChangeNanos, now) < MIN_RESTRICTED_GAP_MILLIS) {
+            if (visibleId == null) return false
+            visibleId = null
+            return true
+        }
         show(next, now)
         return true
+    }
+
+    /**
+     * The member automatic mode wants. Restricted, it is only a live guidance member, or else the member shown
+     * before the guidance change; never a non-guidance member picked from activity frozen before the restriction.
+     */
+    private fun target(): SlotMemberSpec? {
+        if (!restricted) return best()
+        val guidance = config.priority.asSequence().mapNotNull { byId[it] }
+            .firstOrNull { it.isGuidance && eligible(it) && liveActive(it) }
+        if (guidance != null) return guidance
+        val current = visibleId?.let { byId[it] }
+        if (current != null && !current.isGuidance) return current
+        return returnId?.let { byId[it] }?.takeIf { eligible(it) }
+            ?: config.members.firstOrNull { eligible(it) && !it.isGuidance }
+            ?: current
     }
 
     /** True when automatic mode would change the visible member if time allowed it. */
     private fun switchWanted(): Boolean {
         if (!automatic || visibleId == null) return false
         if (restricted && !guidanceChanged) return false
-        val target = best() ?: return false
+        val target = target() ?: return false
         return target.id != visibleId
     }
 
@@ -166,7 +202,7 @@ class MultiStateSlot(
         clampClocks(now)
         if (replaceUnusable(now)) return
         if (!automatic || (restricted && !guidanceChanged)) return
-        val target = best()
+        val target = target()
         if (target == null || target.id == visibleId) {
             guidanceChanged = false
             return
@@ -174,6 +210,8 @@ class MultiStateSlot(
         if (elapsedMillis(lastChangeNanos, now) < timing.dwellMillis) return
         if (elapsedMillis(lastManualNanos, now) < timing.holdMillis) return
         guidanceChanged = false
+        val current = visibleId?.let { byId[it] }
+        returnId = if (restricted && target.isGuidance && current != null && !current.isGuidance) current.id else null
         show(target.id, now)
     }
 
@@ -183,5 +221,6 @@ class MultiStateSlot(
 
     private companion object {
         const val NANOS_PER_MILLI = 1_000_000L
+        const val MIN_RESTRICTED_GAP_MILLIS = 1_000L
     }
 }

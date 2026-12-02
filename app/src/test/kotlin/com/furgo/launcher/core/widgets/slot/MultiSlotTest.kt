@@ -13,6 +13,7 @@ class MultiSlotTest {
     private val clock = FakeClock()
     private val live = MemberSignal(active = true)
     private val idle = MemberSignal(active = false)
+    private var aStale = false
 
     private val members = listOf(
         SlotMemberSpec("nav", isGuidance = true, allowedWhileRestricted = true),
@@ -201,8 +202,65 @@ class MultiSlotTest {
         val s = slot(dwell = 1_000L, hold = 60_000L, m = m)
         assertEquals("clock", s.cycle())
         assertEquals("video", s.cycle())
+        clock.advanceMillis(1_000)
         s.setRestricted(true)
         assertEquals("clock", s.visible())
+    }
+
+    @Test
+    fun replacementWhileRestrictedKeepsOneSecondBetweenChanges() { // REQ-PLUG-031, REQ-UX-015
+        val m = listOf(
+            SlotMemberSpec("a", allowedWhileRestricted = true),
+            SlotMemberSpec("b", allowedWhileRestricted = true),
+        )
+        val s = slot(dwell = 1_000L, hold = 0, m = m)
+        s.setRestricted(true)
+        val usable = { id: String -> id == "a" && !aStale || id == "b" && aStale }
+        val changes = mutableListOf<Long>()
+        var last: String? = s.visible()
+        val start = clock.monotonicNanos()
+        repeat(60) { i ->
+            aStale = i % 2 == 0
+            s.update("a", MemberSignal(active = false, stale = aStale))
+            s.update("b", MemberSignal(active = false, stale = !aStale))
+            fun seen(v: String?) {
+                if (v != null) assertTrue("unusable member shown: $v", usable(v))
+                if (v != null && v != last) changes += (clock.monotonicNanos() - start) / 1_000_000L
+                if (v != null) last = v
+            }
+            seen(s.visible())
+            seen(s.at(100))
+        }
+        assertTrue("changes: $changes", changes.size >= 2)
+        changes.zipWithNext().forEach { (x, y) -> assertTrue("gap $x $y", y - x >= 1_000L) }
+    }
+
+    @Test
+    fun restrictedGuidanceThatStartsAndEndsInsideOneDwellDoesNotRevealFrozenActivity() { // REQ-PLUG-031
+        val s = slot(dwell = 10_000L, hold = 60_000L)
+        s.update("clock", live)
+        assertEquals("clock", s.visible())
+        s.update("media", live)
+        assertEquals("clock", s.at(1_000))
+        s.setRestricted(true)
+        s.update("nav", live)
+        assertEquals("clock", s.at(2_000))
+        s.update("nav", idle)
+        assertEquals("clock", s.at(30_000))
+        assertNull(s.nextCheckAtNanos())
+    }
+
+    @Test
+    fun restrictedGuidanceEndReturnsToTheMemberShownBefore() { // REQ-PLUG-031
+        val s = slot(dwell = 1_000L, hold = 0)
+        s.update("clock", live)
+        assertEquals("clock", s.visible())
+        s.update("media", live)
+        s.setRestricted(true)
+        s.update("nav", live)
+        assertEquals("nav", s.at(1_000))
+        s.update("nav", idle)
+        assertEquals("clock", s.at(1_000))
     }
 
     @Test
@@ -226,15 +284,17 @@ class MultiSlotTest {
         repeat(35) {
             mediaOn = !mediaOn
             s.update("media", if (mediaOn) live else idle)
-            val now = s.at(1_000)
-            if (now != last) {
-                switchTimes += (clock.monotonicNanos() - start) / 1_000_000L
-                last = now
+            fun seen(now: String?) {
+                if (now != last) {
+                    switchTimes += (clock.monotonicNanos() - start) / 1_000_000L
+                    last = now
+                }
             }
+            seen(s.visible())
+            seen(s.at(1_000))
         }
         assertTrue("switches: $switchTimes", switchTimes.size in 1..4)
-        // A switch is seen up to one 1 s step after it happened, so a gap can read 1 s short.
-        switchTimes.zipWithNext().forEach { (a, b) -> assertTrue("gap $a $b", b - a >= 9_000L) }
+        switchTimes.zipWithNext().forEach { (a, b) -> assertTrue("gap $a $b", b - a >= 10_000L) }
     }
 
     @Test

@@ -1,6 +1,10 @@
 package com.furgo.launcher.core.widgets.slot
 
-/** One member of a multi-state slot, as declared by the user or a plugin (REQ-PLUG-030). */
+/**
+ * One member of a multi-state slot (REQ-PLUG-030). A plugin supplies only the id; the launcher sets
+ * [isGuidance] and [allowedWhileRestricted]. Ids are ASCII, so look-alike ids are possible: the UI shows
+ * launcher-owned labels, never the id.
+ */
 data class SlotMemberSpec(
     val id: String,
     /**
