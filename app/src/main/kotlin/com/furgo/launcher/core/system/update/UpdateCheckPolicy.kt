@@ -2,7 +2,6 @@ package com.furgo.launcher.core.system.update
 
 import com.furgo.launcher.core.common.Clock
 import com.furgo.launcher.core.driving.state.DrivingState
-import com.furgo.launcher.core.system.start.StartPath
 
 /** Link kind as the platform layer reports it. Anything not known to be unmetered blocks a check. */
 enum class UpdateNetwork { UNMETERED, METERED, NONE, UNKNOWN }
@@ -15,8 +14,8 @@ enum class UpdateCheckReason {
     NOT_PARKED,
     NETWORK_METERED,
     NETWORK_UNAVAILABLE,
+    CLOCK_NOT_SET,
     CLOCK_WENT_BACKWARDS,
-    CLOCK_JUMPED_FORWARD,
     TOO_SOON,
     BACKING_OFF,
 }
@@ -33,7 +32,7 @@ data class UpdateCheckConfig(
     val backoffBaseMillis: Long = 15 * MINUTE_MILLIS,
     /** The backoff never exceeds this. */
     val backoffCapMillis: Long = 6 * HOUR_MILLIS,
-    /** A wall clock this far past the last stamp is not trusted. */
+    /** A stamp this far from now, in either direction, is stale and ignored. */
     val maxPlausibleGapMillis: Long = 400 * DAY_MILLIS,
 ) {
     init {
@@ -60,12 +59,17 @@ data class UpdateCheckConfig(
     }
 }
 
-/** What the caller knows at the moment it wants to check. */
+/**
+ * What the caller knows at the moment it wants to check.
+ *
+ * The caller resets [checkedThisStart] at every new start path (boot, wake, restart, resume) and sets
+ * it when a check begins (hand-off to T-242); the policy keeps no state.
+ */
 data class UpdateCheckRequest(
     val userEnabled: Boolean,
-    val startPath: StartPath,
     /** True when a check already ran for this start path (REQ-SYS-210: at most one). */
     val checkedThisStart: Boolean,
+    /** The RAW state: UNKNOWN blocks whatever `UnknownPolicy` says. Only PARKED allows. */
     val driving: DrivingState,
     val network: UpdateNetwork,
     val record: UpdateCheckRecord,
@@ -74,10 +78,16 @@ data class UpdateCheckRequest(
 /**
  * Pure decision: may an update check run now (REQ-SYS-210, REQ-SYS-220)?
  *
- * Fail closed. Rules apply in the order of [UpdateCheckReason]: a disabled feature answers DISABLED
- * before anything else is looked at. Only PARKED allows a check; UNKNOWN and STOPPED count as moving.
- * A wall clock behind a stored stamp, or more than the plausible gap ahead of it, allows nothing.
- * It never starts a request: the caller does that after ALLOWED.
+ * Fail closed on the request, never forever on the record. Rules apply in the order of
+ * [UpdateCheckReason]: a disabled feature answers DISABLED before anything else is looked at. Only
+ * PARKED allows a check; UNKNOWN and STOPPED count as moving. A wall clock below
+ * [UpdateCheckRecord.WALL_CLOCK_FLOOR_MILLIS] decides nothing (CLOCK_NOT_SET). A stamp ahead of now by
+ * at most the plausible gap blocks (CLOCK_WENT_BACKWARDS); a stamp older than the plausible gap, or
+ * further ahead than it, is stale and ignored, so the worst case is one extra check, which then
+ * overwrites it. It never starts a request: the caller does that after ALLOWED.
+ *
+ * Open owner decision (HD-10 / T-023): STOPPED blocks checks, and a GPS-only unit never reads PARKED,
+ * so checks never run on the reference unit until that is decided.
  */
 class UpdateCheckPolicy(
     private val clock: Clock,
@@ -96,12 +106,11 @@ class UpdateCheckPolicy(
             UpdateNetwork.NONE, UpdateNetwork.UNKNOWN -> return UpdateCheckReason.NETWORK_UNAVAILABLE
         }
         val now = clock.wallMillis()
-        if (now <= 0) return UpdateCheckReason.CLOCK_WENT_BACKWARDS
-        val success = r.record.lastSuccessWallMillis
-        val failure = r.record.lastFailureWallMillis
-        for (stamp in listOfNotNull(success, failure)) {
-            if (now < stamp) return UpdateCheckReason.CLOCK_WENT_BACKWARDS
-            if (now - stamp > config.maxPlausibleGapMillis) return UpdateCheckReason.CLOCK_JUMPED_FORWARD
+        if (now < UpdateCheckRecord.WALL_CLOCK_FLOOR_MILLIS) return UpdateCheckReason.CLOCK_NOT_SET
+        val success = r.record.lastSuccessWallMillis?.takeUnless { isStale(it, now) }
+        val failure = r.record.lastFailureWallMillis?.takeUnless { isStale(it, now) }
+        if ((success != null && now < success) || (failure != null && now < failure)) {
+            return UpdateCheckReason.CLOCK_WENT_BACKWARDS
         }
         if (success != null && now - success < config.minIntervalMillis) return UpdateCheckReason.TOO_SOON
         if (failure != null && now - failure < config.backoffMillis(r.record.consecutiveFailures)) {
@@ -109,4 +118,7 @@ class UpdateCheckPolicy(
         }
         return UpdateCheckReason.ALLOWED
     }
+
+    private fun isStale(stamp: Long, now: Long): Boolean =
+        if (stamp > now) stamp - now > config.maxPlausibleGapMillis else now - stamp > config.maxPlausibleGapMillis
 }

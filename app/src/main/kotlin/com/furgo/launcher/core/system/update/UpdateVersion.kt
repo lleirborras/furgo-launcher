@@ -4,7 +4,7 @@ enum class VersionComparison { EQUAL, NEWER, OLDER, MALFORMED }
 
 /**
  * Compares dotted numeric versions ("1.4", "2.0.1"; 1 to 6 parts of 1 to 9 ASCII digits). A missing
- * trailing part counts as 0, so "1.2" equals "1.2.0". Anything else is MALFORMED. Never throws.
+ * trailing part counts as 0, so "1.2" equals "1.2.0"; leading zeros are accepted ("01.2" equals "1.2"). Anything else is MALFORMED. Never throws.
  * NEWER means [offered] is newer than [installed].
  */
 fun compareVersions(installed: String, offered: String): VersionComparison {
@@ -22,6 +22,7 @@ private const val MAX_PARTS = 6
 private const val MAX_DIGITS = 9
 
 private fun parseVersion(text: String): List<Int>? {
+    if (text.length > MAX_PARTS * (MAX_DIGITS + 1)) return null
     val parts = text.split('.')
     if (parts.size > MAX_PARTS) return null
     val out = ArrayList<Int>(parts.size)

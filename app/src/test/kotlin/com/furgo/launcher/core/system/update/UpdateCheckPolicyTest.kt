@@ -3,7 +3,6 @@ package com.furgo.launcher.core.system.update
 import com.furgo.launcher.core.common.FakeClock
 import com.furgo.launcher.core.common.u
 import com.furgo.launcher.core.driving.state.DrivingState
-import com.furgo.launcher.core.system.start.StartPath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,7 +11,7 @@ import org.junit.Test
 
 class UpdateCheckPolicyTest {
     private val day = UpdateCheckConfig.DAY_MILLIS
-    private val now = 1_000 * day
+    private val now = UpdateCheckRecord.WALL_CLOCK_FLOOR_MILLIS + 1_000 * day
     private val clock = FakeClock(wallMillis = now)
     private val config = UpdateCheckConfig()
     private val policy = UpdateCheckPolicy(clock, config)
@@ -23,8 +22,7 @@ class UpdateCheckPolicyTest {
         driving: DrivingState = DrivingState.PARKED,
         network: UpdateNetwork = UpdateNetwork.UNMETERED,
         record: UpdateCheckRecord = UpdateCheckRecord.NONE,
-        path: StartPath = StartPath.BOOT,
-    ) = UpdateCheckRequest(enabled, path, checked, driving, network, record)
+    ) = UpdateCheckRequest(enabled, checked, driving, network, record)
 
     private fun reason(r: UpdateCheckRequest) = policy.decide(r).reason
 
@@ -46,9 +44,7 @@ class UpdateCheckPolicyTest {
 
     // REQ-SYS-210
     @Test fun disabledNeverChecksInAnyState() {
-        for (path in StartPath.values()) {
-            assertEquals(UpdateCheckReason.DISABLED, reason(request(enabled = false, path = path)))
-        }
+        assertEquals(UpdateCheckReason.DISABLED, reason(request(enabled = false)))
         assertEquals(
             UpdateCheckReason.DISABLED,
             reason(request(enabled = false, driving = DrivingState.MOVING, network = UpdateNetwork.METERED)),
@@ -145,28 +141,6 @@ class UpdateCheckPolicyTest {
     }
 
     // REQ-SYS-210
-    @Test fun hugeForwardJumpFailsClosed() {
-        val rec = UpdateCheckRecord.NONE.afterSuccess(now - config.maxPlausibleGapMillis)
-        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = rec)))
-        clock.advanceMillis(1)
-        assertEquals(UpdateCheckReason.CLOCK_JUMPED_FORWARD, reason(request(record = rec)))
-    }
-
-    // REQ-SYS-210
-    @Test fun hugeForwardJumpOnFailureStampFailsClosed() {
-        val rec = UpdateCheckRecord.NONE.afterFailure(1L)
-        assertEquals(UpdateCheckReason.CLOCK_JUMPED_FORWARD, reason(request(record = rec)))
-    }
-
-    // REQ-SYS-210
-    @Test fun nonPositiveWallClockFailsClosedWithNoRecord() {
-        clock.jumpWallMillis(-now)
-        assertEquals(UpdateCheckReason.CLOCK_WENT_BACKWARDS, reason(request()))
-        clock.jumpWallMillis(-5)
-        assertEquals(UpdateCheckReason.CLOCK_WENT_BACKWARDS, reason(request()))
-    }
-
-    // REQ-SYS-210
     @Test fun rebootDoesNotChangeTheDecision() {
         val rec = UpdateCheckRecord.NONE.afterSuccess(now - 1)
         clock.reboot()
@@ -182,10 +156,71 @@ class UpdateCheckPolicyTest {
     }
 
     // REQ-SYS-210
-    @Test fun invalidStoredRecordsBecomeConservative() {
+    @Test fun staleOldStampIsIgnoredAndRecovers() {
+        val rec = UpdateCheckRecord.NONE.afterSuccess(now - config.maxPlausibleGapMillis)
+        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = rec)))
+        clock.advanceMillis(1)
+        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = rec)))
+        val failed = UpdateCheckRecord.NONE.afterFailure(now - config.maxPlausibleGapMillis - 1)
+        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = failed)))
+    }
+
+    // REQ-SYS-210
+    @Test fun checksOffForFourteenMonthsThenRecovers() {
+        val rec = UpdateCheckRecord.NONE.afterSuccess(now)
+        clock.advanceMillis(430 * day)
+        val d = policy.decide(request(record = rec))
+        assertTrue(d.allowed)
+        assertEquals(clock.wallMillis(), rec.afterSuccess(clock.wallMillis()).lastSuccessWallMillis)
+    }
+
+    // REQ-SYS-210
+    @Test fun epochClockDecidesNothingThenCorrectedClockRecovers() {
+        val rtcLess = FakeClock(wallMillis = 5L)
+        val p = UpdateCheckPolicy(rtcLess, config)
+        assertEquals(UpdateCheckReason.CLOCK_NOT_SET, p.decide(request()).reason)
+        rtcLess.jumpWallMillis(UpdateCheckRecord.WALL_CLOCK_FLOOR_MILLIS - 6)
+        assertEquals(UpdateCheckReason.CLOCK_NOT_SET, p.decide(request()).reason)
+        rtcLess.jumpWallMillis(1)
+        assertEquals(UpdateCheckReason.ALLOWED, p.decide(request()).reason)
+    }
+
+    // REQ-SYS-210
+    @Test fun noStampIsWrittenWithImplausibleClock() {
+        assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.NONE.afterSuccess(0L))
+        assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.NONE.afterFailure(-5L))
+        assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.NONE.afterAttemptStarted(1_000L))
+        assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.conservative(0L))
+        assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.conservative(-1L))
+    }
+
+    // REQ-SYS-210
+    @Test fun farFutureStampIsStaleNotBlocking() {
+        val far = UpdateCheckRecord(Long.MAX_VALUE, null, 0)
+        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = far)))
+        val ahead = UpdateCheckRecord(now + config.maxPlausibleGapMillis + 1, null, 0)
+        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = ahead)))
+    }
+
+    // REQ-SYS-210
+    @Test fun storedStampsFarAheadAreRejected() {
+        for (stamp in listOf(Long.MAX_VALUE, now + 2 * day)) {
+            val l = UpdateCheckRecord.fromStored(stamp, null, 0, now)
+            assertFalse("$stamp", l.valid)
+            assertEquals(UpdateCheckRecord.conservative(now), l.record)
+            val f = UpdateCheckRecord.fromStored(null, stamp, 1, now)
+            assertFalse("$stamp", f.valid)
+        }
+        assertTrue(UpdateCheckRecord.fromStored(now + day, null, 0, now).valid)
+    }
+
+    // REQ-SYS-210
+    @Test fun invalidStoredRecordsBecomeConservativeAndRecover() {
+        val floor = UpdateCheckRecord.WALL_CLOCK_FLOOR_MILLIS
         val bad = listOf(
             Triple(-5L, null, 0),
             Triple(0L, null, 0),
+            Triple(floor - 1, null, 0),
             Triple(null, -1L, 1),
             Triple(null, null, -1),
             Triple(null, null, UpdateCheckRecord.MAX_FAILURES + 1),
@@ -199,13 +234,64 @@ class UpdateCheckPolicyTest {
             assertEquals(now, l.record.lastSuccessWallMillis)
             assertEquals(UpdateCheckReason.TOO_SOON, reason(request(record = l.record)))
         }
-    }
-
-    // REQ-SYS-210
-    @Test fun invalidStoredRecordRecoversAfterOneInterval() {
         val l = UpdateCheckRecord.fromStored(-1, null, 0, now)
         clock.advanceMillis(config.minIntervalMillis)
         assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = l.record)))
+    }
+
+    // REQ-SYS-210
+    @Test fun invalidStoredRecordWithBadClockStaysEmpty() {
+        val l = UpdateCheckRecord.fromStored(-1, null, 0, 0L)
+        assertFalse(l.valid)
+        assertEquals(UpdateCheckRecord.NONE, l.record)
+    }
+
+    // REQ-SYS-210
+    @Test fun attemptStampBlocksTheNextDecision() {
+        val first = UpdateCheckRecord.NONE.afterAttemptStarted(now)
+        assertEquals(UpdateCheckReason.BACKING_OFF, reason(request(record = first)))
+        val later = UpdateCheckRecord.NONE.afterSuccess(now - day).afterAttemptStarted(now)
+        clock.advanceMillis(config.backoffBaseMillis)
+        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = later)))
+        val recent = UpdateCheckRecord.NONE.afterSuccess(now).afterAttemptStarted(now)
+        assertEquals(UpdateCheckReason.TOO_SOON, reason(request(record = recent)))
+        assertEquals(0, recent.afterSuccess(now).consecutiveFailures)
+    }
+
+    // REQ-SYS-210
+    @Test fun adjacentRulesInPrecedenceOrder() {
+        val tooSoon = UpdateCheckRecord.NONE.afterSuccess(now).afterFailure(now)
+        val behind = UpdateCheckRecord.NONE.afterSuccess(now + day)
+        assertEquals(
+            UpdateCheckReason.DISABLED,
+            reason(request(enabled = false, checked = true)),
+        )
+        assertEquals(
+            UpdateCheckReason.ALREADY_CHECKED_THIS_START,
+            reason(request(checked = true, driving = DrivingState.MOVING)),
+        )
+        assertEquals(
+            UpdateCheckReason.NOT_PARKED,
+            reason(request(driving = DrivingState.UNKNOWN, network = UpdateNetwork.METERED)),
+        )
+        assertEquals(
+            UpdateCheckReason.NETWORK_METERED,
+            reason(request(network = UpdateNetwork.METERED, record = behind)),
+        )
+        val unset = UpdateCheckPolicy(FakeClock(wallMillis = 5L), config)
+        assertEquals(UpdateCheckReason.CLOCK_NOT_SET, unset.decide(request(record = behind)).reason)
+        assertEquals(UpdateCheckReason.CLOCK_WENT_BACKWARDS, reason(request(record = behind.afterFailure(now))))
+        assertEquals(UpdateCheckReason.TOO_SOON, reason(request(record = tooSoon)))
+    }
+
+    // REQ-SYS-210
+    @Test fun leadingZerosAndDigitBoundary() {
+        assertEquals(VersionComparison.EQUAL, compareVersions("01.2", "1.02"))
+        assertEquals(VersionComparison.EQUAL, compareVersions("999999999", "999999999.0"))
+        assertEquals(VersionComparison.NEWER, compareVersions("999999998", "999999999"))
+        assertEquals(VersionComparison.MALFORMED, compareVersions("1", "1000000000"))
+        assertEquals(VersionComparison.MALFORMED, compareVersions("1", "1".repeat(100_000)))
+        assertEquals(VersionComparison.MALFORMED, compareVersions("1", ".".repeat(61)))
     }
 
     // REQ-SYS-210
