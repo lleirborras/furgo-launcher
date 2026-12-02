@@ -147,8 +147,12 @@ fi
 
 mkdir -p "$OUT_DIR" || { echo "cannot create $OUT_DIR" >&2; exit 1; }
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-RAW=$(mktemp "${TMPDIR:-/tmp}/adb-probe-raw.XXXXXX") || { echo "cannot create temp file" >&2; exit 1; }
-trap 'rm -f "$RAW"' EXIT INT TERM
+TMPD="${TMPDIR:-/tmp}"
+RAW=$(mktemp "$TMPD/adb-probe-raw.XXXXXX") || { echo "cannot create temp file" >&2; exit 1; }
+T1=$(mktemp "$TMPD/adb-probe-t1.XXXXXX") || { rm -f "$RAW"; echo "cannot create temp file" >&2; exit 1; }
+T2=$(mktemp "$TMPD/adb-probe-t2.XXXXXX") || { rm -f "$RAW" "$T1"; echo "cannot create temp file" >&2; exit 1; }
+trap 'rm -f "$RAW" "$T1" "$T2"' EXIT
+trap 'rm -f "$RAW" "$T1" "$T2"; exit 130' INT TERM
 OUT="$OUT_DIR/adb-probe-$stamp.txt"
 # Serial values only ever sit in memory; adb error text can contain one, so it is removed as a fixed string too.
 SER1=$(adb get-serialno 2>/dev/null)
@@ -157,12 +161,12 @@ SER2="${ANDROID_SERIAL:-}"
   echo "adb-unit-probe $stamp (read-only)"
   probe
 } > "$RAW" 2>&1
-grep -v -i -E 'serial|imei|meid|mac|ssid|bssid|account|email|uniqueid' "$RAW" > "$OUT.tmp"
+grep -v -i -E 'serial|imei|meid|mac|ssid|bssid|account|email|uniqueid' "$RAW" > "$T1"
 for s in "$SER1" "$SER2"; do
   case "$s" in ""|unknown) continue ;; esac
-  grep -v -F -- "$s" "$OUT.tmp" > "$OUT.tmp2"
-  mv "$OUT.tmp2" "$OUT.tmp"
+  grep -v -F -- "$s" "$T1" > "$T2"
+  cat "$T2" > "$T1"
 done
-mv "$OUT.tmp" "$OUT"
+cat "$T1" > "$OUT"
 echo "Done. Paste the contents of this file into the chat:"
 echo "$OUT"

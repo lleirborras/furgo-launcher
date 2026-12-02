@@ -36,7 +36,7 @@ bash scripts/adb-unit-probe.sh
 
 The script prints a path such as `./adb-probe-out/adb-probe-20261203T101500Z.txt`. Open that file, copy everything, and paste it into the chat.
 
-If you want another folder, pass it as the argument: `bash scripts/adb-unit-probe.sh ~/Desktop/unit-probe`.
+If you want another folder, pass it as the argument and keep it OUTSIDE the repository: `bash scripts/adb-unit-probe.sh ~/Desktop/unit-probe`. (The default `./adb-probe-out` is inside the repository but ignored by git.)
 
 ### What the script reads
 
@@ -143,8 +143,8 @@ For each of the four ways: works, partly works, or fails, the app type it was tr
 
 Leave the unit as you found it.
 
-1. On the unit: Developer options, "Revoke USB debugging authorizations", confirm. This removes the Mac's saved approval, including any "Always allow".
-2. Turn "USB debugging" off.
-3. Turn Developer options off (the switch at the top of the Developer options screen). On some firmware this switch is the only way back to the normal settings menu.
-4. On the Mac: `adb kill-server`. Delete the probe output folder when the results are in the chat or the repository (`adb-probe-out/` is ignored by git, so it is never committed by accident).
-5. Confirm the simulated display is gone: Developer options, "Simulate secondary displays" shows "None" (skip if Developer options is already off and you never ran the optional step).
+1. On the unit, in Developer options: if you ran the optional simulated display, confirm "Simulate secondary displays" shows "None" (do this first, before Developer options is turned off).
+2. Developer options, "Revoke USB debugging authorizations", confirm. This removes the Mac's saved approval, including any "Always allow".
+3. Turn "USB debugging" off.
+4. Turn Developer options off (the switch at the top of the Developer options screen). On some firmware this switch is the only way back to the normal settings menu.
+5. On the Mac: `adb kill-server`. Delete the probe output folder when the results are in the chat or the repository.
