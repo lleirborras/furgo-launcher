@@ -30,23 +30,23 @@ class HomeRoleTest {
     // REQ-SYS-011
     @Test fun api29AndAboveUsesRoleRequest() {
         for (api in listOf(29, 30, 34, 1000, Int.MAX_VALUE)) {
-            for (r in listOf(true, false)) assertEquals(FixRoute.ROLE_REQUEST, fixRouteFor(api, r))
+            for (r in listOf(true, false)) assertEquals(FixRoute.ROLE_REQUEST, fixRouteFor(api, r, true))
         }
     }
 
     // REQ-SYS-011
     @Test fun api26To28UsesSettingsWhenItResolvesElseInstructions() {
         for (api in 26..28) {
-            assertEquals(FixRoute.SYSTEM_SETTINGS, fixRouteFor(api, true))
-            assertEquals(FixRoute.INSTRUCTIONS, fixRouteFor(api, false))
+            assertEquals(FixRoute.SYSTEM_SETTINGS, fixRouteFor(api, true, true))
+            assertEquals(FixRoute.INSTRUCTIONS, fixRouteFor(api, false, true))
         }
     }
 
     // REQ-SYS-011
     @Test fun outOfRangeLowApiGivesInstructionsWithoutCrash() {
         for (api in listOf(25, 0, -1, Int.MIN_VALUE)) {
-            assertEquals(FixRoute.INSTRUCTIONS, fixRouteFor(api, true))
-            assertEquals(FixRoute.INSTRUCTIONS, fixRouteFor(api, false))
+            assertEquals(FixRoute.INSTRUCTIONS, fixRouteFor(api, true, true))
+            assertEquals(FixRoute.INSTRUCTIONS, fixRouteFor(api, false, true))
         }
     }
 
@@ -54,7 +54,7 @@ class HomeRoleTest {
     @Test fun defaultHomeKeepsRouteButShowsNoNotice() {
         assertEquals(
             HomeRoleDecision(false, FixRoute.ROLE_REQUEST),
-            evaluateHomeRole(DefaultHomeStatus.DEFAULT, 29, DrivingState.PARKED, true),
+            evaluateHomeRole(DefaultHomeStatus.DEFAULT, 29, DrivingState.PARKED, true, true),
         )
     }
 
@@ -62,15 +62,15 @@ class HomeRoleTest {
     @Test fun decisionCombinesNoticeAndRoute() {
         assertEquals(
             HomeRoleDecision(true, FixRoute.ROLE_REQUEST),
-            evaluateHomeRole(DefaultHomeStatus.NOT_DEFAULT, 29, DrivingState.PARKED, false),
+            evaluateHomeRole(DefaultHomeStatus.NOT_DEFAULT, 29, DrivingState.PARKED, false, true),
         )
         assertEquals(
             HomeRoleDecision(false, FixRoute.SYSTEM_SETTINGS),
-            evaluateHomeRole(DefaultHomeStatus.NOT_DEFAULT, 27, DrivingState.MOVING, true),
+            evaluateHomeRole(DefaultHomeStatus.NOT_DEFAULT, 27, DrivingState.MOVING, true, true),
         )
         assertEquals(
             HomeRoleDecision(false, FixRoute.INSTRUCTIONS),
-            evaluateHomeRole(DefaultHomeStatus.UNKNOWN, 26, DrivingState.PARKED, false),
+            evaluateHomeRole(DefaultHomeStatus.UNKNOWN, 26, DrivingState.PARKED, false, true),
         )
     }
 
@@ -83,7 +83,7 @@ class HomeRoleTest {
         for (api in listOf(25, 0, Int.MIN_VALUE)) {
             assertEquals(FixRoute.INSTRUCTIONS, fixRouteFor(api, true, roleAvailable = false))
         }
-        assertEquals(FixRoute.SYSTEM_SETTINGS, fixRouteFor(27, true, roleAvailable = false))
+        assertEquals(FixRoute.SYSTEM_SETTINGS, fixRouteFor(27, true, false))
         assertEquals(FixRoute.ROLE_REQUEST, fixRouteFor(29, false, roleAvailable = true))
     }
 

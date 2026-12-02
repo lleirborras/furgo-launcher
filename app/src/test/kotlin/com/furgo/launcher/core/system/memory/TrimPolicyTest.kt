@@ -126,9 +126,9 @@ class TrimPolicyTest {
     // REQ-SYS-040
     @Test fun unregisterStopsClearingAndFreesSlot() {
         val a = FakeCache("a")
-        policy.register(a)
-        assertTrue(policy.unregister("a"))
-        assertFalse(policy.unregister("a"))
+        val handle = policy.register(a)
+        assertTrue(handle.unregister())
+        assertFalse(handle.unregister())
         policy.onTrim(TrimLevel.UI_HIDDEN)
         assertEquals(0, a.clears)
         policy.register(FakeCache("a"))
@@ -183,12 +183,13 @@ class TrimPolicyTest {
     // REQ-SYS-040
     @Test fun registerAndUnregisterInsideClearDoNotDeadlockOrChangeTargets() {
         val late = FakeCache("late")
+        var lateHandle: TrimRegistration? = null
         val first = FakeCache("first", onClear = {
-            policy.unregister("late")
+            lateHandle?.unregister()
             policy.register(FakeCache("added"))
         })
         policy.register(first)
-        policy.register(late)
+        lateHandle = policy.register(late)
         val r = policy.onTrim(TrimLevel.UI_HIDDEN)
         assertEquals(listOf("first", "late"), r.cleared)
         assertEquals(1, late.clears)
@@ -216,14 +217,14 @@ class TrimPolicyTest {
         var fail = true
         val oom = FakeCache("oom", onClear = { if (fail) throw OutOfMemoryError() })
         val other = FakeCache("other")
-        policy.register(oom)
+        val oomHandle = policy.register(oom)
         policy.register(other)
         assertThrows(OutOfMemoryError::class.java) { policy.onTrim(TrimLevel.UI_HIDDEN) }
         assertEquals(0, other.clears)
         fail = false
         val r = policy.onTrim(TrimLevel.UI_HIDDEN)
         assertEquals(listOf("oom", "other"), r.cleared)
-        assertTrue(policy.unregister("oom"))
+        assertTrue(oomHandle.unregister())
         policy.register(FakeCache("oom"))
     }
 
@@ -246,6 +247,7 @@ class TrimPolicyTest {
         assertThrows(IllegalArgumentException::class.java) { policy.registerCore(FakeCache("core.", rebuildable = false)) }
         assertTrue(policy.registeredIds().isEmpty())
         val h = policy.registerCore(FakeCache("core.icons"))
+        assertThrows(IllegalArgumentException::class.java) { policy.registerCore(FakeCache("core.icons")) }
         assertEquals(listOf("core.icons"), policy.registeredIds())
         assertTrue(h.unregister())
     }

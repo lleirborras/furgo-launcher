@@ -60,7 +60,13 @@ class TrimPolicy {
     /** Registers a cache whose id is outside the reserved [CORE_PREFIX] namespace. */
     fun register(cache: TrimmableCache): TrimRegistration = add(cache, core = false)
 
-    /** Registers a launcher-core cache; the id must start with [CORE_PREFIX]. */
+    /**
+     * Registers a launcher-core cache; the id must start with [CORE_PREFIX]. Only the composition root
+     * calls this; plugin code reaches the policy only through the plugin host. Kotlin `internal` is
+     * module-wide and would not restrict it here, so the rule is by convention. [register] rejects the
+     * prefix, so a core id cannot be squatted, and a duplicate id fails visibly with
+     * [IllegalArgumentException].
+     */
     fun registerCore(cache: TrimmableCache): TrimRegistration = add(cache, core = true)
 
     private fun add(cache: TrimmableCache, core: Boolean): TrimRegistration {
@@ -89,9 +95,6 @@ class TrimPolicy {
             }
         }
     }
-
-    /** Removes whatever is registered under [id]. Prefer the [TrimRegistration] that [register] returned. */
-    fun unregister(id: String): Boolean = synchronized(lock) { caches.remove(id) != null }
 
     fun registeredIds(): List<String> = synchronized(lock) { caches.keys.toList() }
 

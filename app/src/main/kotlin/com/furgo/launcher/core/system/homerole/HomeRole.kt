@@ -20,7 +20,7 @@ private const val MIN_SUPPORTED_API: Int = 26
  * [roleAvailable] is `RoleManager.isRoleAvailable` for the home role. At API 29 or above a false value
  * (a spoofed or odd level, a build without the role) takes the 26 to 28 route instead of the role request.
  */
-fun fixRouteFor(apiLevel: Int, settingsActivityResolves: Boolean, roleAvailable: Boolean = true): FixRoute = when {
+fun fixRouteFor(apiLevel: Int, settingsActivityResolves: Boolean, roleAvailable: Boolean): FixRoute = when {
     apiLevel >= HOME_ROLE_MIN_API && roleAvailable -> FixRoute.ROLE_REQUEST
     apiLevel >= MIN_SUPPORTED_API ->
         if (settingsActivityResolves) FixRoute.SYSTEM_SETTINGS else FixRoute.INSTRUCTIONS
@@ -46,7 +46,7 @@ fun evaluateHomeRole(
     apiLevel: Int,
     driving: DrivingState,
     settingsActivityResolves: Boolean,
-    roleAvailable: Boolean = true,
+    roleAvailable: Boolean,
 ): HomeRoleDecision = HomeRoleDecision(
     showNotice = shouldShowHomeNotice(status, driving),
     route = fixRouteFor(apiLevel, settingsActivityResolves, roleAvailable),

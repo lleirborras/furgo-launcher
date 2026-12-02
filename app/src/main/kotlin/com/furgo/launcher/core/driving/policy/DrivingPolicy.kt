@@ -22,7 +22,8 @@ sealed interface PolicyDecision {
  * Where the policy reads the driving state. Production: a thin adapter over [DrivingStateMachine]
  * (`state()` and `parkedEpoch()`).
  *
- * Both calls must be quick and non-blocking (a memory read, no I/O, no waiting on another thread):
+ * A production source is a direct pass-through to [DrivingStateMachine]: no blocking, and no callback
+ * into the override flow or the policy. Both calls must be quick and non-blocking (a memory read, no I/O, no waiting on another thread):
  * callers such as `OverrideConfirmation` call them while holding their own lock. A throwing source
  * reads as MOVING.
  */

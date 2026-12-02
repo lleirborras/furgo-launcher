@@ -287,8 +287,11 @@ class PassengerOverrideConfirmationTest {
         assertEquals(OverrideConfig(), override.config)
         val custom = PassengerOverride(clock, inputs, other)
         val f = OverrideConfirmation(clock, inputs, custom)
-        f.onInput(NOT_DRIVING, TAP)
-        clock.advanceMillis(4_000)
+        assertEquals(OverrideOutcome.ConfirmationRequested, f.onInput(NOT_DRIVING, TAP))
+        assertEquals(OverrideUiState.Confirming, f.state())
+        clock.advanceMillis(3_999)
+        assertEquals(OverrideUiState.Confirming, f.state())
+        clock.advanceMillis(1)
         assertEquals(OverrideUiState.Idle, f.state())
     }
 
