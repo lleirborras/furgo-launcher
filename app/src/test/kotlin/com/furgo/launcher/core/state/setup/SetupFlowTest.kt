@@ -6,20 +6,25 @@ import com.furgo.launcher.core.driving.policy.BlockReason
 import com.furgo.launcher.core.driving.policy.DrivingInputs
 import com.furgo.launcher.core.driving.policy.DrivingPolicy
 import com.furgo.launcher.core.driving.policy.DrivingStateSource
+import com.furgo.launcher.core.driving.policy.OverrideRequestResult
 import com.furgo.launcher.core.driving.policy.PassengerOverride
 import com.furgo.launcher.core.driving.policy.PolicyDecision
+import com.furgo.launcher.core.driving.policy.SetupAction
 import com.furgo.launcher.core.driving.state.DrivingState
 import com.furgo.launcher.core.driving.state.UnknownPolicy
-import com.furgo.launcher.core.state.features.FeatureRegistry
+import com.furgo.launcher.core.state.features.FeatureDeclaration
 import com.furgo.launcher.core.state.features.FeaturePermissions
+import com.furgo.launcher.core.state.features.FeatureRegistry
+import com.furgo.launcher.core.state.features.FeatureSource
 import com.furgo.launcher.core.state.features.launcherDeclaration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Tags: REQ-CORE-040, REQ-CORE-044, REQ-CORE-046, REQ-CORE-048, REQ-SYS-123, REQ-SYS-121. */
+/** Tags: REQ-CORE-040, REQ-CORE-041, REQ-CORE-044, REQ-CORE-046, REQ-CORE-048, REQ-CORE-052, REQ-SYS-121, REQ-SYS-123. */
 class SetupFlowTest {
     private class MemoryStore(var saved: SetupProgress? = null) : SetupStore {
         var failLoad = false
@@ -38,6 +43,7 @@ class SetupFlowTest {
     }
 
     private val store = MemoryStore()
+    private val clock = FakeClock()
     private var state = DrivingState.PARKED
     private val source = object : DrivingStateSource {
         override fun state() = state
@@ -47,20 +53,32 @@ class SetupFlowTest {
         listOf(
             launcherDeclaration("nav", listOf(FeaturePermissions.LOCATION), reason = "Navigation needs location."),
             launcherDeclaration("media", listOf(FeaturePermissions.NOTIFICATION_ACCESS), reason = "Now playing."),
+            launcherDeclaration("plain", reason = "Needs nothing."),
+            FeatureDeclaration(
+                "plug.maps",
+                listOf(FeaturePermissions.LOCATION),
+                reason = "Plugin maps need location.",
+                source = FeatureSource.PLUGIN,
+            ),
         ),
     )
 
+    private fun policyOver(inputs: DrivingInputs, override: PassengerOverride) = DrivingPolicy(inputs, override.status)
+
     private fun flow(s: SetupStore = store, unknown: UnknownPolicy = UnknownPolicy.AS_MOVING): SetupFlow {
         val inputs = DrivingInputs(source, unknown)
-        return SetupFlow(s, DrivingPolicy(inputs, PassengerOverride(FakeClock(), inputs).status), registry)
+        return SetupFlow(s, policyOver(inputs, PassengerOverride(clock, inputs)), registry)
     }
 
     private fun stored(vararg pairs: Pair<String, String>, version: Int = SetupFlow.VERSION) =
         SetupProgress(version, pairs.map { StepRecord(it.first, it.second) })
 
+    private fun SetupFlow.done() = complete(ticket()!!)
+
+    private fun SetupFlow.skipped() = skip(ticket()!!)
+
     private val order = SetupStep.entries
 
-    // REQ-CORE-040, 044, 046, 048: order
     @Test
     fun stepsAreInTheSpecOrderAndBounded() {
         assertEquals(
@@ -71,50 +89,56 @@ class SetupFlowTest {
         assertEquals(SetupStep.DEFAULT_HOME, flow().current())
     }
 
-    // REQ-CORE-040: skip all
     @Test
     fun skipAllFinishesWithEveryStepSkipped() {
         val f = flow()
-        for (step in order) assertTrue(f.skip(step) is SetupAdvance.Recorded)
+        repeat(order.size) { assertTrue(f.skipped() is SetupAdvance.Recorded) }
         assertTrue(f.isFinished())
         assertNull(f.current())
+        assertNull(f.ticket())
         assertTrue(f.statuses().all { it.outcome == StepOutcome.SKIPPED })
     }
 
     @Test
-    fun skipWorksWhileMoving() {
-        state = DrivingState.MOVING
-        val f = flow()
-        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.skip(SetupStep.DEFAULT_HOME))
-    }
-
-    // REQ-CORE-040: complete, persist after each step
-    @Test
     fun completeSavesAfterEachStep() {
         val f = flow()
-        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.complete(SetupStep.DEFAULT_HOME))
+        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.done())
         assertEquals(1, store.saves)
         assertEquals(stored("default.home" to "COMPLETED"), store.saved)
-        f.skip(SetupStep.DEFAULT_APPS)
+        f.skipped()
         assertEquals(2, store.saves)
     }
 
+    // Stale tap protection
     @Test
-    fun onlyTheCurrentStepCanBeRecorded() {
+    fun staleTicketsAreRejected() {
         val f = flow()
-        assertEquals(SetupAdvance.NotCurrent, f.complete(SetupStep.PERMISSIONS))
-        assertEquals(SetupAdvance.NotCurrent, f.skip(SetupStep.PERFORMANCE))
-        f.complete(SetupStep.DEFAULT_HOME)
-        assertEquals(SetupAdvance.NotCurrent, f.complete(SetupStep.DEFAULT_HOME))
+        val first = f.ticket()!!
+        assertEquals(SetupAdvance.NotCurrent, f.complete(SetupTicket(SetupStep.PERMISSIONS, first.generation)))
+        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.complete(first))
+        assertEquals(SetupAdvance.NotCurrent, f.complete(first))
+        assertEquals(SetupAdvance.NotCurrent, f.skip(first))
         assertEquals(1, store.saves)
     }
 
-    // REQ-CORE-040: kill at step 3 and resume
+    @Test
+    fun redoAndReenterInvalidateTickets() {
+        val f = flow()
+        f.done()
+        val before = f.ticket()!!
+        f.reenter()
+        assertEquals(SetupAdvance.NotCurrent, f.skip(before))
+        val again = f.ticket()!!
+        f.redo(SetupStep.DEFAULT_HOME)
+        assertEquals(SetupAdvance.NotCurrent, f.complete(again))
+        assertEquals(SetupStep.DEFAULT_HOME, f.ticket()!!.step)
+    }
+
     @Test
     fun newInstanceResumesAtStepThree() {
         val first = flow()
-        first.complete(SetupStep.DEFAULT_HOME)
-        first.skip(SetupStep.DEFAULT_APPS)
+        first.done()
+        first.skipped()
         val resumed = flow()
         assertEquals(SetupStep.PERMISSIONS, resumed.current())
         assertEquals(StepOutcome.COMPLETED, resumed.statuses()[0].outcome)
@@ -124,11 +148,10 @@ class SetupFlowTest {
     @Test
     fun finishedStateSurvivesRestart() {
         val first = flow()
-        order.forEach { first.skip(it) }
+        repeat(order.size) { first.skipped() }
         assertTrue(flow().isFinished())
     }
 
-    // Validation on load
     @Test
     fun invalidStoredProgressRestoresTheStart() {
         val bad = listOf(
@@ -154,13 +177,27 @@ class SetupFlowTest {
     fun lateRecordNeverMovesCurrentPastAnOpenStep() {
         val f = flow(MemoryStore(stored("performance.recommend" to "COMPLETED")))
         assertEquals(SetupStep.DEFAULT_HOME, f.current())
-        assertEquals(SetupAdvance.NotCurrent, f.complete(SetupStep.PERMISSIONS))
+        assertEquals(SetupAdvance.NotCurrent, f.complete(SetupTicket(SetupStep.PERMISSIONS, f.ticket()!!.generation)))
     }
 
     @Test
     fun throwingStoreStartsFresh() {
         val s = MemoryStore(stored("default.home" to "COMPLETED")).apply { failLoad = true }
         assertEquals(SetupStep.DEFAULT_HOME, flow(s).current())
+    }
+
+    @Test
+    fun malformedProgressObjectStartsFreshWithoutThrowing() {
+        val hostile = object : SetupStore {
+            override fun load(): SetupProgress = throw LinkageError()
+            override fun save(progress: SetupProgress) = Unit
+        }
+        assertEquals(SetupStep.DEFAULT_HOME, flow(hostile).current())
+        val oom = object : SetupStore {
+            override fun load(): SetupProgress = throw OutOfMemoryError()
+            override fun save(progress: SetupProgress) = Unit
+        }
+        assertThrows(OutOfMemoryError::class.java) { flow(oom) }
     }
 
     @Test
@@ -172,93 +209,136 @@ class SetupFlowTest {
     fun failingSaveDoesNotStopSetup() {
         store.failSave = true
         val f = flow()
-        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.skip(SetupStep.DEFAULT_HOME))
+        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.skipped())
         assertEquals(SetupStep.DEFAULT_APPS, f.current())
     }
 
-    // REQ-CORE-040: re-entry
+    // Re-entry
     @Test
-    fun reenterReopensSkippedStepsAndKeepsCompleted() {
+    fun reenterIsReadOnly() {
         val f = flow()
-        f.complete(SetupStep.DEFAULT_HOME)
-        f.skip(SetupStep.DEFAULT_APPS)
-        f.skip(SetupStep.PERMISSIONS)
-        f.complete(SetupStep.UNIT_CHECK)
-        f.skip(SetupStep.PERFORMANCE)
+        f.done()
+        f.skipped()
+        f.skipped()
+        f.done()
+        f.skipped()
         assertTrue(f.isFinished())
-        assertEquals(SetupStep.DEFAULT_APPS, f.reenter())
-        val s = f.statuses()
-        assertEquals(StepOutcome.COMPLETED, s[0].outcome)
-        assertNull(s[1].outcome)
-        assertNull(s[2].outcome)
-        assertEquals(StepOutcome.COMPLETED, s[3].outcome)
-        assertNull(s[4].outcome)
-        assertEquals(SetupStep.DEFAULT_APPS, flow().current())
+        val savesBefore = store.saves
+        val shown = f.reenter()
+        assertEquals(StepOutcome.COMPLETED, shown[0].outcome)
+        assertEquals(StepOutcome.SKIPPED, shown[1].outcome)
+        assertEquals(StepOutcome.SKIPPED, shown[2].outcome)
+        assertEquals(StepOutcome.COMPLETED, shown[3].outcome)
+        assertEquals(StepOutcome.SKIPPED, shown[4].outcome)
+        assertEquals(savesBefore, store.saves)
+        assertTrue(f.isFinished())
+        assertTrue(flow().isFinished())
     }
 
     @Test
-    fun redoReopensOneCompletedStepAndSurvivesRestart() {
+    fun redoReopensOneStepAndSurvivesRestart() {
         val f = flow()
-        order.forEach { f.complete(it) }
-        assertEquals(null, f.reenter())
+        repeat(order.size) { f.done() }
         assertEquals(SetupStep.PERMISSIONS, f.redo(SetupStep.PERMISSIONS))
         val again = flow()
         assertEquals(SetupStep.PERMISSIONS, again.current())
         assertEquals(StepOutcome.COMPLETED, again.statuses()[4].outcome)
-        assertEquals(SetupAdvance.Recorded(null), again.complete(SetupStep.PERMISSIONS))
+        assertEquals(SetupAdvance.Recorded(null), again.done())
     }
 
-    // REQ-SYS-123, REQ-SYS-121: driving gate
+    // Driving gate: the whole surface
     @Test
-    fun interactiveStepsAreBlockedUnlessParked() {
-        val f = flow()
+    fun everyStepIsBlockedUnlessParkedAndNothingIsSaved() {
         for (blocked in listOf(DrivingState.MOVING, DrivingState.STOPPED, DrivingState.UNKNOWN)) {
-            state = blocked
-            val r = f.complete(SetupStep.DEFAULT_HOME)
-            assertTrue(blocked.name, r is SetupAdvance.Blocked)
-            assertFalse((r as SetupAdvance.Blocked).decision.isAllowed)
+            for (step in order) {
+                val s = MemoryStore(
+                    SetupProgress(records = order.take(step.ordinal).map { StepRecord(it.id, "COMPLETED") }),
+                )
+                state = DrivingState.PARKED
+                val f = flow(s)
+                assertEquals(step, f.current())
+                state = blocked
+                val complete = f.done()
+                val skip = f.skipped()
+                assertTrue("$blocked $step", complete is SetupAdvance.Blocked && skip is SetupAdvance.Blocked)
+                assertFalse((complete as SetupAdvance.Blocked).decision.isAllowed)
+                assertEquals(0, s.saves)
+                assertEquals(step, f.current())
+                assertFalse(f.mayOpen().isAllowed)
+            }
         }
-        assertEquals(0, store.saves)
         state = DrivingState.PARKED
-        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.complete(SetupStep.DEFAULT_HOME))
+        val f = flow()
+        assertTrue(f.mayOpen().isAllowed)
+        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.done())
+    }
+
+    @Test
+    fun unitStepIsBlockedWhileMoving() {
+        val f = flow()
+        repeat(3) { f.skipped() }
+        state = DrivingState.MOVING
+        assertEquals(SetupStep.UNIT_CHECK, f.current())
+        assertEquals(SetupAdvance.Blocked(PolicyDecision.Blocked(BlockReason.MOVING)), f.done())
+        assertEquals(3, store.saves)
     }
 
     @Test
     fun unknownCountsAsMovingByDefault() {
         state = DrivingState.UNKNOWN
-        val f = flow()
-        assertEquals(PolicyDecision.Blocked(BlockReason.UNKNOWN), f.gate(SetupStep.PERFORMANCE))
-        assertTrue(flow(unknown = UnknownPolicy.AS_PARKED).gate(SetupStep.PERFORMANCE).isAllowed)
+        assertEquals(PolicyDecision.Blocked(BlockReason.UNKNOWN), flow().mayOpen())
+        assertTrue(flow(unknown = UnknownPolicy.AS_PARKED).mayOpen().isAllowed)
     }
 
     @Test
-    fun unitStepNeedsNoInteractionAndIsNeverBlocked() {
-        state = DrivingState.MOVING
-        val f = flow()
-        f.skip(SetupStep.DEFAULT_HOME)
-        f.skip(SetupStep.DEFAULT_APPS)
-        f.skip(SetupStep.PERMISSIONS)
-        assertEquals(SetupAdvance.Recorded(SetupStep.PERFORMANCE), f.complete(SetupStep.UNIT_CHECK))
-    }
-
-    @Test
-    fun flowRegistersItsOwnPolicyAction() {
+    fun activeOverrideAllowsSetup() {
         val inputs = DrivingInputs(source)
-        val policy = DrivingPolicy(inputs, PassengerOverride(FakeClock(), inputs).status)
+        val override = PassengerOverride(clock, inputs)
+        val f = SetupFlow(store, policyOver(inputs, override), registry)
+        state = DrivingState.MOVING
+        assertEquals(PolicyDecision.Blocked(BlockReason.MOVING), f.mayOpen())
+        val started = override.request() as OverrideRequestResult.Started
+        clock.advanceMillis(1_000)
+        override.confirm(started.challenge)
+        assertEquals(PolicyDecision.AllowedByOverride, f.mayOpen())
+        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.done())
+    }
+
+    @Test
+    fun flowRegistersItsOwnPolicyActionAndFailsIfItCannot() {
+        val inputs = DrivingInputs(source)
+        val policy = policyOver(inputs, PassengerOverride(clock, inputs))
         assertFalse(policy.isRegistered(SetupFlow.ACTION))
         SetupFlow(store, policy, registry)
         assertTrue(policy.isRegistered(SetupFlow.ACTION))
+
+        val full = policyOver(inputs, PassengerOverride(clock, inputs))
+        var i = 0
+        while (full.register(SetupAction("fill.$i"))) i++
+        assertThrows(IllegalStateException::class.java) { SetupFlow(store, full, registry) }
     }
 
-    // REQ-CORE-040: permission step generated from the registry (REQ-CORE-041)
+    // Permission items (REQ-CORE-041)
     @Test
-    fun permissionItemsComeFromEnabledFeaturesOnly() {
+    fun permissionItemsAreOnePerEnabledFeatureWithNeedsOnly() {
         val f = flow()
         assertTrue(f.permissionItems(emptySet()).isEmpty())
-        assertEquals(listOf(FeaturePermissions.LOCATION), f.permissionItems(setOf("nav")))
-        assertEquals(
-            listOf(FeaturePermissions.LOCATION, FeaturePermissions.NOTIFICATION_ACCESS),
-            f.permissionItems(setOf("nav", "media")),
-        )
+        assertTrue(f.permissionItems(setOf("plain", "unknown")).isEmpty())
+        val nav = f.permissionItems(setOf("nav")).single()
+        assertEquals("nav", nav.featureId)
+        assertEquals(FeatureSource.LAUNCHER, nav.source)
+        assertEquals("Navigation needs location.", nav.reason)
+        assertEquals(listOf(FeaturePermissions.LOCATION), nav.permissions)
+    }
+
+    @Test
+    fun pluginPermissionIsNeverMergedIntoALauncherFeature() {
+        val items = flow().permissionItems(setOf("nav", "plug.maps", "media"))
+        assertEquals(listOf("nav", "media", "plug.maps"), items.map { it.featureId })
+        val plugin = items.first { it.featureId == "plug.maps" }
+        assertEquals(FeatureSource.PLUGIN, plugin.source)
+        assertEquals("Plugin maps need location.", plugin.reason)
+        assertEquals(listOf(FeaturePermissions.LOCATION), plugin.permissions)
+        assertEquals(FeatureSource.LAUNCHER, items.first { it.featureId == "nav" }.source)
     }
 }
