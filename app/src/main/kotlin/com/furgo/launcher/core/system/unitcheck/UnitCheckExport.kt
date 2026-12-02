@@ -130,7 +130,7 @@ object UnitCheckExport {
     /**
      * Lowercase letters and digits only, with Cyrillic and Greek look-alikes folded to Latin and
      * i, l, 1, | folded to one letter and 0 to o, for label comparison. Best effort: other look-alikes
-     * (for example Armenian or Cherokee letters) are not folded; the real control is that the
+     * (for example Cherokee letters) are not folded; the real control is that the
      * location line is added by [text] from a typed value and a section line is always redacted.
      */
     private fun skeleton(text: String): String {
@@ -147,10 +147,13 @@ object UnitCheckExport {
         return out.toString()
     }
 
-    private val CONFUSABLES: Map<Char, Char> = mapOf(
+    internal val CONFUSABLES: Map<Char, Char> = mapOf(
         '\u0430' to 'a', '\u0435' to 'e', '\u043E' to 'o', '\u0440' to 'p', '\u0441' to 'c', '\u0445' to 'x',
         '\u0443' to 'y', '\u0456' to 'i', '\u0458' to 'j', '\u0455' to 's', '\u04CF' to 'l', '\u0501' to 'd',
         '\u03BF' to 'o', '\u03B1' to 'a', '\u03B9' to 'i', '\u03BD' to 'v', '\u03C1' to 'p', '\u0131' to 'i',
+        '\u043A' to 'k', '\u043C' to 'm', '\u043D' to 'h', '\u0442' to 't', '\u0432' to 'b',
+        '\u03B2' to 'b', '\u03B5' to 'e', '\u03BA' to 'k', '\u03C4' to 't', '\u03C5' to 'u', '\u03C7' to 'x',
+        '\u03B7' to 'n', '\u03B6' to 'z',        '\u0585' to 'o', '\u0578' to 'n', '\u057D' to 'u', '\u0570' to 'h', '\u0581' to 'g', '\u0575' to 'j',
     )
 
     private val reservedSkeleton = skeleton(LOCATION_LABEL)
@@ -183,7 +186,12 @@ object UnitCheckExport {
      * tail. Only explicit classes and lookarounds are used, so the JVM and Android regex engines agree.
      */
     internal fun clean(text: String, allowPackageNames: Boolean): String {
-        var s = LocationRedactor.normalise(text.take(SCAN_CHARS)).take(SCAN_CHARS).trim()
+        val window = try {
+            redactIdentifiers(text.take(SCAN_CHARS))
+        } catch (e: RuntimeException) {
+            return REDACTED
+        }
+        var s = LocationRedactor.normalise(window).take(SCAN_CHARS).trim()
         s = email.replace(s, REDACTED)
         s = vin.replace(s, REDACTED)
         s = LocationRedactor.degreeForms(s)
@@ -191,6 +199,71 @@ object UnitCheckExport {
         s = LocationRedactor.decimals(s)
         if (!allowPackageNames) s = packageName.replace(s, REDACTED)
         return s.take(MAX_FIELD_CHARS).trim()
+    }
+
+    /**
+     * Email, VIN and phone patterns run on an [IdentifierFold] copy (marks removed, look-alikes and
+     * non-ASCII digits folded) and the matching spans are replaced in the original, before the
+     * normaliser can read a mark as a minute or degree sign.
+     *
+     * VIN limits: a VIN that needs the I/O/Q swap is caught only as one token (no space or hyphen)
+     * with at least 4 real digits (so "CPU 10 max frequency" stays), so a swapped VIN written with separators is missed; a VIN with one inserted letter is not caught; O look-alikes that are
+     * not folded (U+2C9E, U+13A4, U+00D8, U+0398) and Cherokee letters are missed. Over-redaction: with the
+     * swap, any single token of 17 letters and digits with 4 digits counts as a VIN. A VIN with separators
+     * can over-redact across a neighbouring position.
+     *
+     * Not covered, tracked in #332: "N 4851.400" with a degree sign, a hemisphere letter before a
+     * space-separated pair ("N 35.7 139.7"), "W 054. 9300", MAC addresses and the tails of 16-hex serials.
+     * Pre-existing over-redaction kept from master: build ids such as "RQ3A.211001.001" and kernel versions
+     * such as "Linux 4.19.232" are removed.
+     */
+    private fun redactIdentifiers(original: String): String {
+        // Over the cap (NFKD can multiply the length) the whole value goes: the caller catches this.
+        val fold = IdentifierFold.of(original, SCAN_CHARS)
+        val folded = fold.text
+        val spans = ArrayList<IntRange>()
+        for (m in email.findAll(folded)) spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
+        // A VIN has no I, O or Q, so those letters stand in for 1 and 0 in this copy only.
+        val vinText = folded.map { c ->
+            when (c) {
+                'I', 'i' -> '1'
+                'O', 'o', 'Q', 'q' -> '0'
+                else -> c
+            }
+        }.joinToString("")
+        val location = LocationRedactor.locationSpans(folded)
+        // A match plus every position span it touches: a partial overlap would leave the rest of a number
+        // or position. The location spans come from patterns run alone, so the sequence in clean() may
+        // differ; taking the union is the safe side.
+        fun addWithLocation(first: Int, last: Int) {
+            spans.add(fold.originalSpan(first, last + 1))
+            for (loc in location) {
+                if (loc.first <= last && first <= loc.last) spans.add(fold.originalSpan(loc.first, loc.last + 1))
+            }
+        }
+        for (m in vin.findAll(vinText)) {
+            // A match that needed the I/O/Q swap must be one token with 4 real digits, so multi-word
+            // values such as "CPU 10 max frequency" or "Rockchip RK3566 4GB" stay.
+            val real = folded.substring(m.range.first, m.range.last + 1)
+            if (vin.matches(real) || (real.none { it == ' ' || it == '-' } && real.count { it in '0'..'9' } >= 4)) {
+                addWithLocation(m.range.first, m.range.last)
+            }
+        }
+        for (m in phone.findAll(folded)) {
+            if (!isBenign(folded, m)) addWithLocation(m.range.first, m.range.last)
+        }
+        if (spans.isEmpty()) return original
+        spans.sortBy { it.first }
+        val out = StringBuilder()
+        var pos = 0
+        for (span in spans) {
+            if (span.last < pos) continue
+            if (span.first > pos) out.append(original, pos, span.first)
+            out.append(REDACTED)
+            pos = span.last + 1
+        }
+        out.append(original, pos, original.length)
+        return out.toString()
     }
 
     private fun isBenign(whole: String, match: MatchResult): Boolean {

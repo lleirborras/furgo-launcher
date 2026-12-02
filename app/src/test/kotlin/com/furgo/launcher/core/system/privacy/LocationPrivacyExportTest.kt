@@ -154,11 +154,120 @@ class LocationPrivacyExportTest {
     }
 
     @Test
-    fun composedAccentsInsideAVinAreAKnownLimitTrackedSeparately() {
-        // The VIN pattern is ASCII only; VIN-versus-composed-accent handling is a separate follow-up, not part of REQ-SYS-221.
-        for (v in listOf("1H${u(0x01F4)}CM82633A004352", "1HG${u(0x0106)}M82633A004352")) {
+    fun composedAccentsInsideAVinAreRedacted() {
+        val vins = listOf(
+            "1H${u(0x01F4)}CM82633A004352", "1HG${u(0x0106)}M82633A004352",
+            "1HG${u(0x0043, 0x0301)}M82633A004352", "1HGCM82633${u(0x0041, 0x0308)}004352", "1H${u(0x0047, 0x0301)}CM82633A004352",
+            "1HGCM82633${u(0x0301)}A004352", "1HGCM8${u(0x0308)}2633A004352",
+            "1HGCM82633${u(0x0410)}004352", "1HGCM${u(0x0668)}2633A004352", "1HG${u(0x0421)}M82633A004352", "1HGCM82633A00${u(0xFF14)}352",
+            "1HGCM82633A${u(0x041E)}04352", "1HGCM82633A${u(0x0585)}04352",
+            "1HGC${u(0x039C)}82633A004352", "1HGC${u(0x03BC)}82633A004352", "1${u(0x04BB)}GCM82633A004352",
+        )
+        for (v in vins) {
             val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
-            assertTrue(v, text.contains("82633"))
+            assertFalse(v + " in:\n" + text, text.contains("82633") || text.contains("004352") || text.contains("2633"))
+            assertTrue(text, text.contains("V: ${UnitCheckExport.REDACTED}"))
+        }
+    }
+
+    @Test
+    fun emailAndPhoneWithMarksOrLookAlikesAreRedacted() {
+        val values = listOf(
+            "jo${u(0x0065, 0x0301)}hn.doe@example.com", "john.doe@ex${u(0x0061, 0x0308)}mple.com", "j${u(0x043E)}hn.doe@example.com",
+            "0611${u(0x0301)}23344", "06112${u(0x0308)}3344", "+33 6 11 2${u(0x0301)}3 34 4", "${u(0x0660, 0x0666, 0x0661, 0x0661)}233 44",
+        )
+        for (v in values) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("P", v)))
+            assertTrue(v + " in:\n" + text, text.contains("P: ${UnitCheckExport.REDACTED}\n"))
+            assertFalse(v + " in:\n" + text, text.contains("john") || text.contains("0611") || text.contains("+33 6 11") || text.contains("doe"))
+        }
+    }
+
+    @Test
+    fun coordinatesThatMasterRemovedWholeAreStillRemovedWhole() {
+        val values = listOf(
+            "48 51 23,4567891 N", "48:51:23.4567891N", "48${u(0x00B0)}51'23,4567891\"N", "48${u(0x00B0)} 51,4567891' N",
+            "48,8566123 N", "48,1234567S 002,1234567W", "lat 48,8566123",
+        )
+        for (v in values) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("C", v)))
+            val line = text.lines().first { it.startsWith("C: ") }
+            assertFalse(v + " -> " + line, line.any { it in '0'..'9' })
+        }
+    }
+
+    @Test
+    fun aPhoneNumberPartlyOverlappingAPositionRuleIsRemovedWhole() {
+        val values = listOf(
+            "lon 06.11.22.33.44", "Long: 06.11.22.33.44", "lat=06,11 22 33 44", "lat +33.6.11.22.33.44", "lon 06.11.22.33.44.55",
+            "lng 1.2024-01-15", "E 0611.22 33 44", "+33 6 11 22 33 44 N", "06 11 22 33 44 E", "N 06.11.22.33.44",
+        )
+        for (v in values) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("C", v)))
+            val line = text.lines().first { it.startsWith("C: ") }
+            assertFalse(v + " -> " + line, line.any { it in '0'..'9' })
+        }
+    }
+
+    @Test
+    fun wordFormsDoNotCutAOneDecimalPairInHalf() {
+        val values = listOf(
+            "lat 48.8, 2.3", "lat 5.6 39.7", "Lat: 48.8 / 2.3", "latitude 48.8;2.3", "lon 2.3, 48.8", "lat 48.8,2.3", "lat 48.8 2.3",
+            "lat 48.8 123.4", "Lat: 35.7 139.7", "lat -33.9 151.2", "lon 139.7 35.7", "W 00597.5  8.5", "Latitude: 847.0  17.5",
+            "lat 48,8566123", "lat 48.9 lon 2.4",
+        )
+        for (v in values) {
+            val line = UnitCheckExport.text(report, withSection(UnitCheckLine("C", v))).lines().first { it.startsWith("C: ") }
+            assertFalse(v + " -> " + line, line.any { it in '0'..'9' })
+            val logged = LocationRedactor.redact(v)
+            assertFalse(v + " -> " + logged, logged.any { it in '0'..'9' })
+        }
+    }
+
+    @Test
+    fun aVinMatchAlsoTakesTheOverlappingPosition() {
+        val v = "x 6496560${u(0x0301)}0199413 E 2.3522"
+        val line = UnitCheckExport.text(report, withSection(UnitCheckLine("C", v))).lines().first { it.startsWith("C: ") }
+        assertFalse(line, line.contains("3522") || line.contains("6496"))
+    }
+
+    @Test
+    fun iAndOAndQStandInForDigitsInAVinOnly() {
+        val vins = listOf("IHGCM82633A004352", "1HGCM82633A${u(0xFF2F)}04352", "1HGCM82633AQ04352", "1HGCM82633A${u(0x03BC)}04352")
+        for (v in vins) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
+            assertFalse(v + " in:\n" + text, text.contains("82633") || text.contains("04352"))
+            assertTrue(v + " in:\n" + text, text.contains("V: ${UnitCheckExport.REDACTED}\n"))
+        }
+        val m = UnitCheckExport.text(report, withSection(UnitCheckLine("V", "1HGCM82633A${u(0x1D0D)}04352")))
+        assertTrue(m, m.contains("V: ${UnitCheckExport.REDACTED}\n"))
+    }
+
+    @Test
+    fun identifierFoldingFinishesOnHostile4096CharInputs() {
+        val inputs = listOf(
+            u(0x2487).repeat(1024), u(0xFDFA).repeat(1024), u(0x2473).repeat(1024),
+            "A${u(0x0301)}".repeat(2048), "1${u(0x0301)}".repeat(2048), "a.b@".repeat(1024), "${u(0x0410)}1".repeat(2048),
+            "+1 ".repeat(1400), u(0x0301).repeat(4096),
+        )
+        for (v in inputs) {
+            val start = System.nanoTime()
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("H", v)))
+            val ms = (System.nanoTime() - start) / 1_000_000
+            assertTrue(text, text.startsWith(UnitCheckExport.HEADER))
+            assertTrue("took $ms ms", ms < 2000)
+        }
+        for (v in listOf(u(0x2473).repeat(1024), u(0xFDFA).repeat(1024))) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("H", v)))
+            assertTrue(text, text.contains("H: ${UnitCheckExport.REDACTED}\n") || text.contains("unavailable"))
+        }
+    }
+
+    @Test
+    fun harmlessValuesNearTheNewPatternsStayUnchanged() {
+        for (v in listOf("plateau 12.5", "long press 1.5", "Salon 2.5", "1800 MHz", "10.0.19.1", "1.0.23", "Rockchip RK3566 4GB", "Qualcomm SM8155 Pro", "version 1234 build 7", "CPU 10 max frequency")) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("K", v)))
+            assertTrue(v + " in:\n" + text, text.contains("K: $v\n"))
         }
     }
 
