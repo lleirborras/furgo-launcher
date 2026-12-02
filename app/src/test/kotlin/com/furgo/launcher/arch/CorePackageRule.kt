@@ -213,7 +213,7 @@ object CorePackageRule {
     private fun withoutShebang(kotlin: Boolean, text: String): String {
         val start = if (text.startsWith("﻿")) 1 else 0
         if (!kotlin || !text.startsWith("#!", start)) return text
-        val e = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+        val e = (start until text.length).firstOrNull { text[it] == '\n' || text[it] == '\r' } ?: text.length
         return text.substring(0, start) + " ".repeat(e - start) + text.substring(e)
     }
 
@@ -552,10 +552,13 @@ object CorePackageRule {
         for (dir in existing(classDirs).filter { it.isDirectory }) {
             dir.walkTopDown().filter { it.isFile && it.extension == "class" }.sortedBy { it.path }.forEach { f ->
                 val name = f.relativeTo(dir).invariantSeparatorsPath
-                // Nested classes are skipped: inlined stdlib lambdas (`$$inlined$sortedBy$1`) carry the SourceFile of the stdlib (`Comparisons.kt`).
-                if (!name.startsWith(CORE_PATH) || name.substringAfterLast('/').contains('$')) return@forEach
+                if (!name.startsWith(CORE_PATH)) return@forEach
                 require(f.length() <= MAX_CLASS_BYTES) { "$name is larger than $MAX_CLASS_BYTES bytes" }
-                val source = parse(name, f.readBytes()).sourceFile
+                val cf = parse(name, f.readBytes())
+                // A `$` class is skipped only if it carries an InnerClasses attribute: inlined stdlib lambdas (`$$inlined$sortedBy$1`) carry the
+                // stdlib's SourceFile (`Comparisons.kt`). Edge: a nested class of a non-core file is skipped too; its top-level class is checked.
+                if (name.substringAfterLast('/').contains('$') && cf.hasInnerClasses) return@forEach
+                val source = cf.sourceFile
                 when {
                     source == null -> out += Violation(name, 0, "core class has no SourceFile attribute, so its source cannot be matched")
                     source !in names -> out += Violation(name, 0, "core class comes from $source, which the source scan did not treat as core")
@@ -823,6 +826,7 @@ object CorePackageRule {
         val descriptors: Set<Int>,
         val pn: String?,
         val sourceFile: String?,
+        val hasInnerClasses: Boolean,
     )
 
     private fun parse(entry: String, bytes: ByteArray): ClassFile {
@@ -855,15 +859,16 @@ object CorePackageRule {
             d.skipNBytes(2L * d.readUnsignedShort())
             var pn: String? = null
             var sourceFile: String? = null
+            var inner = false
             repeat(2) { // fields, then methods
                 repeat(d.readUnsignedShort()) {
                     d.skipNBytes(4)
                     descriptors += d.readUnsignedShort()
-                    readAttributes(d, stream, utf8, descriptors, { }) { }
+                    readAttributes(d, stream, utf8, descriptors, { }, { }) { }
                 }
             }
-            readAttributes(d, stream, utf8, descriptors, { sourceFile = it }) { found -> if (pn == null) pn = found }
-            return ClassFile(utf8, classRefs, stringRefs, descriptors, pn?.takeIf { it.isNotEmpty() }, sourceFile)
+            readAttributes(d, stream, utf8, descriptors, { sourceFile = it }, { inner = true }) { found -> if (pn == null) pn = found }
+            return ClassFile(utf8, classRefs, stringRefs, descriptors, pn?.takeIf { it.isNotEmpty() }, sourceFile, inner)
         }
     }
 
@@ -874,6 +879,7 @@ object CorePackageRule {
         utf8: Array<String?>,
         descriptors: MutableSet<Int>,
         onSourceFile: (String) -> Unit,
+        onInnerClasses: () -> Unit,
         onPn: (String) -> Unit,
     ) {
         repeat(d.readUnsignedShort()) {
@@ -883,6 +889,7 @@ object CorePackageRule {
             when (name) {
                 "Signature" -> descriptors += d.readUnsignedShort()
                 "SourceFile" -> utf8[d.readUnsignedShort()]?.let(onSourceFile)
+                "InnerClasses" -> onInnerClasses()
                 "RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations" ->
                     repeat(d.readUnsignedShort()) { readAnnotation(d, utf8, descriptors)?.let(onPn) }
                 "RuntimeVisibleParameterAnnotations", "RuntimeInvisibleParameterAnnotations" ->

@@ -281,7 +281,7 @@ class CorePackageRuleTest {
     private fun jarOf(name: String, vararg sources: Pair<String, String>): File =
         zip(compileWith(listOf(libJar), bundleStub, *sources), File(tmp, name), exclude = "android/")
 
-    // Stands for kotlin-stdlib (the name is trusted), the annotations jar and JUnit.
+    // Stands for kotlin-stdlib (trusted by component id, as Gradle does it), the annotations jar and JUnit.
     private val libJar: File by lazy {
         val out = File(tmp, "libclasses").also { it.mkdirs() }
         val src = File(tmp, "libsrc").also { it.mkdirs() }
@@ -1105,6 +1105,23 @@ class CorePackageRuleTest {
         // An opening comment or quote on the shebang line must not swallow the package line.
         assertElsewhereFileIsCore("#!/usr/bin/env kotlin /* \"", "package com.furgo.launcher.core.x", "import android.os.Build", flaggedLine = 3)
         assertElsewhereFileIsCore("﻿#!/usr/bin/env kotlin /*", "package com.furgo.launcher.core.x", "import android.os.Build", flaggedLine = 3)
+    }
+
+    @Test fun shebangLineEndedByCarriageReturnOnlyDoesNotHideThePackage() {
+        File(tmp, "src/main/kotlin/elsewhere").mkdirs()
+        File(tmp, "src/main/kotlin/elsewhere/Cr.kt").writeText("#!/usr/bin/env kotlin /* \"\rpackage com.furgo.launcher.core.x\rimport android.os.Build\r")
+        assertEquals(listOf("src/main/kotlin/elsewhere/Cr.kt"), sourceHits().map { it.where }.distinct())
+    }
+
+    @Test fun nestedClassIsSkippedByTheSourceCrossCheckOnlyWithAnInnerClassesAttribute() {
+        // `Src$Fake` is a top-level class whose name contains `$`: no InnerClasses attribute, so it is checked and its file is not core.
+        val dir = compile(
+            coreJava("Outer", "public class Outer { public class In { } }"),
+            "com/furgo/launcher/core/x/Other.java" to "package com.furgo.launcher.core.x; class Outer\$Fake { }",
+        )
+        val hits = CorePackageRule.checkCoreClassSources(listOf(dir), listOf("src/main/kotlin/com/furgo/launcher/core/x/Outer.java"))
+        assertEquals(hits.joinToString("\n"), listOf("com/furgo/launcher/core/x/Outer\$Fake.class"), hits.map { it.where })
+        assertTrue(hits.single().detail.contains("comes from Other.java"))
     }
 
     @Test fun backtickedPackageSegmentDoesNotHideThePackage() {
