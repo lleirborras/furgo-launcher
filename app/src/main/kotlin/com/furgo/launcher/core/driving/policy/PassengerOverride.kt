@@ -93,7 +93,8 @@ sealed interface OverrideConfirmResult {
 class PassengerOverride(
     private val clock: Clock,
     private val inputs: DrivingInputs,
-    private val config: OverrideConfig = OverrideConfig(),
+    /** Read-only: a flow over this override takes its timing from here, so the two cannot disagree. */
+    val config: OverrideConfig = OverrideConfig(),
 ) {
     private val lock = Any()
     private var grantedEpoch = 0L
