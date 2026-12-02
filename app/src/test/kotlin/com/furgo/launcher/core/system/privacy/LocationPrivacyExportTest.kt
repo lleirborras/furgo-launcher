@@ -197,14 +197,28 @@ class LocationPrivacyExportTest {
     }
 
     @Test
+    fun aPhoneNumberPartlyOverlappingAPositionRuleIsRemovedWhole() {
+        val values = listOf(
+            "lon 06.11.22.33.44", "Long: 06.11.22.33.44", "lat=06,11 22 33 44", "lat +33.6.11.22.33.44", "lon 06.11.22.33.44.55",
+            "lng 1.2024-01-15", "E 0611.22 33 44", "+33 6 11 22 33 44 N", "06 11 22 33 44 E", "N 06.11.22.33.44",
+        )
+        for (v in values) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("C", v)))
+            val line = text.lines().first { it.startsWith("C: ") }
+            assertFalse(v + " -> " + line, line.any { it in '0'..'9' })
+        }
+    }
+
+    @Test
     fun iAndOAndQStandInForDigitsInAVinOnly() {
         val vins = listOf("IHGCM82633A004352", "1HGCM82633A${u(0xFF2F)}04352", "1HGCM82633AQ04352", "1HGCM82633A${u(0x03BC)}04352")
         for (v in vins) {
             val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
             assertFalse(v + " in:\n" + text, text.contains("82633") || text.contains("04352"))
+            assertTrue(v + " in:\n" + text, text.contains("V: ${UnitCheckExport.REDACTED}\n"))
         }
         val m = UnitCheckExport.text(report, withSection(UnitCheckLine("V", "1HGCM82633A${u(0x1D0D)}04352")))
-        assertFalse(m, m.contains("82633"))
+        assertTrue(m, m.contains("V: ${UnitCheckExport.REDACTED}\n"))
     }
 
     @Test
@@ -229,7 +243,7 @@ class LocationPrivacyExportTest {
 
     @Test
     fun harmlessValuesNearTheNewPatternsStayUnchanged() {
-        for (v in listOf("plateau 12.5", "long press 1.5", "Salon 2.5", "1800 MHz", "10.0.19.1", "1.0.23")) {
+        for (v in listOf("plateau 12.5", "long press 1.5", "Salon 2.5", "1800 MHz", "10.0.19.1", "1.0.23", "Rockchip RK3566 4GB", "Qualcomm SM8155 Pro", "version 1234 build 7", "CPU 10 max frequency")) {
             val text = UnitCheckExport.text(report, withSection(UnitCheckLine("K", v)))
             assertTrue(v + " in:\n" + text, text.contains("K: $v\n"))
         }

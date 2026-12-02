@@ -205,6 +205,11 @@ object UnitCheckExport {
      * Email, VIN and phone patterns run on an [IdentifierFold] copy (marks removed, look-alikes and
      * non-ASCII digits folded) and the matching spans are replaced in the original, before the
      * normaliser can read a mark as a minute or degree sign.
+     *
+     * VIN limits: a VIN that needs the I/O/Q swap is caught only as one token (no space or hyphen)
+     * with at least 4 real digits (so "CPU 10 max frequency" stays), so a swapped VIN written with separators is missed; a VIN with one inserted letter is not caught; O look-alikes that are
+     * not folded (U+2C9E, U+13A4, U+00D8, U+0398) and Cherokee letters are missed. Over-redaction: with the
+     * swap, any single token of 17 letters and digits with 4 digits counts as a VIN.
      */
     private fun redactIdentifiers(original: String): String {
         // Over the cap (NFKD can multiply the length) the whole value goes: the caller catches this.
@@ -221,9 +226,10 @@ object UnitCheckExport {
             }
         }.joinToString("")
         for (m in vin.findAll(vinText)) {
-            // A match that needed the I/O/Q swap must hold 4 real digits, so "CPU 10 max frequency" stays.
+            // A match that needed the I/O/Q swap must be one token with 4 real digits, so multi-word
+            // values such as "CPU 10 max frequency" or "Rockchip RK3566 4GB" stay.
             val real = folded.substring(m.range.first, m.range.last + 1)
-            if (vin.matches(real) || real.count { it in '0'..'9' } >= 4) {
+            if (vin.matches(real) || (real.none { it == ' ' || it == '-' } && real.count { it in '0'..'9' } >= 4)) {
                 spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
             }
         }
@@ -231,11 +237,20 @@ object UnitCheckExport {
         for (m in phone.findAll(folded)) {
             if (isBenign(folded, m)) continue
             val span = fold.originalSpan(m.range.first, m.range.last + 1)
-            // A digit run inside a position the location rules remove whole is left to them, unless the
-            // fold changed it (then the original may not match those rules, so the phone rule redacts it).
-            val inLocation = location.any { it.first <= m.range.last && m.range.first <= it.last }
-            if (inLocation && original.substring(span.first, span.last + 1) == m.value) continue
+            // A digit run fully inside a position the location rules remove whole is left to them, unless
+            // the fold changed it (then the original may not match those rules, so the phone rule redacts it).
+            if (location.any { it.first <= m.range.first && m.range.last <= it.last } &&
+                original.substring(span.first, span.last + 1) == m.value
+            ) {
+                continue
+            }
             spans.add(span)
+            // A partial overlap would leave the rest of a phone number, so the union goes.
+            for (loc in location) {
+                if (loc.first <= m.range.last && m.range.first <= loc.last) {
+                    spans.add(fold.originalSpan(loc.first, loc.last + 1))
+                }
+            }
         }
         if (spans.isEmpty()) return original
         spans.sortBy { it.first }
