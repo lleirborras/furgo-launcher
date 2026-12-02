@@ -1,5 +1,6 @@
 import com.android.build.api.artifact.SingleArtifact
 import org.gradle.api.attributes.Attribute
+import java.security.MessageDigest
 import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
@@ -179,6 +180,20 @@ val coreGuardTestSource = layout.projectDirectory.file("src/test/kotlin/com/furg
 val coreGuardUnitTests = tasks.withType<Test>().matching { it.name.matches(coreGuardTestName) }
 // The one exclude that the unit-test tasks carry on purpose: the harness check runs as its own task (T-006 block below).
 val coreGuardAllowedExcludes = setOf("com.furgo.launcher.harness.ReleaseHarnessFreeTest")
+// Same algorithm as CorePackageRule.runStamp (the test prints it into the result XML): the sorted coreguard.* properties, the content of the list files, the hashes of the rule and test sources.
+fun coreGuardStamp(props: Map<String, String>): String {
+    val module = props.getValue("coreguard.moduleDir")
+    fun norm(v: String) = v.replace(module, "<module>")
+    fun sha(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+    val text = buildString {
+        for (key in props.keys.sorted()) {
+            append(key).append('=').append(norm(props.getValue(key))).append('\n')
+            if (key.endsWith(".jars") || key.endsWith(".stdlib") || key.endsWith(".sources")) append(key).append(".content=").append(norm(File(props.getValue(key)).readText())).append('\n')
+        }
+        for (f in listOf("CorePackageRule.kt", "CorePackageRuleTest.kt")) append(f).append('=').append(sha(File(module, "src/test/kotlin/com/furgo/launcher/arch/$f").readText())).append('\n')
+    }
+    return sha(text)
+}
 val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
     description = "Verifies that CorePackageRuleTest ran in every unit-test task (every test, the real* ones by name, no failure or skip)."
     outputs.upToDateWhen { false }
@@ -199,6 +214,8 @@ val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
         if (focused) { logger.lifecycle("verifyCoreGuardResults: command-line --tests filter without check or assembleRelease; the core import guard is not verified"); return@doLast }
         for (t in unitTests) {
             val state = t.state
+            // FROM-CACHE is a result that another run wrote; CI must run the guard itself (use --no-build-cache or rerun the task).
+            if (state.skipped && state.skipMessage == "FROM-CACHE" && !System.getenv("CI").isNullOrEmpty()) throw GradleException("${t.name} was restored from the build cache in CI; the core import guard did not run here")
             val ran = if (state.skipped) state.skipMessage in setOf("UP-TO-DATE", "FROM-CACHE") else state.executed
             if (!ran) throw GradleException("${t.name} did not run (skipMessage=${state.skipMessage}); the core import guard is off")
             val f = t.filter
@@ -213,6 +230,11 @@ val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
             if (n("tests") != declared.size || n("failures") != 0 || n("errors") != 0 || n("skipped") != 0) {
                 throw GradleException("${t.name}: CorePackageRuleTest tests=${n("tests")} (the source declares ${declared.size}), failures=${n("failures")}, errors=${n("errors")}, skipped=${n("skipped")}")
             }
+            // The result must belong to this run: the guard test prints a value derived from the arguments that this task passes to its JVM.
+            val expectedStamp = coreGuardStamp(t.jvmArgumentProviders.flatMap { it.asArguments() }.filter { it.startsWith("-Dcoreguard.") }.associate { it.removePrefix("-D").substringBefore('=') to it.substringAfter('=') })
+            val outs = root.getElementsByTagName("system-out")
+            val stamps = (0 until outs.length).flatMap { outs.item(it).textContent.lines() }.filter { it.startsWith("coreguard-stamp=") }.map { it.removePrefix("coreguard-stamp=").trim() }
+            if (stamps != listOf(expectedStamp)) throw GradleException("${t.name}: the result file $xml does not carry this run's stamp (found $stamps, expected $expectedStamp); stale, from another input set or from the build cache of another checkout: rerun with --rerun-tasks")
             val cases = root.getElementsByTagName("testcase")
             val clean = mutableSetOf<String>()
             for (k in 0 until cases.length) {
