@@ -2,11 +2,15 @@ package com.furgo.launcher.core.state.setup
 
 import com.furgo.launcher.core.state.features.FeatureCapabilities
 import com.furgo.launcher.core.state.features.FeaturePermissions
+import com.furgo.launcher.core.state.features.FeatureDeclaration
 import com.furgo.launcher.core.state.features.FeatureRegistry
 import com.furgo.launcher.core.state.features.FeatureSource
 import com.furgo.launcher.core.state.features.FeatureStatus
 import com.furgo.launcher.core.state.features.FeatureStatusInputs
 import com.furgo.launcher.core.state.features.FeatureStatusResolver
+import com.furgo.launcher.core.state.features.LAST_LOW_RAM_BLOCKED_API
+import com.furgo.launcher.core.state.features.PermissionFix
+import com.furgo.launcher.core.state.features.hasForbiddenCharacter
 import com.furgo.launcher.core.state.features.UnsupportedReason
 import com.furgo.launcher.core.system.unitcheck.Reading
 import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
@@ -35,20 +39,90 @@ sealed interface UnitFeatureState {
     data object Working : UnitFeatureState
 
     /**
-     * The unit allows it, but a grant is missing or could not be read. Carries no fix; T-068 decides how the
-     * step composes the next action and the feature name.
+     * The unit allows it, but a grant is missing or could not be read. [fix] is the route the resolver chose;
+     * T-068 puts the feature name into the sentence.
      */
-    data class NeedsPermission(val permissionId: String) : UnitFeatureState
+    data class NeedsPermission(val permissionId: String, val fix: PermissionFix) : UnitFeatureState
 
     data class Unavailable(val reason: UnitReasonId) : UnitFeatureState
 }
 
 /**
- * One feature row. Ids only; no text from the report or from a declaration reaches it.
- * For [FeatureSource.PLUGIN] the [featureId] is chosen by the plugin: the UI must show a launcher-owned or
- * manifest label, never the raw id.
+ * How the UI names a row. Closed type: a plugin string can never take the place of a launcher label.
  */
-data class UnitFeatureItem(val featureId: String, val source: FeatureSource, val state: UnitFeatureState)
+sealed interface FeatureLabel {
+    /** A launcher-owned Android string resource name, for [FeatureSource.LAUNCHER] rows only. */
+    data class Launcher(val stringName: String) : FeatureLabel
+
+    /**
+     * Text chosen by a plugin, for [FeatureSource.PLUGIN] rows only. [featureId] is the plugin's own id, kept for
+     * attribution: the UI must show the plugin's name next to any PLUGIN row, so the text cannot pass as launcher
+     * status. The constructor is internal; by convention only [UnitSummary.of] builds rows, after [accepts] passed.
+     * The UI MUST show the plugin's name next to the text (T-068 needs a UI acceptance test for it): the checks in
+     * [accepts] are defence in depth only, not a guarantee that the text cannot imitate launcher wording.
+     */
+    class Plugin internal constructor(val text: String, val featureId: String) : FeatureLabel {
+        override fun equals(other: Any?) = other is Plugin && other.text == text && other.featureId == featureId
+
+        override fun hashCode() = 31 * text.hashCode() + featureId.hashCode()
+
+        override fun toString() = "Plugin(featureId=$featureId)"
+
+        internal companion object {
+            const val MAX_TEXT_LENGTH = 40
+
+            /** Characters that render as nothing; a text made of them looks blank. */
+            private val FILLERS = setOf('\u2800', '\u3164', '\u115F', '\u1160', '\uFFA0')
+
+            /**
+             * Rejects blank, over-long text, text with control, format, line or paragraph separator, private use or unassigned
+             * code points (same rule as feature reasons, by code point) or invisible filler characters, and text that equals the raw id, a launcher
+             * feature id, a launcher label name or a launcher-owned string name, so it cannot imitate launcher wording.
+             */
+            fun accepts(text: String, featureId: String, launcherIds: Set<String>, launcherLabelNames: Set<String>): Boolean {
+                val t = text.trim()
+                if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || hasForbiddenCharacter(t) || t.any { it in FILLERS }) return false
+                val key = t.lowercase()
+                return key != featureId.lowercase() &&
+                    key !in launcherIds &&
+                    key !in launcherLabelNames &&
+                    UnitReasonId.entries.none { it.stringName == key }
+            }
+        }
+    }
+}
+
+/**
+ * One feature row. Ids only; no text from the report or from a declaration reaches it except an accepted
+ * [FeatureLabel.Plugin]. Only [UnitSummary.of] builds rows, so a label cannot be set on a PLUGIN row by hand.
+ *
+ * Label contract: the UI shows a feature by [label] only and never by [featureId]. A LAUNCHER row has a
+ * [FeatureLabel.Launcher]. A PLUGIN row has a [FeatureLabel.Plugin] when the [FeatureLabeler] gave an accepted
+ * text, otherwise null, and the UI shows a generic launcher string. The UI shows the plugin's name next to any
+ * PLUGIN row.
+ */
+class UnitFeatureItem internal constructor(
+    val featureId: String,
+    val source: FeatureSource,
+    val state: UnitFeatureState,
+    val label: FeatureLabel?,
+) {
+    override fun equals(other: Any?) = other is UnitFeatureItem && other.featureId == featureId &&
+        other.source == source && other.state == state && other.label == label
+
+    override fun hashCode() = listOf(featureId, source, state, label).hashCode()
+
+    override fun toString() = "UnitFeatureItem(featureId=$featureId, source=$source, state=$state, label=$label)"
+}
+
+/** Gives the display text of a plugin-declared feature, or null when none is known. The text is checked by [UnitSummary.of]. */
+fun interface FeatureLabeler {
+    fun labelFor(featureId: String): String?
+
+    companion object {
+        val NONE = FeatureLabeler { null }
+    }
+}
 
 /**
  * Result of the unit step (REQ-CORE-046). Holds enums, booleans and ids only.
@@ -61,20 +135,23 @@ data class UnitSummary(
     val unavailable: List<UnitFeatureItem> get() = features.filter { it.state is UnitFeatureState.Unavailable }
 
     companion object {
-        /** Bounds the rows; equal to the registry limit today, kept as its own literal. */
-        const val MAX_ITEMS = 128
+        /** Bounds the rows; equals the registry limit so rows are never cut silently. */
+        const val MAX_ITEMS = FeatureRegistry.MAX_FEATURES
 
         /**
          * Lists every registered feature with its state on this unit, using [FeatureStatusResolver].
          * [shortcutsAvailable] null means the caller could not tell.
          * A feature that needs notification access never reads as Working while the API level or low-RAM flag is
          * unknown: the resolver cannot rule out the low-RAM block then, so the row is
-         * Unavailable(NOTIFICATION_ACCESS_UNKNOWN).
+         * Unavailable(NOTIFICATION_ACCESS_UNKNOWN). A known value that already rules the block out (low-RAM
+         * Known(false), or API level Known above 29) keeps the resolver's answer.
+         * [labeler] names plugin features; its text is checked, see [FeatureLabel.Plugin].
          */
         fun of(
             report: UnitCapabilityReport,
             registry: FeatureRegistry,
             shortcutsAvailable: Boolean?,
+            labeler: FeatureLabeler = FeatureLabeler.NONE,
         ): UnitSummary {
             val notificationId = FeaturePermissions.NOTIFICATION_ACCESS.id
             val inputs = FeatureStatusInputs(
@@ -90,7 +167,11 @@ data class UnitSummary(
                 ),
                 enabled = registry.features.map { it.id }.toSet(),
             )
-            val blockUnknown = report.apiLevel is Reading.Unknown || report.lowRam is Reading.Unknown
+            val launcherIds = registry.features.filter { it.source == FeatureSource.LAUNCHER }.map { it.id }.toSet()
+            val api = (report.apiLevel as? Reading.Known)?.value
+            val lowRam = (report.lowRam as? Reading.Known)?.value
+            val ruledOut = lowRam == false || (api != null && api > LAST_LOW_RAM_BLOCKED_API)
+            val blockUnknown = !ruledOut && (api == null || lowRam == null)
             val items = FeatureStatusResolver(registry).resolve(inputs).take(MAX_ITEMS).map {
                 var state = state(it.status)
                 if (state == UnitFeatureState.Working && blockUnknown &&
@@ -98,14 +179,34 @@ data class UnitSummary(
                 ) {
                     state = UnitFeatureState.Unavailable(UnitReasonId.NOTIFICATION_ACCESS_UNKNOWN)
                 }
-                UnitFeatureItem(it.feature.id, it.feature.source, state)
+                UnitFeatureItem(it.feature.id, it.feature.source, state, labelOf(it.feature, launcherIds, labeler))
             }
             return UnitSummary(items, shortcutsAvailable?.let { Reading.Known(it) } ?: Reading.Unknown)
         }
 
+        /** Injective: '.' becomes "_p", '-' becomes "_m", '_' becomes "__", so two ids never share a string name. */
+        internal fun launcherStringSuffix(id: String): String = buildString {
+            for (c in id) {
+                when (c) {
+                    '.' -> append("_p")
+                    '-' -> append("_m")
+                    '_' -> append("__")
+                    else -> append(c)
+                }
+            }
+        }
+
+        private fun labelOf(feature: FeatureDeclaration, launcherIds: Set<String>, labeler: FeatureLabeler): FeatureLabel? =
+            if (feature.source == FeatureSource.LAUNCHER) {
+                FeatureLabel.Launcher("feature_" + launcherStringSuffix(feature.id))
+            } else {
+                labeler.labelFor(feature.id)?.takeIf { FeatureLabel.Plugin.accepts(it, feature.id, launcherIds, launcherIds.map { id -> "feature_" + launcherStringSuffix(id) }.toSet()) }
+                    ?.let { FeatureLabel.Plugin(it.trim(), feature.id) }
+            }
+
         private fun state(status: FeatureStatus): UnitFeatureState = when (status) {
             FeatureStatus.Working -> UnitFeatureState.Working
-            is FeatureStatus.NeedsPermission -> UnitFeatureState.NeedsPermission(status.permission.id)
+            is FeatureStatus.NeedsPermission -> UnitFeatureState.NeedsPermission(status.permission.id, status.fix)
             is FeatureStatus.Unsupported -> UnitFeatureState.Unavailable(reason(status))
         }
 

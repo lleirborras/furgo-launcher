@@ -246,7 +246,10 @@ class UpdateCheckPolicyTest {
         val firmware = UpdateCheckPolicy(FakeClock(wallMillis = floor + 10), config)
         val stored = UpdateCheckRecord(now, now, 3)
         assertEquals(UpdateCheckReason.ALLOWED, firmware.decide(request(record = stored)).reason)
-        assertEquals(3, stored.consecutiveFailures)
+        val loaded = UpdateCheckRecord.fromStored(now, now, 3, floor + 10)
+        assertFalse(loaded.valid)
+        assertEquals(UpdateCheckRecord.conservative(floor + 10), loaded.record)
+        assertEquals(UpdateCheckRecord.Loaded(stored, true), UpdateCheckRecord.fromStored(now, now, 3, floor - 1))
     }
 
     // REQ-SYS-210
