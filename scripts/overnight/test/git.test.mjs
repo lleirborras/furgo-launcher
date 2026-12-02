@@ -623,7 +623,7 @@ test('every driver git call carries gc.auto=0 and maintenance.auto=false', async
 test('auditRepo accepts a plain repo and rejects risky config, hooks, attributes and foreign remotes', async () => {
   const dir = path.join(root, 'audit');
   fs.mkdirSync(dir);
-  sh(dir, 'init', '-b', 'main');
+  sh(dir, 'init', '-b', 'master');
   sh(dir, 'remote', 'add', 'origin', 'https://github.com/own/proj.git');
   const g = createGit({ exec: defaultExec });
   assert.deepEqual(await g.auditRepo(dir, 'own/proj'), []);
