@@ -1,5 +1,7 @@
 package com.furgo.launcher.core.system.unitcheck
 
+import com.furgo.launcher.core.system.privacy.LocationRedactor
+import com.furgo.launcher.core.system.privacy.RoundedLocation
 import java.text.Normalizer
 
 /** A titled block of lines that another domain adds to the unit check export. */
@@ -41,18 +43,25 @@ class UnitCheckRegistry {
  *
  * Redaction here is a backstop only. The real control is that producers pass typed values (numbers,
  * enums, booleans) and never free text from the vehicle, the user or an account. REQ-SYS-221 covers
- * stored location; no requirement yet covers identifier redaction in exports (spec follow-up).
+ * stored location (best-effort heuristic, see [LocationRedactor]); no requirement yet covers
+ * identifier redaction in exports (spec follow-up).
  */
 object UnitCheckExport {
     const val HEADER = "Unit check"
-    const val REDACTED = "[removed]"
+    const val REDACTED = LocationRedactor.REDACTED
+    const val LOCATION_LABEL = "Last location (rounded)"
     const val SECTION_PREFIX = "[section] "
     const val MAX_FIELD_CHARS = 256
     const val SCAN_CHARS = 1024
     const val MAX_LINES = 64
     const val MAX_SECTIONS = 32
 
-    fun text(report: UnitCapabilityReport, registry: UnitCheckRegistry): String {
+    /**
+     * [includedLocation] is the user's opt-in (REQ-SYS-221). Null by default, so the export has no
+     * coordinates. When set, its rounded text is added as [LOCATION_LABEL] after the core lines. Free
+     * text from sections is redacted either way, so a section cannot carry a position past the option.
+     */
+    fun text(report: UnitCapabilityReport, registry: UnitCheckRegistry, includedLocation: RoundedLocation? = null): String {
         val out = StringBuilder(HEADER).append('\n')
         val coreLines = report.lines()
         for (line in coreLines) {
@@ -60,7 +69,8 @@ object UnitCheckExport {
             if (line.reported) out.append(UnitCapabilityReport.REPORTED_SUFFIX)
             out.append(": ").append(clean(line.value, allowPackageNames = false)).append('\n')
         }
-        val coreLabels = coreLines.map { it.label.lowercase() }.toSet()
+        if (includedLocation != null) out.append(LOCATION_LABEL).append(": ").append(includedLocation.text()).append('\n')
+        val coreLabels = coreLines.map { it.label.lowercase() }.toSet() + LOCATION_LABEL.lowercase()
         for (entry in registry.snapshot().take(MAX_SECTIONS)) {
             out.append('\n')
             val section = try {
@@ -105,11 +115,6 @@ object UnitCheckExport {
 
     private val email = Regex("(?<![\\p{L}\\p{N}._%+-])[\\p{L}\\p{N}._%+-]{1,64}@[\\p{L}\\p{N}.-]{1,255}")
     private val vin = Regex("(?<![$ALNUM])(?:[$VIN_CHAR][ -]?){16}[$VIN_CHAR](?![$ALNUM])")
-    private val dms = Regex(
-        "[0-9]{1,3} ?° ?(?:[0-9]{1,2}(?:[.,][0-9]+)? ?['′’] ?)?" +
-            "(?:[0-9]{1,2}(?:[.,][0-9]+)? ?(?:[\"″”]|'') ?)?[NSEWnsew]?",
-    )
-    private val decimalCoordinate = Regex("(?<![0-9.,])-?[0-9]{1,3}[.,][0-9]{3,}(?![0-9])")
 
     /** Seven or more digits with up to two separator characters between them: phone, IMEI, serial. */
     private val phone = Regex("(?<![0-9])\\+?[0-9](?:[ ().-]{0,2}[0-9]){6,}")
@@ -135,9 +140,9 @@ object UnitCheckExport {
         var s = lineBreaks.replace(dropped.replace(normal, ""), " ").trim()
         s = email.replace(s, REDACTED)
         s = vin.replace(s, REDACTED)
-        s = dms.replace(s, REDACTED)
+        s = LocationRedactor.degreeForms(s)
         s = phone.replace(s) { if (isBenign(s, it)) it.value else REDACTED }
-        s = decimalCoordinate.replace(s, REDACTED)
+        s = LocationRedactor.decimals(s)
         if (!allowPackageNames) s = packageName.replace(s, REDACTED)
         return s.take(MAX_FIELD_CHARS).trim()
     }
