@@ -94,8 +94,8 @@ fun interface RevalidationScheduler {
  * another coordinator does nothing. A caller that holds no handle cannot remove or replace a check. The cap of
  * [MAX_CHECKS] is global, not per owner, so a caller can still fill it; the plugin host must police that.
  *
- * Order: when a new run starts, the checks that were not checked in the latest event they were part of come first, so
- * rapid repeated visible events cannot starve the later checks; ties keep registration order.
+ * Order: when a new run starts, the checks that were posted least recently come first, so a check that
+ * is skipped, hangs or fails fatally does not keep the others from running; ties keep registration order.
  *
  * Re-entrancy: a lifecycle, register or unregister call made from inside the sink is deferred until the sink returns
  * and then applied in order, so the sink is never entered twice at once. A deferred [register] is validated at call
@@ -104,7 +104,12 @@ fun interface RevalidationScheduler {
  * apply at once. A deferred call raised from the sink while a deferred call is itself being applied (a nested drain,
  * for example a deferred first-frame signal whose run publishes) waits until that whole deferred call returns, so the
  * run it started finishes against the old state: its remaining steps still publish. If the sink or a delivery throws
- * a [VirtualMachineError], it is rethrown and the deferred calls still queued are dropped. A deferred call that throws any [Throwable] also drops the rest and rethrows it.
+ * a [VirtualMachineError], it is rethrown and the deferred calls still queued are dropped. A deferred call that
+ * throws any [Throwable] also drops the rest and rethrows it. A handle from a deferred [register] may be passed to
+ * [unregister] before the deferred add runs; that cancels the add.
+ *
+ * Not covered here: who may claim which id (id squatting) and which ids a plugin may use. That is the plugin host's
+ * and the integration slice's duty, with the ids declared in `FeatureRegistry`.
  *
  * Fail closed: a check that throws (any [Throwable] except [VirtualMachineError], which is rethrown on the owner
  * thread, after the failing check and the checks of the run not yet delivered get the generic reason) publishes a
@@ -127,11 +132,16 @@ class RevalidationCoordinator(
     private val shown = HashMap<String, RevalidationState.Reason>()
     private val deferred = ArrayDeque<() -> Unit>()
     private val pendingIds = HashSet<String>()
+    private val pendingHandles = HashSet<RevalidationHandle>()
     private val removedTokens = HashMap<String, AtomicBoolean>()
     private val handles = HashMap<String, RevalidationHandle>()
 
-    /** The event in which each check was last delivered live; absent means never. */
+    /**
+     * When each check was last posted, as a running number, so a check that is posted but never delivers (a hang, a
+     * fatal error) goes behind the others on the next event. A new or re-registered check gets the current number.
+     */
     private val lastChecked = HashMap<String, Long>()
+    private var postSeq = 0L
     private var visible = false
     private var frameDrawn = false
     private var inSink = false
@@ -158,9 +168,12 @@ class RevalidationCoordinator(
         val handle = RevalidationHandle(id)
         if (inSink) {
             pendingIds.add(id)
+            pendingHandles.add(handle)
             deferred.addLast {
-                pendingIds.remove(id)
-                add(handle, check)
+                if (pendingHandles.remove(handle)) {
+                    pendingIds.remove(id)
+                    add(handle, check)
+                }
             }
         } else {
             add(handle, check)
@@ -173,14 +186,16 @@ class RevalidationCoordinator(
         checks[id] = check
         removedTokens[id] = AtomicBoolean(false)
         handles[id] = handle
-        lastChecked.remove(id)
+        lastChecked[id] = postSeq
     }
 
     /** Removes the check and clears its published reason. Does nothing for a stale or foreign [handle]. */
     fun unregister(handle: RevalidationHandle) {
         guarded {
             val id = handle.id
-            if (handles[id] === handle) {
+            if (pendingHandles.remove(handle)) {
+                pendingIds.remove(id)
+            } else if (handles[id] === handle) {
                 handles.remove(id)
                 lastChecked.remove(id)
                 removedTokens.remove(id)?.set(true)
@@ -211,7 +226,7 @@ class RevalidationCoordinator(
                 frameDrawn = true
                 val list = checks.entries
                     .map { Entry(it.key, it.value, removedTokens.getValue(it.key)) }
-                    .sortedBy { lastChecked[it.id] ?: -1L }
+                    .sortedBy { lastChecked[it.id] ?: postSeq }
                 pump(Run(list, event))
             }
         }
@@ -284,6 +299,7 @@ class RevalidationCoordinator(
         val delivered = AtomicBoolean(false)
         val box = arrayOfNulls<Outcome>(1)
         run.workStarted = worked
+        lastChecked[entry.id] = ++postSeq
         run.waiting = true
         scheduler.post(
             {
@@ -292,7 +308,9 @@ class RevalidationCoordinator(
                 }
             },
             {
-                if (Thread.currentThread() !== owner) throw IllegalStateException("deliver must run on the owner thread")
+                if (Thread.currentThread() !== owner) {
+                    throw IllegalStateException("deliver must run on the owner thread")
+                }
                 if (delivered.compareAndSet(false, true)) deliver(run, entry, box[0])
             },
         )
@@ -306,18 +324,18 @@ class RevalidationCoordinator(
         if (outcome is Outcome.Fatal) {
             run.abandoned = true
             val error = outcome.error
-            try {
-                for (i in run.index - 1 until run.list.size) {
-                    val e = run.list[i]
-                    if (event == run.mine && live(e)) publishReason(e.id, CHECK_FAILED_REASON, null)
+            for (i in run.index - 1 until run.list.size) {
+                val e = run.list[i]
+                if (event != run.mine || !live(e)) continue
+                try {
+                    publishReason(e.id, CHECK_FAILED_REASON, null)
+                } catch (t: Throwable) {
+                    if (t !== error) error.addSuppressed(t)
                 }
-            } catch (t: Throwable) {
-                if (t !== error) error.addSuppressed(t)
             }
             throw error
         }
         if (event == run.mine && live(entry)) {
-            lastChecked[entry.id] = run.mine
             when (outcome) {
                 null, Outcome.Interrupted -> publishReason(entry.id, CHECK_FAILED_REASON, null)
                 is Outcome.Done -> when (val result = outcome.result) {
@@ -392,6 +410,7 @@ class RevalidationCoordinator(
         if (fatal != null) {
             deferred.clear()
             pendingIds.clear()
+            pendingHandles.clear()
             throw fatal
         }
         drain()
@@ -405,6 +424,7 @@ class RevalidationCoordinator(
         } catch (t: Throwable) {
             deferred.clear()
             pendingIds.clear()
+            pendingHandles.clear()
             throw t
         } finally {
             draining = false
@@ -424,7 +444,7 @@ class RevalidationCoordinator(
             else -> false
         }
 
-        /** Letters and symbols that draw nothing: Hangul fillers, halfwidth Hangul filler, braille blank. */
+        /** Best-effort list of letters and symbols that draw nothing: Hangul fillers and the braille blank. */
         private fun isInvisibleFiller(cp: Int): Boolean =
             cp == 0x115F || cp == 0x1160 || cp == 0x3164 || cp == 0xFFA0 || cp == 0x2800
 
@@ -435,12 +455,14 @@ class RevalidationCoordinator(
         /**
          * One line, at most [MAX_REASON_LENGTH] chars. Walks code points: control, format (bidi, tag, musical
          * format), separator, private-use and unassigned code points and the invisible filler letters become a space;
-         * lone surrogates are dropped, and so are combining marks beyond [MAX_COMBINING_MARKS] in a row.
+         * lone surrogates are dropped, and so are combining marks beyond [MAX_COMBINING_MARKS] in a row and marks
+         * with no base (at the start, or right after a replaced code point). The filler list is best-effort.
          */
         internal fun clean(text: String): String {
             val sb = StringBuilder()
             var i = 0
             var marks = 0
+            var based = false
             while (i < text.length) {
                 val cp = text.codePointAt(i)
                 val width = Character.charCount(cp)
@@ -448,13 +470,15 @@ class RevalidationCoordinator(
                 val type = Character.getType(cp).toByte()
                 if (type == Character.SURROGATE) continue
                 val mark = isMark(type)
-                if (mark && marks >= MAX_COMBINING_MARKS) continue
+                if (mark && (!based || marks >= MAX_COMBINING_MARKS)) continue
                 if (sb.length + width > MAX_REASON_LENGTH) break
                 if (isForbidden(type) || isInvisibleFiller(cp)) {
                     sb.append(' ')
                     marks = 0
+                    based = false
                 } else {
                     sb.appendCodePoint(cp)
+                    based = true
                     marks = if (mark) marks + 1 else 0
                 }
             }

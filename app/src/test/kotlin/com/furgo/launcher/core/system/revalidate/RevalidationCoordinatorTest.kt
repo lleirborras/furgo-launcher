@@ -1050,14 +1050,14 @@ class RevalidationCoordinatorTest {
         step() // the cancelled step of the first event
         coordinator.onFirstFrameDrawn()
         step()
-        assertEquals(listOf("a", "b"), order)
+        assertEquals(listOf("a", "c"), order)
         coordinator.onVisible()
         step()
         coordinator.onFirstFrameDrawn()
         step()
-        assertEquals(listOf("a", "b", "c"), order)
+        assertEquals(listOf("a", "c", "b"), order)
         while (step()) { /* drain */ }
-        assertEquals(listOf("a", "b", "c", "a", "b"), order)
+        assertEquals(listOf("a", "c", "b", "c", "a"), order)
     }
 
     // REQ-SYS-003
@@ -1107,5 +1107,179 @@ class RevalidationCoordinatorTest {
         assertEquals(0, b.checks)
         while (step()) { /* drain */ }
         assertEquals(0, c.checks)
+    }
+
+    private fun runEvent() {
+        coordinator.onVisible()
+        coordinator.onFirstFrameDrawn()
+        while (true) {
+            val (work, deliver) = queue.removeFirstOrNull() ?: break
+            try {
+                work()
+                deliver()
+            } catch (expected: OutOfMemoryError) {
+            }
+        }
+    }
+
+    private fun oks(id: String) = published.count { it.first == id && it.second == RevalidationState.Ok }
+
+    // REQ-SYS-003
+    @Test fun fatalCheckRegisteredLastDoesNotStarveTheOthers() {
+        val a = FakeCheck("a")
+        val b = FakeCheck("b")
+        coordinator.register(a)
+        coordinator.register(b)
+        coordinator.register(FakeCheck("f", result = { throw OutOfMemoryError("boom") }))
+        repeat(3) { runEvent() }
+        assertEquals(3, a.checks)
+        assertEquals(3, b.checks)
+        assertEquals(3, oks("a"))
+        assertEquals(3, oks("b"))
+    }
+
+    // REQ-SYS-003
+    @Test fun fatalCheckInTheMiddleLetsTheOthersRunOnLaterEvents() {
+        val a = FakeCheck("a")
+        val b = FakeCheck("b")
+        coordinator.register(a)
+        coordinator.register(FakeCheck("f", result = { throw OutOfMemoryError("boom") }))
+        coordinator.register(b)
+        repeat(3) { runEvent() }
+        assertTrue(a.checks >= 2)
+        assertTrue(b.checks >= 2)
+        assertTrue(oks("a") >= 2)
+        assertTrue(oks("b") >= 2)
+    }
+
+    // REQ-SYS-003
+    @Test fun checkThatNeverDeliversDoesNotStarveTheOthersAcrossEvents() {
+        var slowRan = false
+        val inline = RevalidationScheduler { work, deliver ->
+            work()
+            if (!slowRan) deliver()
+            slowRan = false
+        }
+        val c = RevalidationCoordinator(clock, inline) { _, _ -> }
+        val a = FakeCheck("a")
+        val b = FakeCheck("b")
+        c.register(FakeCheck("slow", result = { slowRan = true; CheckResult.Healthy }))
+        c.register(a)
+        c.register(b)
+        repeat(4) {
+            c.onVisible()
+            c.onFirstFrameDrawn()
+        }
+        assertEquals(3, a.checks)
+        assertEquals(3, b.checks)
+    }
+
+    // REQ-SYS-003
+    @Test fun fatalCheckWithInlineDeliverSchedulerDoesNotStarveTheOthers() {
+        val inline = RevalidationScheduler { work, deliver ->
+            work()
+            deliver()
+        }
+        val c = RevalidationCoordinator(clock, inline) { _, _ -> }
+        val a = FakeCheck("a")
+        val b = FakeCheck("b")
+        c.register(a)
+        c.register(FakeCheck("f", result = { throw OutOfMemoryError("boom") }))
+        c.register(b)
+        repeat(3) {
+            c.onVisible()
+            try {
+                c.onFirstFrameDrawn()
+            } catch (expected: OutOfMemoryError) {
+            }
+        }
+        assertTrue(a.checks >= 2)
+        assertTrue(b.checks >= 2)
+    }
+
+    // REQ-SYS-003
+    @Test fun nextEventAfterAFatalErrorStartsClean() {
+        var boom = true
+        val f = FakeCheck("f", result = { if (boom) throw OutOfMemoryError("boom") else CheckResult.Healthy })
+        coordinator.register(f)
+        coordinator.register(FakeCheck("a"))
+        runEvent()
+        assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), last("f"))
+        assertEquals(RevalidationState.Reason("Check failed", null, 5_000L), last("a"))
+        boom = false
+        runEvent()
+        assertEquals(RevalidationState.Ok, last("f"))
+        assertEquals(RevalidationState.Ok, last("a"))
+    }
+
+    // REQ-SYS-003
+    @Test fun reRegisteredCheckIsNotMovedToTheFrontOfTheOrder() {
+        val order = mutableListOf<String>()
+        val ha = coordinator.register(FakeCheck("a"))
+        coordinator.register(FakeCheck("b", result = { order += "b"; CheckResult.Healthy }))
+        runEvent()
+        coordinator.unregister(ha)
+        coordinator.register(FakeCheck("a", result = { order += "a"; CheckResult.Healthy }))
+        order.clear()
+        runEvent()
+        assertEquals(listOf("b", "a"), order)
+    }
+
+    // REQ-SYS-003
+    @Test fun unregisteringAPendingHandleCancelsTheDeferredAdd() {
+        val sync = RevalidationScheduler { work, deliver ->
+            work()
+            deliver()
+        }
+        lateinit var pending: RevalidationHandle
+        lateinit var c: RevalidationCoordinator
+        val late = FakeCheck("late")
+        c = RevalidationCoordinator(clock, sync) { id, _ ->
+            if (id == "seed") {
+                c.onVisible()
+                c.onFirstFrameDrawn()
+                pending = c.register(late)
+            }
+        }
+        val seed = c.register(FakeCheck("seed"))
+        c.register(FakeCheck("x", result = {
+            c.unregister(pending)
+            CheckResult.Healthy
+        }))
+        c.unregister(seed)
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        assertEquals(0, late.checks)
+        c.register(FakeCheck("late"))
+    }
+
+    // REQ-SYS-003
+    @Test fun everyRemainingCardIsFailedEvenWhenTheSinkThrowsDuringAFatalError() {
+        val seen = mutableListOf<String>()
+        val c = RevalidationCoordinator(clock, scheduler) { id, _ ->
+            seen += id
+            if (id == "b") throw StackOverflowError("sink")
+        }
+        c.register(FakeCheck("a", result = { throw OutOfMemoryError("boom") }))
+        c.register(FakeCheck("b"))
+        c.register(FakeCheck("c"))
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        try {
+            step()
+            fail("not rethrown")
+        } catch (e: OutOfMemoryError) {
+            assertEquals(1, e.suppressed.size)
+            assertTrue(e.suppressed[0] is StackOverflowError)
+        }
+        assertEquals(listOf("a", "b", "c"), seen)
+    }
+
+    // REQ-SYS-003
+    @Test fun combiningMarksWithoutABaseAreDropped() {
+        val two = u(0x301, 0x302)
+        assertEquals("e" + two + " x", RevalidationCoordinator.clean("e" + two + u(0x3164) + two + "x"))
+        assertEquals("e" + two, RevalidationCoordinator.clean("e" + two + u(0x3164) + two))
+        assertEquals("a", RevalidationCoordinator.clean(two + "a"))
     }
 }
