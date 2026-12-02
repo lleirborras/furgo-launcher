@@ -3,6 +3,7 @@ package com.furgo.launcher.core.system.log
 import com.furgo.launcher.core.common.Clock
 import com.furgo.launcher.core.system.privacy.LocationRedactor
 import com.furgo.launcher.core.system.start.StartClassification
+import com.furgo.launcher.core.system.unitcheck.UnitCheckExport
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -31,6 +32,7 @@ data class LocalLogConfig(
     init {
         require(maxEntries >= 1) { "maxEntries must be at least 1" }
         require(maxEntryChars >= MIN_ENTRY_CHARS) { "maxEntryChars must be at least $MIN_ENTRY_CHARS" }
+        require(maxEntryChars <= UnitCheckExport.SCAN_CHARS) { "maxEntryChars cannot exceed the redaction window" }
         require(maxBytes >= maxEntryChars + LINE_OVERHEAD) { "maxBytes cannot hold one entry" }
     }
 
@@ -46,7 +48,9 @@ data class LocalLogConfig(
 /**
  * Local diagnostics log (REQ-SYS-052). Kept in [file], bounded in bytes, entries and entry length;
  * the oldest entries go first. Leaves the unit only through [export] to a stream the caller chose
- * (REQ-SYS-222); [export] also runs [LocationRedactor] over each message: defence in depth for typed messages, best effort. Only [LocationRedactor] runs, not the unit check's identifier pass, because messages come from LogMessages with a strict grammar (no '@', typed counters); if free text ever reaches the log, add the identifier pass at that call. The module has no network code and no Android code.
+ * (REQ-SYS-222); [export] also runs the REQ-SYS-223 pass over each message (identifiers and coordinates, the same
+ * pass as the unit check export, best effort). Messages come from LogMessages with a strict grammar, so this is
+ * defence in depth; package names stay because crash frames carry launcher and platform class names. The module has no network code and no Android code.
  *
  * Privacy (REQ-SYS-221): the recorders take typed values only. A crash entry holds the exception class
  * and stack frames only when they belong to the launcher or the platform; the exception message and
@@ -118,15 +122,33 @@ class LocalLog(
         val body = StringBuilder(EXPORT_HEADER).append('\n').append("entries=").append(snapshot.size).append('\n')
         for (entry in snapshot) {
             body.append(entry.wallMillis).append('\t').append(entry.type.name).append('\t')
-                .append(LocationRedactor.redact(entry.message)).append('\n')
+                .append(exportMessage(entry.type, entry.message)).append('\n')
         }
         out.write(body.toString().toByteArray(Charsets.US_ASCII))
         out.flush()
         return snapshot.size
     }
 
-    private fun add(type: LogEntryType, message: String) {
-        val entry = LogEntry(clock.wallMillis(), type, sanitize(message))
+    /**
+     * The REQ-SYS-223 pass for one message. A message that matches the log grammar of a non-crash type holds
+     * only numbers, enums and allow-listed names, so it stays as is (a long millisecond counter is not a
+     * phone number). Crash messages and anything that does not match go through the shared pass; package
+     * names stay there because crash frames hold launcher and platform class names.
+     */
+    internal fun exportMessage(type: LogEntryType, message: String): String {
+        if (type != LogEntryType.CRASH && LogMessages.matches(type, message)) return message
+        val cleaned = UnitCheckExport.redactFreeText(message, allowPackageNames = true, maxChars = config.maxEntryChars)
+        return LocationRedactor.dottedTwoDecimalsForm(cleaned)
+    }
+
+    /** A crash message is redacted before [sanitize] turns non-ASCII into '?', which would hide a marked identifier. */
+    internal fun add(type: LogEntryType, message: String) {
+        val text = if (type == LogEntryType.CRASH) {
+            UnitCheckExport.redactFreeText(message, allowPackageNames = true, maxChars = config.maxEntryChars)
+        } else {
+            message
+        }
+        val entry = LogEntry(clock.wallMillis(), type, sanitize(text))
         synchronized(lock) {
             entries.addLast(entry)
             bytes += line(entry).length
