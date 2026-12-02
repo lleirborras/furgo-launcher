@@ -159,10 +159,18 @@ class UpdateCheckPolicyTest {
     @Test fun staleOldStampIsIgnoredAndRecovers() {
         val rec = UpdateCheckRecord.NONE.afterSuccess(now - config.maxPlausibleGapMillis)
         assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = rec)))
-        clock.advanceMillis(1)
-        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = rec)))
-        val failed = UpdateCheckRecord.NONE.afterFailure(now - config.maxPlausibleGapMillis - 1)
-        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = failed)))
+        // The backoff (20 days) outlasts the plausible gap (10 days): only the stale rule allows this.
+        val wide = UpdateCheckConfig(
+            minIntervalMillis = day,
+            backoffBaseMillis = 20 * day,
+            backoffCapMillis = 30 * day,
+            maxPlausibleGapMillis = 10 * day,
+        )
+        val p = UpdateCheckPolicy(clock, wide)
+        val inside = UpdateCheckRecord.NONE.afterFailure(now - wide.maxPlausibleGapMillis)
+        assertEquals(UpdateCheckReason.BACKING_OFF, p.decide(request(record = inside)).reason)
+        val outside = UpdateCheckRecord.NONE.afterFailure(now - wide.maxPlausibleGapMillis - 1)
+        assertEquals(UpdateCheckReason.ALLOWED, p.decide(request(record = outside)).reason)
     }
 
     // REQ-SYS-210
@@ -187,19 +195,24 @@ class UpdateCheckPolicyTest {
 
     // REQ-SYS-210
     @Test fun noStampIsWrittenWithImplausibleClock() {
-        assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.NONE.afterSuccess(0L))
-        assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.NONE.afterFailure(-5L))
-        assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.NONE.afterAttemptStarted(1_000L))
+        val rec = UpdateCheckRecord(now - 5, now - 3, 2)
+        assertEquals(rec, rec.afterSuccess(0L))
+        assertEquals(rec, rec.afterFailure(-5L))
+        assertEquals(rec, rec.afterAttemptStarted(1_000L))
         assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.conservative(0L))
         assertEquals(UpdateCheckRecord.NONE, UpdateCheckRecord.conservative(-1L))
     }
 
     // REQ-SYS-210
-    @Test fun farFutureStampIsStaleNotBlocking() {
+    @Test fun futureStampBeyondToleranceIsStaleWithinToleranceBlocks() {
         val far = UpdateCheckRecord(Long.MAX_VALUE, null, 0)
         assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = far)))
-        val ahead = UpdateCheckRecord(now + config.maxPlausibleGapMillis + 1, null, 0)
-        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = ahead)))
+        val twoDays = UpdateCheckRecord(now + 2 * day, null, 0)
+        assertEquals(UpdateCheckReason.ALLOWED, reason(request(record = twoDays)))
+        val oneDay = UpdateCheckRecord(now + day, null, 0)
+        assertEquals(UpdateCheckReason.CLOCK_WENT_BACKWARDS, reason(request(record = oneDay)))
+        val oneDayFailure = UpdateCheckRecord(null, now + day, 1)
+        assertEquals(UpdateCheckReason.CLOCK_WENT_BACKWARDS, reason(request(record = oneDayFailure)))
     }
 
     // REQ-SYS-210
@@ -212,6 +225,28 @@ class UpdateCheckPolicyTest {
             assertFalse("$stamp", f.valid)
         }
         assertTrue(UpdateCheckRecord.fromStored(now + day, null, 0, now).valid)
+    }
+
+    // REQ-SYS-210
+    @Test fun unsyncedClockKeepsTheStoredRecord() {
+        val stored = UpdateCheckRecord(now - 5, now - 3, 2)
+        val l = UpdateCheckRecord.fromStored(stored.lastSuccessWallMillis, stored.lastFailureWallMillis, 2, 5L)
+        assertTrue(l.valid)
+        assertEquals(stored, l.record)
+        val far = UpdateCheckRecord.fromStored(Long.MAX_VALUE, null, 0, 5L)
+        assertTrue(far.valid)
+        // Structure is still checked.
+        assertFalse(UpdateCheckRecord.fromStored(null, null, 3, 5L).valid)
+        assertFalse(UpdateCheckRecord.fromStored(-1L, null, 0, 5L).valid)
+    }
+
+    // REQ-SYS-210
+    @Test fun firmwareDateClockBehindStampDoesNotBlockOrThrow() {
+        val floor = UpdateCheckRecord.WALL_CLOCK_FLOOR_MILLIS
+        val firmware = UpdateCheckPolicy(FakeClock(wallMillis = floor + 10), config)
+        val stored = UpdateCheckRecord(now, now, 3)
+        assertEquals(UpdateCheckReason.ALLOWED, firmware.decide(request(record = stored)).reason)
+        assertEquals(3, stored.consecutiveFailures)
     }
 
     // REQ-SYS-210
@@ -279,7 +314,17 @@ class UpdateCheckPolicyTest {
             reason(request(network = UpdateNetwork.METERED, record = behind)),
         )
         val unset = UpdateCheckPolicy(FakeClock(wallMillis = 5L), config)
+        assertEquals(
+            UpdateCheckReason.NETWORK_METERED,
+            unset.decide(request(network = UpdateNetwork.METERED)).reason,
+        )
         assertEquals(UpdateCheckReason.CLOCK_NOT_SET, unset.decide(request(record = behind)).reason)
+        val floor = UpdateCheckRecord.WALL_CLOCK_FLOOR_MILLIS
+        val atFloor = UpdateCheckRecord(floor, null, 0)
+        val below = UpdateCheckPolicy(FakeClock(wallMillis = floor - 1), config)
+        assertEquals(UpdateCheckReason.CLOCK_NOT_SET, below.decide(request(record = atFloor)).reason)
+        val at = UpdateCheckPolicy(FakeClock(wallMillis = floor), config)
+        assertEquals(UpdateCheckReason.TOO_SOON, at.decide(request(record = atFloor)).reason)
         assertEquals(UpdateCheckReason.CLOCK_WENT_BACKWARDS, reason(request(record = behind.afterFailure(now))))
         assertEquals(UpdateCheckReason.TOO_SOON, reason(request(record = tooSoon)))
     }

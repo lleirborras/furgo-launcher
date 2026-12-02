@@ -32,7 +32,7 @@ data class UpdateCheckConfig(
     val backoffBaseMillis: Long = 15 * MINUTE_MILLIS,
     /** The backoff never exceeds this. */
     val backoffCapMillis: Long = 6 * HOUR_MILLIS,
-    /** A stamp this far from now, in either direction, is stale and ignored. */
+    /** A stamp this far behind now is stale and ignored. */
     val maxPlausibleGapMillis: Long = 400 * DAY_MILLIS,
 ) {
     init {
@@ -82,9 +82,9 @@ data class UpdateCheckRequest(
  * [UpdateCheckReason]: a disabled feature answers DISABLED before anything else is looked at. Only
  * PARKED allows a check; UNKNOWN and STOPPED count as moving. A wall clock below
  * [UpdateCheckRecord.WALL_CLOCK_FLOOR_MILLIS] decides nothing (CLOCK_NOT_SET). A stamp ahead of now by
- * at most the plausible gap blocks (CLOCK_WENT_BACKWARDS); a stamp older than the plausible gap, or
- * further ahead than it, is stale and ignored, so the worst case is one extra check, which then
- * overwrites it. It never starts a request: the caller does that after ALLOWED.
+ * at most [UpdateCheckRecord.FUTURE_TOLERANCE_MILLIS] blocks (CLOCK_WENT_BACKWARDS); a stamp older than
+ * the plausible gap, or further ahead than the tolerance, is stale and ignored, so the worst case is
+ * one extra check, which then overwrites it. It never starts a request: the caller does that after ALLOWED.
  *
  * Open owner decision (HD-10 / T-023): STOPPED blocks checks, and a GPS-only unit never reads PARKED,
  * so checks never run on the reference unit until that is decided.
@@ -119,6 +119,8 @@ class UpdateCheckPolicy(
         return UpdateCheckReason.ALLOWED
     }
 
+    /** Too old by the plausible gap, or ahead by more than the 1-day tolerance [fromStored] also uses. */
     private fun isStale(stamp: Long, now: Long): Boolean =
-        if (stamp > now) stamp - now > config.maxPlausibleGapMillis else now - stamp > config.maxPlausibleGapMillis
+        if (stamp > now) stamp - now > UpdateCheckRecord.FUTURE_TOLERANCE_MILLIS
+        else now - stamp > config.maxPlausibleGapMillis
 }

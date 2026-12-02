@@ -4,7 +4,8 @@ enum class VersionComparison { EQUAL, NEWER, OLDER, MALFORMED }
 
 /**
  * Compares dotted numeric versions ("1.4", "2.0.1"; 1 to 6 parts of 1 to 9 ASCII digits). A missing
- * trailing part counts as 0, so "1.2" equals "1.2.0"; leading zeros are accepted ("01.2" equals "1.2"). Anything else is MALFORMED. Never throws.
+ * trailing part counts as 0, so "1.2" equals "1.2.0". Leading zeros are accepted
+ * ("01.2" equals "1.2"). Anything else is MALFORMED. Never throws.
  * NEWER means [offered] is newer than [installed].
  */
 fun compareVersions(installed: String, offered: String): VersionComparison {

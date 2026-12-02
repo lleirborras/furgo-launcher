@@ -10,10 +10,18 @@ package com.furgo.launcher.core.system.update
  * Keep this record out of backup and export files, or validate it with [fromStored] on import
  * (ADR-0011): a foreign stamp must not delay checks.
  *
- * Attempt contract for the code that does the request (T-242): persist [afterAttemptStarted] BEFORE
+ * T-242 owns ONE persisting helper that holds the attempt contract below; no other code writes this
+ * record. Attempt contract for the code that does the request: persist [afterAttemptStarted] BEFORE
  * sending, so a crash or restart loop during the fetch cannot issue one request per start. After the
  * fetch persist [afterSuccess] on success. On failure persist nothing more: the attempt stamp already
  * counts as the failure. Never call [afterFailure] after [afterAttemptStarted] for the same attempt.
+ *
+ * Accepted residual risk: a user with control of the wall clock (+401 days) makes every stamp stale
+ * and so resets the interval once per start. That is one extra check, never a loop.
+ *
+ * The caller persists a replacement from [fromStored] only after a clock-synced signal. While the
+ * clock is unsynced a stored record is kept as is and nothing is rewritten, so a unit without an RTC
+ * cannot wipe a valid failure count.
  *
  * Stamps are never written while the clock is below [WALL_CLOCK_FLOOR_MILLIS]; the policy refuses to
  * decide then, so no request is sent either.
@@ -78,9 +86,11 @@ data class UpdateCheckRecord(
             if (nowWallMillis < WALL_CLOCK_FLOOR_MILLIS) NONE else UpdateCheckRecord(nowWallMillis, null, 0)
 
         /**
-         * Validates stored values. A stamp must be at least [WALL_CLOCK_FLOOR_MILLIS] and at most
-         * [FUTURE_TOLERANCE_MILLIS] ahead of now; the failure count must be in 0..[MAX_FAILURES] and
-         * agree with the failure stamp. Otherwise the record is [conservative].
+         * Validates stored values. The failure count must be in 0..[MAX_FAILURES] and agree with the
+         * failure stamp; a stamp must be positive. When [nowWallMillis] is below
+         * [WALL_CLOCK_FLOOR_MILLIS] that is all: the clock cannot judge a stamp, so the record is
+         * returned as is, valid. From the floor up, a stamp must also be at least the floor and at
+         * most [FUTURE_TOLERANCE_MILLIS] ahead of now. Otherwise the record is [conservative].
          */
         fun fromStored(
             lastSuccessWallMillis: Long?,
@@ -89,8 +99,9 @@ data class UpdateCheckRecord(
             nowWallMillis: Long,
         ): Loaded {
             val failures = consecutiveFailures ?: 0
-            val ok = stampOk(lastSuccessWallMillis, nowWallMillis) &&
-                stampOk(lastFailureWallMillis, nowWallMillis) &&
+            val synced = nowWallMillis >= WALL_CLOCK_FLOOR_MILLIS
+            val ok = stampOk(lastSuccessWallMillis, nowWallMillis, synced) &&
+                stampOk(lastFailureWallMillis, nowWallMillis, synced) &&
                 failures in 0..MAX_FAILURES &&
                 (failures > 0) == (lastFailureWallMillis != null)
             return if (ok) {
@@ -100,7 +111,11 @@ data class UpdateCheckRecord(
             }
         }
 
-        private fun stampOk(stamp: Long?, now: Long): Boolean =
-            stamp == null || (stamp >= WALL_CLOCK_FLOOR_MILLIS && stamp - now <= FUTURE_TOLERANCE_MILLIS)
+        private fun stampOk(stamp: Long?, now: Long, synced: Boolean): Boolean = when {
+            stamp == null -> true
+            stamp <= 0 -> false
+            !synced -> true
+            else -> stamp >= WALL_CLOCK_FLOOR_MILLIS && !(stamp > now && stamp - now > FUTURE_TOLERANCE_MILLIS)
+        }
     }
 }
