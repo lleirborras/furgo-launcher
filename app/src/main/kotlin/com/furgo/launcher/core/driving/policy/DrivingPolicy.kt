@@ -21,6 +21,10 @@ sealed interface PolicyDecision {
 /**
  * Where the policy reads the driving state. Production: a thin adapter over [DrivingStateMachine]
  * (`state()` and `parkedEpoch()`).
+ *
+ * Both calls must be quick and non-blocking (a memory read, no I/O, no waiting on another thread):
+ * callers such as `OverrideConfirmation` call them while holding their own lock. A throwing source
+ * reads as MOVING.
  */
 interface DrivingStateSource {
     /** The raw state, UNKNOWN included. */
@@ -44,7 +48,11 @@ class DrivingInputs(
     private val source: DrivingStateSource,
     val unknownPolicy: UnknownPolicy = UnknownPolicy.AS_MOVING,
 ) {
-    /** Takes no lock of its own. Callers read before taking their own lock (lock order: source, then override). */
+    /**
+     * Takes no lock of its own and calls the source on the caller's thread. [PassengerOverride] reads
+     * before taking its own lock; `OverrideConfirmation` reads while holding its lock, so the source
+     * must be non-blocking and must never call back into either class.
+     */
     fun read(): DrivingReading = try {
         val raw = source.state()
         val epoch = source.parkedEpoch()

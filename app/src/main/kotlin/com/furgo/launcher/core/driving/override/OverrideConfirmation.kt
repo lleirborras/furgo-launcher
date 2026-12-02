@@ -65,21 +65,23 @@ sealed interface OverrideOutcome {
  * Expiry is poll-only: nothing fires at the deadline. The UI asks [state] (and [remainingMillis] for its
  * timer) and every input applies the timeout first.
  *
- * Thread-safe. Lock order: this lock, then [DrivingInputs.read] or [PassengerOverride]'s own lock;
- * neither calls back into this class. The lock is held across [PassengerOverride.request] and
+ * Thread-safe. Lock order: this lock, then [DrivingInputs.read] (every read happens under this lock,
+ * so the epoch matches the pending step) or [PassengerOverride]'s own lock; neither calls back into
+ * this class, and the [DrivingStateSource] must not block. The lock is held across [PassengerOverride.request] and
  * [PassengerOverride.confirm], so a [leave] either runs before the step (nothing is left to confirm) or
  * after the grant (a grant is not undone). [timeoutMillis] may shorten the timer, never lengthen it.
  *
- * [config] must be the config that [override] was built with; the flow cannot read it back.
+ * [config] is [PassengerOverride.config]; a different one is rejected at construction.
  */
 class OverrideConfirmation(
     private val clock: Clock,
     private val inputs: DrivingInputs,
     private val override: PassengerOverride,
-    config: OverrideConfig = OverrideConfig(),
+    config: OverrideConfig = override.config,
     timeoutMillis: Long = config.challengeMillis,
 ) {
     init {
+        require(config == override.config) { "config differs from the override's" }
         require(timeoutMillis in (config.minConfirmDelayMillis + 1)..config.challengeMillis) { "timeout" }
     }
 
@@ -91,22 +93,14 @@ class OverrideConfirmation(
     private var pending: Pending? = null
 
     /** Applies the timeout and the end of the restriction, then says whether the confirmation shows. */
-    fun state(): OverrideUiState {
-        val reading = inputs.read()
-        return synchronized(lock) {
-            expireLocked()
-            val p = pending
-            if (p != null && (reading.effective == DrivingState.PARKED || reading.parkedEpoch != p.epoch)) {
-                pending = null
-                override.cancel()
-            }
-            if (pending == null) OverrideUiState.Idle else OverrideUiState.Confirming
-        }
+    fun state(): OverrideUiState = synchronized(lock) {
+        applyEndsLocked()
+        if (pending == null) OverrideUiState.Idle else OverrideUiState.Confirming
     }
 
     /** Milliseconds left on the confirmation (rounded up), or null when none shows. Poll-only, like [state]. */
     fun remainingMillis(): Long? = synchronized(lock) {
-        expireLocked()
+        applyEndsLocked()
         val p = pending ?: return null
         val left = timeoutNanos - (clock.monotonicNanos() - p.at)
         (left + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI
@@ -157,6 +151,17 @@ class OverrideConfirmation(
         when (val r = override.confirm(taken.challenge)) {
             OverrideConfirmResult.Granted -> OverrideOutcome.Lifted
             is OverrideConfirmResult.Rejected -> OverrideOutcome.Rejected(r.reason)
+        }
+    }
+
+    /** Caller holds [lock]. The timeout, then the end of the restriction (effective PARKED or a new parked epoch). */
+    private fun applyEndsLocked() {
+        expireLocked()
+        val p = pending ?: return
+        val reading = inputs.read()
+        if (reading.effective == DrivingState.PARKED || reading.parkedEpoch != p.epoch) {
+            pending = null
+            override.cancel()
         }
     }
 

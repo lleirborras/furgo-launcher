@@ -73,4 +73,25 @@ class HomeRoleTest {
             evaluateHomeRole(DefaultHomeStatus.UNKNOWN, 26, DrivingState.PARKED, false),
         )
     }
+
+    // REQ-SYS-011
+    @Test fun unavailableRoleFallsBackToTheApi26To28Route() {
+        for (api in listOf(29, 34, Int.MAX_VALUE)) {
+            assertEquals(FixRoute.SYSTEM_SETTINGS, fixRouteFor(api, true, roleAvailable = false))
+            assertEquals(FixRoute.INSTRUCTIONS, fixRouteFor(api, false, roleAvailable = false))
+        }
+        for (api in listOf(25, 0, Int.MIN_VALUE)) {
+            assertEquals(FixRoute.INSTRUCTIONS, fixRouteFor(api, true, roleAvailable = false))
+        }
+        assertEquals(FixRoute.SYSTEM_SETTINGS, fixRouteFor(27, true, roleAvailable = false))
+        assertEquals(FixRoute.ROLE_REQUEST, fixRouteFor(29, false, roleAvailable = true))
+    }
+
+    // REQ-SYS-011
+    @Test fun decisionUsesRoleAvailability() {
+        assertEquals(
+            HomeRoleDecision(true, FixRoute.SYSTEM_SETTINGS),
+            evaluateHomeRole(DefaultHomeStatus.NOT_DEFAULT, 30, DrivingState.PARKED, true, roleAvailable = false),
+        )
+    }
 }
