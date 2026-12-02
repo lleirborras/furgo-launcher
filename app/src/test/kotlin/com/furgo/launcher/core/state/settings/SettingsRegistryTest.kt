@@ -325,6 +325,13 @@ class SettingsRegistryTest {
         assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("a", "B${u(0x430)}ckup")))
         assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("b", "Alph${u(0x3B1)}")))
         assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("c", "A${u(0x531)}b")))
+        assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("e", u(0xA4D0) + "luetooth")))
+        assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("f", u(0x1401) + "bc")))
+        assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("g", u(0x2C80) + "bc")))
+        assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("h", u(0x2D30) + "bc")))
+        assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("i", u(0x16A0) + "bc")))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("j", u(0xA4D0, 0xA4D1))))
+        assertEquals(RegistrationResult.REGISTERED, r.registerPluginDetailed("p", pluginSetting("k", u(0x1401, 0x1402))))
         assertEquals(
             RegistrationResult.REGISTERED,
             r.registerPluginDetailed("p", pluginSetting("d", u(0x420, 0x435, 0x436, 0x438, 0x43C) + " 2 backup")),
@@ -363,6 +370,15 @@ class SettingsRegistryTest {
         assertEquals(REGISTERED, r.register(entry("a", "Cafe$marks3 one")))
         assertEquals(RegistrationResult.BAD_TITLE, r.register(entry("b", "Cafe$marks3${u(0x304)} two")))
         assertEquals(RegistrationResult.BAD_TITLE, r.registerPluginDetailed("p", pluginSetting("c", "Zalgo" + u(0x301).repeat(50))))
+    }
+
+    @Test
+    fun combiningMarkCapAlsoAppliesToExplanationAndSynonyms() {
+        val r = SettingsRegistry()
+        val many = "e" + u(0x301).repeat(4)
+        assertEquals(RegistrationResult.NO_EXPLANATION, r.register(entry("a", "A", explanation = "Text $many")))
+        assertEquals(RegistrationResult.BAD_SYNONYMS, r.register(entry("b", "B", synonyms = listOf(many))))
+        assertEquals(REGISTERED, r.register(entry("c", "C", synonyms = listOf("e" + u(0x301).repeat(3)))))
     }
 
     @Test

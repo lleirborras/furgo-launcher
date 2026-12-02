@@ -46,9 +46,9 @@ object SettingSections {
  * Accepted entries: new id, folded title unique in its namespace, a single category id as section path
  * (one level: the root lists categories, each opens one screen, REQ-UX-130), titles of at most
  * [SettingsRegistry.MAX_QUERY_WORDS] words, text without control, format or separator characters, and a
- * letter or digit in title, explanation and synonyms. A title has at most [MAX_MARKS_PER_BASE] combining
- * marks on one base character. Titles of plugin entries must not mix look-alike scripts (Latin, Cyrillic,
- * Greek, Armenian, Cherokee) inside one word; CJK scripts mix freely with Latin. A word wholly in a
+ * letter or digit in title, explanation and synonyms. Title, explanation and synonyms have at most [MAX_MARKS_PER_BASE]
+ * combining marks on one base character. Titles of plugin entries may mix, inside one word, only the CJK scripts (Han, Hiragana, Katakana,
+ * Hangul, Bopomofo) and at most one other script. A word wholly in a
  * look-alike script is not detected. Content never throws.
  *
  * The composition root must pass [reservedCoreTitles] (the titles that first-party features will register),
@@ -190,13 +190,13 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
             return RegistrationResult.BAD_TITLE
         }
         val explanationWords = SearchText.words(entry.explanation)
-        if (!isLine(entry.explanation, MAX_EXPLANATION_LENGTH) || explanationWords.isEmpty()) {
+        if (!isLine(entry.explanation, MAX_EXPLANATION_LENGTH) || !marksWithinCap(entry.explanation) || explanationWords.isEmpty()) {
             return RegistrationResult.NO_EXPLANATION
         }
         if (entry.synonyms.size > MAX_SYNONYMS) return RegistrationResult.BAD_SYNONYMS
         val synonymWords = entry.synonyms.map { syn ->
             val w = SearchText.words(syn)
-            if (!isLine(syn, MAX_SYNONYM_LENGTH) || w.isEmpty() || w.size > MAX_QUERY_WORDS) {
+            if (!isLine(syn, MAX_SYNONYM_LENGTH) || !marksWithinCap(syn) || w.isEmpty() || w.size > MAX_QUERY_WORDS) {
                 return RegistrationResult.BAD_SYNONYMS
             }
             w
@@ -234,8 +234,8 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
     }
 
     /**
-     * False when one word has letters from two or more look-alike scripts (Latin, Cyrillic, Greek,
-     * Armenian, Cherokee). Han, Hiragana, Katakana, Hangul and Bopomofo mix freely with Latin.
+     * False when one word has letters from two or more scripts outside Han, Hiragana, Katakana, Hangul and
+     * Bopomofo (Common and Inherited ignored). So Latin mixes only with those CJK scripts.
      */
     private fun hasNoLookalikeMix(title: String): Boolean = SearchText.words(title).all { word ->
         val scripts = HashSet<Character.UnicodeScript>()
@@ -244,7 +244,9 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
             val cp = word.codePointAt(i)
             if (Character.isLetter(cp)) {
                 val script = Character.UnicodeScript.of(cp)
-                if (script in LOOKALIKE_SCRIPTS) scripts.add(script)
+                if (script != Character.UnicodeScript.COMMON && script != Character.UnicodeScript.INHERITED && script !in CJK_SCRIPTS) {
+                    scripts.add(script)
+                }
             }
             i += Character.charCount(cp)
         }
@@ -282,9 +284,9 @@ class SettingsRegistry(reservedCoreTitles: Set<String> = emptySet()) {
         const val MAX_SYNONYM_LENGTH = 64
         const val MAX_QUERY_WORDS = 8
         const val MAX_MARKS_PER_BASE = 3
-        private val LOOKALIKE_SCRIPTS = setOf(
-            Character.UnicodeScript.LATIN, Character.UnicodeScript.CYRILLIC, Character.UnicodeScript.GREEK,
-            Character.UnicodeScript.ARMENIAN, Character.UnicodeScript.CHEROKEE,
+        private val CJK_SCRIPTS = setOf(
+            Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA,
+            Character.UnicodeScript.HANGUL, Character.UnicodeScript.BOPOMOFO,
         )
     }
 }
