@@ -210,6 +210,28 @@ class LocationPrivacyExportTest {
     }
 
     @Test
+    fun wordFormsDoNotCutAOneDecimalPairInHalf() {
+        val values = listOf(
+            "lat 48.8, 2.3", "lat 5.6 39.7", "Lat: 48.8 / 2.3", "latitude 48.8;2.3", "lon 2.3, 48.8", "lat 48.8,2.3", "lat 48.8 2.3",
+            "lat 48.8 123.4", "Lat: 35.7 139.7", "lat -33.9 151.2", "lon 139.7 35.7", "W 00597.5  8.5", "Latitude: 847.0  17.5",
+            "lat 48,8566123", "lat 48.9 lon 2.4",
+        )
+        for (v in values) {
+            val line = UnitCheckExport.text(report, withSection(UnitCheckLine("C", v))).lines().first { it.startsWith("C: ") }
+            assertFalse(v + " -> " + line, line.any { it in '0'..'9' })
+            val logged = LocationRedactor.redact(v)
+            assertFalse(v + " -> " + logged, logged.any { it in '0'..'9' })
+        }
+    }
+
+    @Test
+    fun aVinMatchAlsoTakesTheOverlappingPosition() {
+        val v = "x 6496560${u(0x0301)}0199413 E 2.3522"
+        val line = UnitCheckExport.text(report, withSection(UnitCheckLine("C", v))).lines().first { it.startsWith("C: ") }
+        assertFalse(line, line.contains("3522") || line.contains("6496"))
+    }
+
+    @Test
     fun iAndOAndQStandInForDigitsInAVinOnly() {
         val vins = listOf("IHGCM82633A004352", "1HGCM82633A${u(0xFF2F)}04352", "1HGCM82633AQ04352", "1HGCM82633A${u(0x03BC)}04352")
         for (v in vins) {

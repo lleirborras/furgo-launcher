@@ -142,7 +142,8 @@ object LocationRedactor {
 
     /** Degree, minute, second and letter-marked forms. Run before phone-number removal. */
     internal fun degreeForms(s: String): String {
-        var out = degreeForms.replace(s, REDACTED)
+        // Pairs first, so a half-pair rule (lat words, NMEA prefix) cannot cut "lat 48.8, 2.3" in two.
+        var out = degreeForms.replace(oneDecimalPair.replace(s, REDACTED), REDACTED)
         out = minuteForms.replace(out, REDACTED)
         out = separatedDms.replace(out, REDACTED)
         out = letterDms.replace(out, REDACTED)

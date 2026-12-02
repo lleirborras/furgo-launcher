@@ -209,7 +209,13 @@ object UnitCheckExport {
      * VIN limits: a VIN that needs the I/O/Q swap is caught only as one token (no space or hyphen)
      * with at least 4 real digits (so "CPU 10 max frequency" stays), so a swapped VIN written with separators is missed; a VIN with one inserted letter is not caught; O look-alikes that are
      * not folded (U+2C9E, U+13A4, U+00D8, U+0398) and Cherokee letters are missed. Over-redaction: with the
-     * swap, any single token of 17 letters and digits with 4 digits counts as a VIN.
+     * swap, any single token of 17 letters and digits with 4 digits counts as a VIN. A VIN with separators
+     * can over-redact across a neighbouring position.
+     *
+     * Not covered, tracked in #332: "N 4851.400" with a degree sign, a hemisphere letter before a
+     * space-separated pair ("N 35.7 139.7"), "W 054. 9300", MAC addresses and the tails of 16-hex serials.
+     * Pre-existing over-redaction kept from master: build ids such as "RQ3A.211001.001" and kernel versions
+     * such as "Linux 4.19.232" are removed.
      */
     private fun redactIdentifiers(original: String): String {
         // Over the cap (NFKD can multiply the length) the whole value goes: the caller catches this.
@@ -225,32 +231,26 @@ object UnitCheckExport {
                 else -> c
             }
         }.joinToString("")
+        val location = LocationRedactor.locationSpans(folded)
+        // A match plus every position span it touches: a partial overlap would leave the rest of a number
+        // or position. The location spans come from patterns run alone, so the sequence in clean() may
+        // differ; taking the union is the safe side.
+        fun addWithLocation(first: Int, last: Int) {
+            spans.add(fold.originalSpan(first, last + 1))
+            for (loc in location) {
+                if (loc.first <= last && first <= loc.last) spans.add(fold.originalSpan(loc.first, loc.last + 1))
+            }
+        }
         for (m in vin.findAll(vinText)) {
             // A match that needed the I/O/Q swap must be one token with 4 real digits, so multi-word
             // values such as "CPU 10 max frequency" or "Rockchip RK3566 4GB" stay.
             val real = folded.substring(m.range.first, m.range.last + 1)
             if (vin.matches(real) || (real.none { it == ' ' || it == '-' } && real.count { it in '0'..'9' } >= 4)) {
-                spans.add(fold.originalSpan(m.range.first, m.range.last + 1))
+                addWithLocation(m.range.first, m.range.last)
             }
         }
-        val location = LocationRedactor.locationSpans(folded)
         for (m in phone.findAll(folded)) {
-            if (isBenign(folded, m)) continue
-            val span = fold.originalSpan(m.range.first, m.range.last + 1)
-            // A digit run fully inside a position the location rules remove whole is left to them, unless
-            // the fold changed it (then the original may not match those rules, so the phone rule redacts it).
-            if (location.any { it.first <= m.range.first && m.range.last <= it.last } &&
-                original.substring(span.first, span.last + 1) == m.value
-            ) {
-                continue
-            }
-            spans.add(span)
-            // A partial overlap would leave the rest of a phone number, so the union goes.
-            for (loc in location) {
-                if (loc.first <= m.range.last && m.range.first <= loc.last) {
-                    spans.add(fold.originalSpan(loc.first, loc.last + 1))
-                }
-            }
+            if (!isBenign(folded, m)) addWithLocation(m.range.first, m.range.last)
         }
         if (spans.isEmpty()) return original
         spans.sortBy { it.first }
