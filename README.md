@@ -68,7 +68,7 @@ See [docs/workflow/implementation-workflow.md](docs/workflow/implementation-work
 ## Privacy and safety
 
 - No telemetry. The app does not send usage data anywhere.
-- Driver-safety rules gate setup while the vehicle is moving.
+- Driver-safety rules gate setup while the vehicle is moving. This is core policy only: there is no UI yet to enforce it, and a passenger override exists.
 - Redaction of diagnostics is heuristic and best-effort, and location is rounded.
 
 ## License
