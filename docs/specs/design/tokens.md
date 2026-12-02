@@ -43,11 +43,16 @@ dp values assume the unit reports density correctly; `unverified` per unit. Layo
 | R-1024 | 1024x600 | 160 dpi | 1024x600 | regular | nominal; density assumption is `unverified` |
 | R-1280 | 1280x720 | 160 dpi | 1280x720 | regular | nominal |
 | R-1920 | 1920x720 | 160 dpi | 1920x720 | regular | nominal |
+| R-2400 | 2400x900 | 160 dpi | 2400x900 | regular | nominal; pixel size assumed from the owner (2026-12-02), density unconfirmed (HD-07) |
 | S-683 | 1024x600 | 240 dpi | 683x400 | compact | stress; derived |
 | S-853 | 1280x720 | 240 dpi | 853x480 | compact | stress; derived |
 | S-1280 | 1920x720 | 240 dpi | 1280x480 | compact | stress; derived |
+| S-1600 | 2400x900 | 240 dpi | 1600x600 | regular | stress; derived hypothesis, density unconfirmed |
+| S-1200 | 2400x900 | 320 dpi | 1200x450 | compact | stress; derived hypothesis, density unconfirmed |
 
-Height class: regular when window height is 520 dp or more (bottom dock); compact below 520 dp (side rail). 520 is a hypothesis chosen so S-853 (480) is compact and gets a usable grid (screens.md section 2). Every screen must pass the REQ-UX-003 test at all six sizes. Windows under 400 dp tall are not supported (the rail cannot hold Apps, Mute and Quick settings; example: 1920x720 at 320 dpi is 960x360 dp).
+dp = pixels x 160 / dpi. 2400x900 at 300 dpi is 1280x480 dp (compact, same window as S-1280), so it adds no row.
+
+Height class: regular when window height is 520 dp or more (bottom dock); compact below 520 dp (side rail). 520 is a hypothesis chosen so S-853 (480) is compact and gets a usable grid (screens.md section 2). Every screen must pass the REQ-UX-003 test at all nine sizes. Windows under 400 dp tall are not supported (the rail cannot hold Apps, Mute and Quick settings; example: 1920x720 at 320 dpi is 960x360 dp).
 
 ## 3. Spacing and sizes
 

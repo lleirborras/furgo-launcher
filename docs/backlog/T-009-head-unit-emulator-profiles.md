@@ -22,7 +22,7 @@ verify:
 Every developer, CI runner and overnight agent can create the same head-unit-shaped emulators from checked-in definitions.
 
 ## Acceptance criteria
-- [ ] Profile definition files exist for 1024x600, 1280x720 and 1920x720 landscape, each at two densities, at API 29 (REQ-ENG-001, REQ-ENG-002).
+- [ ] Profile definition files exist for 1024x600, 1280x720, 1920x720 and 2400x900 landscape, each at two densities, at API 29 (REQ-ENG-001, REQ-ENG-002).
 - [ ] Profiles exist for 800x480 and 1280x480 (REQ-ENG-004).
 - [ ] A 1 GB RAM variant of the 1024x600 profile exists and its definition carries a `functional-only` flag (REQ-ENG-003).
 - [ ] Every density has a `provenance` field set to `hypothesis` (REQ-ENG-002).

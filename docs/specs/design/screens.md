@@ -29,9 +29,16 @@ Rules: REQ-UX-100, 101, 106, 110. Margins and gutters 24 dp. Strip 56 dp. Dock 1
 | R-1024 (1024x600) | regular | 976 | 4 | 226 x 176 | 9 | 5 x 2 = 10 |
 | R-1280 (1280x720) | regular | 1232 | 5 | 227 x 236 | 9 (cap) | 6 x 3 = 18 |
 | R-1920 (1920x720) | regular | 1872 | 6 (cap) | 292 x 236 | 9 (cap) | 10 x 3 = 30 |
+| R-2400 (2400x900) | regular | 2352 | 6 (cap; formula gives 10) | 372 x 326 | 9 (cap) | 12 x 4 = 48 |
 | S-683 (683x400) | compact | 515 | 2 | 245 x 136 | 3 | 2 x 1 = 2 (poor) |
 | S-853 (853x480) | compact | 685 | 3 | 212 x 176 | 3 | 3 x 2 = 6 |
 | S-1280 (1280x480) | compact | 1112 | 5 | 203 x 176 | 3 | 6 x 2 = 12 |
+| S-1600 (1600x600, derived hypothesis) | regular | 1552 | 6 (cap; formula gives 7) | 238 x 176 | 9 (cap) | 8 x 2 = 16 |
+| S-1200 (1200x450, derived hypothesis) | compact | 1032 | 4 | 240 x 161 | 3 | 5 x 2 = 10 |
+
+The 2400x900 rows assume the owner-reported panel; density is unconfirmed (HD-07), so only R-2400 at 160 dpi uses the file's nominal density. The 6-column cap bites at R-2400 (formula gives 10) and S-1600 (7); the 9 dock cap applies to the regular rows. Cells stay above the 200 x 136 floor of REQ-UX-100 in all three rows (S-1200 is the tightest at 161 dp high). Drawer tiles use the 184 dp pitch of REQ-UX-110; R-2400 drawer grid height is 596 dp.
+
+The 1000 dp collapse of the glass home (REQ-UX-150) is judged on dp width, so it depends on density: 2400 px wide stays at or above 1000 dp up to 384 dpi. All three 2400x900 rows (2400, 1600, 1200 dp) stay in the multi-column home.
 
 Drawer vertical layout: strip 56, header row 80, gap 24, grid, gap 24, dock 120 (regular only). Drawer grid height is window height minus 304 (regular) or minus 184 (compact).
 
