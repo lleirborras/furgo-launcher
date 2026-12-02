@@ -30,13 +30,19 @@ class RevalidationCoordinatorTest {
     private val clock = FakeClock(monotonicNanos = 5_000L)
     private val published = mutableListOf<Pair<String, RevalidationState>>()
     private var sinkFailure: RuntimeException? = null
-    private val queue = ArrayDeque<() -> Unit>()
-    private val coordinator = RevalidationCoordinator(clock, { queue.addLast(it) }) { id, state ->
+    private val queue = ArrayDeque<Pair<() -> Unit, () -> Unit>>()
+    private val scheduler = RevalidationScheduler { work, deliver -> queue.addLast(work to deliver) }
+    private val coordinator = RevalidationCoordinator(clock, scheduler) { id, state ->
         published += id to state
         sinkFailure?.let { throw it }
     }
 
-    private fun step(): Boolean = queue.removeFirstOrNull()?.also { it() } != null
+    private fun step(): Boolean {
+        val (work, deliver) = queue.removeFirstOrNull() ?: return false
+        work()
+        deliver()
+        return true
+    }
 
     /** First-frame signal, then every posted step. */
     private fun frame() {
@@ -423,7 +429,7 @@ class RevalidationCoordinatorTest {
     @Test fun throwingSinkWithErrorDoesNotStopOthers() {
         sinkFailure = null
         val b = FakeCheck("b")
-        val c = RevalidationCoordinator(clock, { queue.addLast(it) }) { _, _ -> throw NotImplementedError() }
+        val c = RevalidationCoordinator(clock, scheduler) { _, _ -> throw NotImplementedError() }
         c.register(FakeCheck("a"))
         c.register(b)
         c.onVisible()
@@ -486,7 +492,7 @@ class RevalidationCoordinatorTest {
         var maxDepth = 0
         var count = 0
         lateinit var c: RevalidationCoordinator
-        c = RevalidationCoordinator(clock, { queue.addLast(it) }) { id, _ ->
+        c = RevalidationCoordinator(clock, scheduler) { id, _ ->
             depth++
             maxDepth = maxOf(maxDepth, depth)
             count++
@@ -509,5 +515,157 @@ class RevalidationCoordinatorTest {
         c.onFirstFrameDrawn()
         while (step()) { /* drain */ }
         assertEquals(1, b.checks)
+    }
+
+    // REQ-SYS-003
+    @Test fun lateResultFromARealWorkerThreadAfterHiddenIsDropped() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        var checkThread: Thread? = null
+        val a = FakeCheck("a", result = {
+            checkThread = Thread.currentThread()
+            started.countDown()
+            release.await()
+            CheckResult.Unrepairable("late")
+        })
+        val b = FakeCheck("b")
+        val delivers = ArrayDeque<() -> Unit>()
+        val worker = mutableListOf<Thread>()
+        val out = mutableListOf<String>()
+        val c = RevalidationCoordinator(clock, { work, deliver ->
+            val t = Thread(work)
+            worker += t
+            delivers.addLast(deliver)
+            t.start()
+        }) { id, _ -> out += id }
+        c.register(a)
+        c.register(b)
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        started.await()
+        c.onHidden()
+        release.countDown()
+        worker.single().join()
+        delivers.removeFirst()()
+        assertTrue(checkThread !== Thread.currentThread())
+        assertTrue(out.isEmpty())
+        assertEquals(0, b.checks)
+        assertTrue(delivers.isEmpty())
+    }
+
+    // REQ-SYS-003
+    @Test fun hiddenDuringPostRepairRecheckDropsResult() {
+        var calls = 0
+        val a = FakeCheck("a", result = {
+            if (calls++ == 1) coordinator.onHidden()
+            CheckResult.Repairable("Lost")
+        })
+        coordinator.register(a)
+        coordinator.onVisible()
+        frame()
+        assertEquals(2, a.checks)
+        assertEquals(1, a.repairs)
+        assertTrue(published.isEmpty())
+    }
+
+    // REQ-SYS-003
+    @Test fun inlineSchedulerIsNotRecursedAndEveryCheckRunsOnce() {
+        val c = RevalidationCoordinator(clock, { work, deliver ->
+            work()
+            deliver()
+        }) { id, state -> published += id to state }
+        val list = (1..3).map { FakeCheck("c$it") }
+        list.forEach { c.register(it) }
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        assertEquals(listOf(1, 1, 1), list.map { it.checks })
+        assertEquals(3, published.size)
+    }
+
+    // REQ-SYS-003
+    @Test fun interruptedCheckRestoresFlagAndPublishesNothing() {
+        val a = FakeCheck("a", result = { throw InterruptedException() })
+        val b = FakeCheck("b")
+        coordinator.register(a)
+        coordinator.register(b)
+        coordinator.onVisible()
+        frame()
+        assertTrue(Thread.interrupted())
+        assertEquals(listOf("b"), published.map { it.first })
+    }
+
+    // REQ-SYS-003
+    @Test fun deferredCallsApplyInOrderAndDeferredRegisterIsValidatedAtCallTime() {
+        val errors = mutableListOf<String>()
+        val extra = FakeCheck("extra")
+        lateinit var c: RevalidationCoordinator
+        var first = true
+        c = RevalidationCoordinator(clock, scheduler) { id, _ ->
+            if (id == "a" && first) {
+                first = false
+                c.onHidden()
+                c.onVisible()
+                c.register(extra)
+                try {
+                    c.register(FakeCheck("extra"))
+                } catch (e: IllegalArgumentException) {
+                    errors += "dup-pending"
+                }
+                try {
+                    c.register(FakeCheck("a"))
+                } catch (e: IllegalArgumentException) {
+                    errors += "dup-registered"
+                }
+            }
+        }
+        c.register(FakeCheck("a"))
+        c.onVisible()
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(listOf("dup-pending", "dup-registered"), errors)
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(1, extra.checks)
+    }
+
+    // REQ-SYS-003
+    @Test fun vmErrorFromRepairAndFromSinkIsRethrown() {
+        val a = FakeCheck("a", result = { CheckResult.Repairable("x") }, repairResult = { throw StackOverflowError() })
+        coordinator.register(a)
+        coordinator.onVisible()
+        try {
+            frame()
+            fail("swallowed")
+        } catch (expected: StackOverflowError) {
+        }
+        val c = RevalidationCoordinator(clock, scheduler) { _, _ -> throw OutOfMemoryError() }
+        c.register(FakeCheck("s"))
+        c.onVisible()
+        try {
+            c.onFirstFrameDrawn()
+            while (step()) { /* drain */ }
+            fail("swallowed")
+        } catch (expected: OutOfMemoryError) {
+        }
+    }
+
+    // REQ-SYS-003
+    @Test fun firstFrameStaysArmedWhenPostFails() {
+        var rejecting = true
+        val c = RevalidationCoordinator(clock, { work, deliver ->
+            if (rejecting) throw IllegalStateException("rejected")
+            queue.addLast(work to deliver)
+        }) { id, state -> published += id to state }
+        c.register(FakeCheck("a"))
+        c.onVisible()
+        try {
+            c.onFirstFrameDrawn()
+            fail("no throw")
+        } catch (expected: IllegalStateException) {
+        }
+        rejecting = false
+        c.onFirstFrameDrawn()
+        while (step()) { /* drain */ }
+        assertEquals(1, published.size)
     }
 }

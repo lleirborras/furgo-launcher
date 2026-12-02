@@ -3,6 +3,7 @@ package com.furgo.launcher.core.system.revalidate
 import com.furgo.launcher.core.common.Clock
 import com.furgo.launcher.core.state.features.FeatureRegistry
 import com.furgo.launcher.core.state.features.PermissionFix
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * What one check found (REQ-SYS-003). Reason text is cut to [RevalidationCoordinator.MAX_REASON_LENGTH].
@@ -46,35 +47,53 @@ fun interface RevalidationSink {
 }
 
 /**
- * Runs [step] later, on the platform's choice of thread or frame. It must not run [step] inline inside [post].
- * The coordinator posts one step at a time.
+ * Runs checks off the owner thread and brings results back to it.
+ *
+ * [post] must return at once and must not run [work] or [deliver] inside the call. Later it runs [work] on any
+ * thread (a worker, or the owner thread), then calls [deliver] on the owner thread, the thread that called [post].
+ * Everything [work] wrote must be visible to [deliver] (an executor hand-off or a handler post gives that).
+ * If [work] or [deliver] does run inside [post], the coordinator notices, skips that call and runs the step itself
+ * once [post] has returned, so there is no recursion. A per-check deadline is the scheduler's or the platform's
+ * duty (T-086, T-140).
  */
 fun interface RevalidationScheduler {
-    fun post(step: () -> Unit)
+    fun post(work: () -> Unit, deliver: () -> Unit)
 }
 
 /**
  * Re-checks dependent services each time home becomes visible (REQ-SYS-003).
  *
- * Call [onVisible], [onFirstFrameDrawn] and [onHidden] from one thread (the UI thread); not thread-safe.
- * Threading contract: after the first frame the coordinator posts one step per check through the
- * [RevalidationScheduler]; each step runs one check and its repair. The platform decides whether steps run on a worker
- * or one per frame. [RevalidationCheck.check] and [RevalidationCheck.repair] must not need the main thread for binder
- * calls. The event counter is compared before every step, so a hidden or a new visible event cancels the steps not yet
- * run, and the result of a check that was already running is not published.
+ * Threading contract. One owner thread (the UI thread) calls [onVisible], [onFirstFrameDrawn], [onHidden], [register]
+ * and [unregister], receives every [RevalidationScheduler] delivery, and is the only thread that reads or writes the
+ * coordinator's state (event counter, checks, shown reasons, deferred calls, flags) and the only one that calls the
+ * sink. Nothing here is thread-safe or `@Volatile`, because no other thread touches that state. The only code that may
+ * run on a worker is the body of [RevalidationCheck.check] and [RevalidationCheck.repair]; it must not call the
+ * coordinator and must not need the main thread for binder calls. The only cross-thread values are two cancel
+ * tokens (per run, per check) that a worker reads before it starts.
+ *
+ * After the first frame the coordinator hands the scheduler one check at a time. The work is the check, its repair
+ * and one re-check. The result is delivered on the owner thread, and the event counter is compared there: a hidden or
+ * a new visible event cancels the steps not yet started, and a result that arrives after it is dropped, never
+ * published. A check body that is already running cannot be stopped, only ignored.
  *
  * A first-frame signal runs checks only for the current visible event, never before it, and never after hidden.
  * A repeated visible event without hidden is a new event. Each check runs once per event, its repair at most once,
- * and a repaired check is re-checked once.
+ * and a repaired check is re-checked once. Only checks registered when the first frame is signalled run in that
+ * event; a late registrant waits for the next visible event. [unregister] means the feature no longer applies, so it
+ * also clears the check's published reason.
  *
- * Re-entrancy: a lifecycle or unregister call made from inside the sink is deferred until the sink returns
- * and then applied in order, so the sink is never entered twice at once. [register] always applies at once. The same calls made from inside a check or
- * repair apply at once (they only change state and post, never run a step) and cancel the run as usual.
+ * Re-entrancy: a lifecycle, register or unregister call made from inside the sink is deferred until the sink returns
+ * and then applied in order, so the sink is never entered twice at once. A deferred [register] is validated at call
+ * time (bad id, duplicate, full, counting the ones still deferred) and throws to its caller then, so it is never lost
+ * later. The same calls made from inside a check or repair body (on the owner thread, as a test scheduler may do)
+ * apply at once. If the sink or a delivery throws a [VirtualMachineError], it is rethrown and the deferred calls
+ * that were still queued are dropped.
  *
- * Fail closed: a check that throws (any [Throwable] except [VirtualMachineError], which is rethrown) publishes a
- * generic reason and does not stop the others; a repair that throws or returns false publishes the check's reason; a
- * healthy check, or a repair followed by a healthy re-check, clears the reason. The same reason published again keeps
- * its earlier `sinceNanos`.
+ * Fail closed: a check that throws (any [Throwable] except [VirtualMachineError], which is rethrown on the owner
+ * thread) publishes a generic reason and does not stop the others; a repair that throws or returns false publishes
+ * the check's reason; a healthy check, or a repair followed by a healthy re-check, clears the reason. An
+ * [InterruptedException] restores the thread's interrupt flag and publishes nothing for that check. The same reason
+ * published again keeps its earlier `sinceNanos`.
  */
 class RevalidationCoordinator(
     private val clock: Clock,
@@ -84,51 +103,82 @@ class RevalidationCoordinator(
     private val checks = LinkedHashMap<String, RevalidationCheck>()
     private val shown = HashMap<String, RevalidationState.Reason>()
     private val deferred = ArrayDeque<() -> Unit>()
+    private val pendingIds = HashSet<String>()
+    private val removedTokens = HashMap<String, AtomicBoolean>()
     private var visible = false
     private var frameDrawn = false
     private var inSink = false
     private var draining = false
 
-    /** Counts visible and hidden events, so a step knows when it was cancelled. */
+    /** Counts visible and hidden events, so a delivery knows when it was cancelled. */
     private var event = 0L
+
+    /** Set on every event change so work that has not started yet is skipped. */
+    private var cancel = AtomicBoolean(false)
+
+    private sealed interface Outcome {
+        data class Done(val result: CheckResult) : Outcome
+        data object Interrupted : Outcome
+        data class Fatal(val error: Throwable) : Outcome
+    }
 
     /** Throws [IllegalArgumentException] for a bad or duplicate id, [IllegalStateException] when full. */
     fun register(check: RevalidationCheck) {
         val id = check.id
         require(FeatureRegistry.ID_PATTERN.matches(id)) { "check id" }
-        require(id !in checks) { "duplicate check id" }
-        check(checks.size < MAX_CHECKS) { "too many checks" }
+        require(id !in checks && id !in pendingIds) { "duplicate check id" }
+        check(checks.size + pendingIds.size < MAX_CHECKS) { "too many checks" }
+        if (inSink) {
+            pendingIds.add(id)
+            deferred.addLast {
+                pendingIds.remove(id)
+                add(id, check)
+            }
+        } else {
+            add(id, check)
+        }
+    }
+
+    private fun add(id: String, check: RevalidationCheck) {
         checks[id] = check
+        removedTokens[id] = AtomicBoolean(false)
     }
 
     /** Removes the check and clears its published reason. */
     fun unregister(id: String) {
         guarded {
+            removedTokens.remove(id)?.set(true)
             if (checks.remove(id) != null) publish(id, RevalidationState.Ok)
         }
     }
 
     fun onVisible() {
-        guarded {
-            visible = true
-            frameDrawn = false
-            event++
-        }
+        guarded { newEvent(true) }
     }
 
     fun onHidden() {
-        guarded {
-            visible = false
-            frameDrawn = false
-            event++
-        }
+        guarded { newEvent(false) }
+    }
+
+    private fun newEvent(nowVisible: Boolean) {
+        visible = nowVisible
+        frameDrawn = false
+        event++
+        cancel.set(true)
+        cancel = AtomicBoolean(false)
     }
 
     fun onFirstFrameDrawn() {
         guarded {
             if (visible && !frameDrawn) {
+                val mine = event
                 frameDrawn = true
-                postStep(checks.entries.map { it.key to it.value }, 0, event)
+                try {
+                    postStep(checks.entries.map { it.key to it.value }, 0, mine)
+                } catch (t: Throwable) {
+                    if (event == mine) frameDrawn = false
+                    throw t
+                }
             }
         }
     }
@@ -139,46 +189,77 @@ class RevalidationCoordinator(
 
     private fun postStep(list: List<Pair<String, RevalidationCheck>>, index: Int, mine: Long) {
         if (index >= list.size) return
-        scheduler.post {
-            if (event == mine) {
-                val (id, check) = list[index]
-                if (checks[id] === check) run(id, check, mine)
-                if (event == mine) postStep(list, index + 1, mine)
-            }
+        val (id, check) = list[index]
+        val token = cancel
+        val removed = removedTokens[id] ?: AtomicBoolean(true)
+        val owner = Thread.currentThread()
+        val returned = AtomicBoolean(false)
+        val inlineWork = AtomicBoolean(false)
+        val finished = AtomicBoolean(false)
+        val box = arrayOfNulls<Outcome>(1)
+        fun inline() = !returned.get() && Thread.currentThread() === owner
+        fun finish() {
+            if (!finished.compareAndSet(false, true)) return
+            deliver(id, check, mine, box[0])
+            if (event == mine) postStep(list, index + 1, mine)
+        }
+        try {
+            scheduler.post(
+                {
+                    if (inline()) inlineWork.set(true) else if (!token.get() && !removed.get()) box[0] = compute(check)
+                },
+                { if (!inline()) finish() },
+            )
+        } finally {
+            returned.set(true)
+        }
+        if (inlineWork.get()) {
+            if (!token.get() && !removed.get()) box[0] = compute(check)
+            finish()
         }
     }
 
-    private fun attempt(check: RevalidationCheck): CheckResult = try {
-        check.check()
-    } catch (t: Throwable) {
-        if (t is VirtualMachineError) throw t
-        CheckResult.Unrepairable(CHECK_FAILED_REASON)
-    }
-
-    private fun run(id: String, check: RevalidationCheck, mine: Long) {
-        var result = attempt(check)
-        if (!current(id, check, mine)) return
-        if (result is CheckResult.Repairable) {
-            val repaired = try {
-                check.repair()
+    /** Runs on the scheduler's thread. Touches no coordinator state. */
+    private fun compute(check: RevalidationCheck): Outcome {
+        var fatal: Throwable? = null
+        var interrupted = false
+        fun <T> guard(fallback: T, body: () -> T): T {
+            if (fatal != null || interrupted) return fallback
+            return try {
+                body()
             } catch (t: Throwable) {
-                if (t is VirtualMachineError) throw t
-                false
-            }
-            if (!current(id, check, mine)) return
-            if (repaired) {
-                result = attempt(check)
-                if (!current(id, check, mine)) return
+                if (t is VirtualMachineError) {
+                    fatal = t
+                } else if (t is InterruptedException) {
+                    interrupted = true
+                    Thread.currentThread().interrupt()
+                }
+                fallback
             }
         }
-        when (result) {
+        var result = guard<CheckResult>(CheckResult.Unrepairable(CHECK_FAILED_REASON)) { check.check() }
+        if (result is CheckResult.Repairable && guard(false) { check.repair() }) {
+            result = guard<CheckResult>(CheckResult.Unrepairable(CHECK_FAILED_REASON)) { check.check() }
+        }
+        val f = fatal
+        return when {
+            f != null -> Outcome.Fatal(f)
+            interrupted -> Outcome.Interrupted
+            else -> Outcome.Done(result)
+        }
+    }
+
+    /** Runs on the owner thread. */
+    private fun deliver(id: String, check: RevalidationCheck, mine: Long, outcome: Outcome?) {
+        if (outcome is Outcome.Fatal) throw outcome.error
+        if (outcome == null || event != mine || checks[id] !== check) return
+        if (outcome !is Outcome.Done) return
+        when (val result = outcome.result) {
             CheckResult.Healthy -> publish(id, RevalidationState.Ok)
             is CheckResult.Unrepairable -> publishReason(id, result.reason, result.fix)
             is CheckResult.Repairable -> publishReason(id, result.reason, result.fix)
         }
     }
-
-    private fun current(id: String, check: RevalidationCheck, mine: Long) = event == mine && checks[id] === check
 
     private fun publishReason(id: String, text: String, fix: PermissionFix?) {
         val cleaned = clean(text)
@@ -195,13 +276,20 @@ class RevalidationCoordinator(
 
     private fun publish(id: String, state: RevalidationState) {
         if (state is RevalidationState.Ok) shown.remove(id)
+        var fatal: Throwable? = null
         inSink = true
         try {
             sink.publish(id, state)
         } catch (t: Throwable) {
-            if (t is VirtualMachineError) throw t
+            if (t is VirtualMachineError) fatal = t
+            if (t is InterruptedException) Thread.currentThread().interrupt()
         } finally {
             inSink = false
+        }
+        if (fatal != null) {
+            deferred.clear()
+            pendingIds.clear()
+            throw fatal
         }
         drain()
     }
@@ -211,6 +299,10 @@ class RevalidationCoordinator(
         draining = true
         try {
             while (deferred.isNotEmpty()) deferred.removeFirst()()
+        } catch (t: Throwable) {
+            deferred.clear()
+            pendingIds.clear()
+            throw t
         } finally {
             draining = false
         }
