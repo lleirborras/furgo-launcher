@@ -16,14 +16,13 @@ Goals:
 
 Early development. There is nothing to install yet.
 
-The core logic is built and tested.
-That covers formatting and unit conversion, the app catalog, driving state and the passenger override, crash-loop safe mode, the capability report, the local log, settings, the setup step machine, default-home detection, cache trimming, dependency revalidation, multi-state widget slots, and location rounding with best-effort redaction of diagnostics.
+Core logic for these areas is built and tested: formatting and unit conversion, the app catalog, driving state and the passenger override, crash-loop safe mode, the capability report, the local log, settings, the setup step machine, default-home detection, the start classifier, feature permission status, cache trimming, dependency revalidation, multi-state widget slots, and location rounding with best-effort redaction of diagnostics.
 
 There is no screen yet.
 The app has a manifest and a test suite, but no activity, so you cannot try it on a radio.
 
 The first installable build needs the home UI.
-That work waits on a design approval and on a hosting spike on a real head unit.
+That work waits on the owner's approval of the screen design and on a hosting spike on a real head unit (issue #296).
 No release date is set.
 
 Current detail lives in [PLAN.md](PLAN.md).
@@ -67,7 +66,7 @@ See [docs/workflow/implementation-workflow.md](docs/workflow/implementation-work
 
 ## Privacy and safety
 
-- No telemetry. The app does not send usage data anywhere.
+- No telemetry. The app does not send usage data anywhere, and it uses no network unless you turn on a feature that needs it.
 - Driver-safety rules gate setup while the vehicle is moving. This is core policy only: there is no UI yet to enforce it, and a passenger override exists.
 - Redaction of diagnostics is heuristic and best-effort, and location is rounded.
 
