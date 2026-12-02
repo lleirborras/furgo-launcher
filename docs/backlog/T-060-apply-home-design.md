@@ -23,7 +23,7 @@ verify:
 Home shows the status strip, grid, cards and states of `docs/specs/design/screens.md` section 4 on the slot renderer of T-057.
 
 ## Acceptance criteria
-- [ ] At 1024x600, 1280x720 and 1920x720, strip, grid and cell bounds match T-033 (REQ-UX-100, REQ-UX-101).
+- [ ] At 1024x600, 1280x720, 1920x720 and 2400x900, strip, grid and cell bounds match T-033 (REQ-UX-100, REQ-UX-101).
 - [ ] With all providers pending, slot bounds equal the bounds after each provider resolves (REQ-UX-102).
 - [ ] Each built-in card renders each of the six states without a blank area or dialog (REQ-UX-105).
 - [ ] Home bounds are identical with the restricted value on and off (REQ-UX-102; rule REQ-UX-025).
