@@ -127,13 +127,49 @@ class UnitSummaryTest {
 
     // REQ-CORE-046
     @Test
-    fun pluginFeatureIdIsNeverALabelUnlessTheLabelerMapsIt() {
-        val r = report(UnitProbeFixture().apiLevel(33).lowRam(false))
-        val plain = UnitSummary.of(r, registry, true).features
-        assertEquals(null, plain.single { it.source == FeatureSource.PLUGIN }.labelKey)
-        assertEquals(media.id, plain.single { it.featureId == media.id }.labelKey)
-        val mapped = UnitSummary.of(r, registry, true, FeatureLabeler { id -> if (id == pluginFeature.id) "label_plugin_one" else null })
-        assertEquals("label_plugin_one", mapped.features.single { it.source == FeatureSource.PLUGIN }.labelKey)
+    fun locationFeatureNeedsPermissionWithRuntimePromptFix() {
+        val loc = launcherDeclaration("nav.map", permissions = listOf(FeaturePermissions.LOCATION), reason = "Shows the map.")
+        val reg = FeatureRegistry.of(listOf(loc))
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), reg, true)
+        assertEquals(UnitFeatureState.NeedsPermission("location", PermissionFix.REQUEST_PERMISSION), stateOf(s, loc.id))
+    }
+
+    private fun pluginLabel(text: String?, id: String = pluginFeature.id): FeatureLabel? {
+        val s = UnitSummary.of(
+            report(UnitProbeFixture().apiLevel(33).lowRam(false)),
+            registry,
+            true,
+            FeatureLabeler { if (it == id) text else null },
+        )
+        return s.features.single { it.source == FeatureSource.PLUGIN }.label
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun launcherRowsGetALauncherLabelAndPluginRowsNoneByDefault() {
+        val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), registry, true)
+        assertEquals(null, s.features.single { it.source == FeatureSource.PLUGIN }.label)
+        assertEquals(FeatureLabel.Launcher("feature_media_now_playing"), s.features.single { it.featureId == media.id }.label)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun acceptedPluginTextBecomesAPluginLabelWithAttribution() {
+        val label = pluginLabel("Trip Notes") as FeatureLabel.Plugin
+        assertEquals("Trip Notes", label.text)
+        assertEquals(pluginFeature.id, label.featureId)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun pluginTextThatCopiesRawIdLauncherIdOrReasonStringGivesNoLabel() {
+        assertEquals(null, pluginLabel(pluginFeature.id))
+        assertEquals(null, pluginLabel(pluginFeature.id.uppercase()))
+        assertEquals(null, pluginLabel(media.id))
+        assertEquals(null, pluginLabel(UnitReasonId.NOTIFICATION_ACCESS_BLOCKED.stringName))
+        assertEquals(null, pluginLabel("x".repeat(FeatureLabel.Plugin.MAX_TEXT_LENGTH + 1)))
+        assertEquals(null, pluginLabel("   "))
+        assertEquals(null, pluginLabel("Line\nbreak"))
     }
 
     @Test

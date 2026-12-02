@@ -2,6 +2,9 @@ package com.furgo.launcher.core.state.features
 
 import com.furgo.launcher.core.system.unitcheck.Reading
 
+/** Last API level on which a low-RAM unit cannot bind a notification listener. Shared with the unit summary. */
+internal const val LAST_LOW_RAM_BLOCKED_API = 29
+
 /** Decides per enabled feature whether it works, what is missing, or that the unit cannot support it (REQ-CORE-053). */
 class FeatureStatusResolver(private val registry: FeatureRegistry) {
     /** One entry per enabled, registered feature, in registry order. Disabled features are not listed. */
@@ -65,7 +68,6 @@ class FeatureStatusResolver(private val registry: FeatureRegistry) {
     }
 
     private companion object {
-        const val LAST_LOW_RAM_BLOCKED_API = 29
         const val RESTRICTED_SETTINGS_API = 33
     }
 }
