@@ -63,8 +63,9 @@ import java.util.zip.ZipFile
  * classes as `classes.jar`) are scanned as a dependency, not recognised as first-party, so the variant scans (directories)
  * are the authority; `INVISIBLE_` written so that the text never appears (a name built at run time by a plugin) is not
  * seen in source, the relocation check on `pn` is the backstop; Type annotations are not read; a dependency class's own
- * string constants are not checked; dependency classes are checked against the named platform packages only, not against
- * "any non-allowed package" (transitively); classes from other first-party modules (`:vehicle-obd`, `:plugin-sdk`) arrive
+ * string constants are not checked; every class that core reaches through a dependency is followed whatever its package and checked for the named platform
+ * packages, and one found nowhere fails (so a bridge chain is caught), but a dependency class that merely uses a non-allowed package
+ * that is itself clean is not a violation; classes from other first-party modules (`:vehicle-obd`, `:plugin-sdk`) arrive
  * as jars and are treated as dependencies, so a `kotlinx.*` bridge class there is not caught as first-party.
  */
 object CorePackageRule {
