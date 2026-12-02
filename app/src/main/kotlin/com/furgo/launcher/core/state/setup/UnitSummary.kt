@@ -10,7 +10,7 @@ import com.furgo.launcher.core.state.features.FeatureStatusInputs
 import com.furgo.launcher.core.state.features.FeatureStatusResolver
 import com.furgo.launcher.core.state.features.LAST_LOW_RAM_BLOCKED_API
 import com.furgo.launcher.core.state.features.PermissionFix
-import com.furgo.launcher.core.state.features.isForbiddenInPluginText
+import com.furgo.launcher.core.state.features.hasForbiddenCharacter
 import com.furgo.launcher.core.state.features.UnsupportedReason
 import com.furgo.launcher.core.system.unitcheck.Reading
 import com.furgo.launcher.core.system.unitcheck.UnitCapabilityReport
@@ -75,16 +75,17 @@ sealed interface FeatureLabel {
             private val FILLERS = setOf('\u2800', '\u3164', '\u115F', '\u1160', '\uFFA0')
 
             /**
-             * Rejects blank, over-long text, text with control, format, line or paragraph separator characters
-             * (same rule as feature reasons) or invisible filler characters, and text that equals the raw id, a launcher
-             * feature id or a launcher-owned string name, so it cannot imitate launcher wording.
+             * Rejects blank, over-long text, text with control, format, line or paragraph separator, private use or unassigned
+             * code points (same rule as feature reasons, by code point) or invisible filler characters, and text that equals the raw id, a launcher
+             * feature id, a launcher label name or a launcher-owned string name, so it cannot imitate launcher wording.
              */
-            fun accepts(text: String, featureId: String, launcherIds: Set<String>): Boolean {
+            fun accepts(text: String, featureId: String, launcherIds: Set<String>, launcherLabelNames: Set<String>): Boolean {
                 val t = text.trim()
-                if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || t.any { isForbiddenInPluginText(it) || it in FILLERS }) return false
+                if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || hasForbiddenCharacter(t) || t.any { it in FILLERS }) return false
                 val key = t.lowercase()
                 return key != featureId.lowercase() &&
                     key !in launcherIds &&
+                    key !in launcherLabelNames &&
                     UnitReasonId.entries.none { it.stringName == key }
             }
         }
@@ -184,7 +185,7 @@ data class UnitSummary(
         }
 
         /** Injective: '.' becomes "_p", '-' becomes "_m", '_' becomes "__", so two ids never share a string name. */
-        private fun launcherStringSuffix(id: String): String = buildString {
+        internal fun launcherStringSuffix(id: String): String = buildString {
             for (c in id) {
                 when (c) {
                     '.' -> append("_p")
@@ -199,7 +200,7 @@ data class UnitSummary(
             if (feature.source == FeatureSource.LAUNCHER) {
                 FeatureLabel.Launcher("feature_" + launcherStringSuffix(feature.id))
             } else {
-                labeler.labelFor(feature.id)?.takeIf { FeatureLabel.Plugin.accepts(it, feature.id, launcherIds) }
+                labeler.labelFor(feature.id)?.takeIf { FeatureLabel.Plugin.accepts(it, feature.id, launcherIds, launcherIds.map { id -> "feature_" + launcherStringSuffix(id) }.toSet()) }
                     ?.let { FeatureLabel.Plugin(it.trim(), feature.id) }
             }
 

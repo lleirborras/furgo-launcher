@@ -182,6 +182,17 @@ class UnitSummaryTest {
         assertEquals(null, pluginLabel("a" + u(0x00AD) + "b"))
         assertEquals(null, pluginLabel("a" + u(0xFEFF)))
         assertEquals(null, pluginLabel(u(0x2800, 0x3164, 0x115F, 0x1160, 0xFFA0)))
+        assertEquals(null, pluginLabel(media.id + u(0xE0020)))
+        assertEquals(null, pluginLabel("Trip" + u(0xE0041)))
+        assertEquals(null, pluginLabel("a" + u(0x1D173) + "b"))
+        assertEquals(null, pluginLabel("a" + u(0xE000)))
+        assertEquals(null, pluginLabel("a" + "\uD800" + "b"))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun pluginTextEqualToALauncherLabelNameGivesNoLabel() {
+        assertEquals(null, pluginLabel("feature_media_pnow__playing"))
     }
 
     // REQ-CORE-046
