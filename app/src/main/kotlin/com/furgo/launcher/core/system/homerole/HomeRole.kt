@@ -12,7 +12,7 @@ enum class FixRoute { ROLE_REQUEST, SYSTEM_SETTINGS, INSTRUCTIONS }
 const val HOME_ROLE_MIN_API: Int = 29
 
 /** First API level the launcher supports; below it only written instructions are safe. */
-const val MIN_SUPPORTED_API: Int = 26
+private const val MIN_SUPPORTED_API: Int = 26
 
 /**
  * Fix route for the reported API level (REQ-SYS-011). API 26 to 28 is a proposal until spike D-SYS-03
@@ -27,12 +27,16 @@ fun fixRouteFor(apiLevel: Int, settingsActivityResolves: Boolean): FixRoute = wh
 
 /**
  * The notice shows only when the status is known to be not-default and the driving state is Parked.
- * Moving, Stopped and Unknown show none: Unknown counts as moving under the AS_MOVING policy (REQ-SYS-121).
+ * Moving, Stopped and Unknown show none. Unknown never shows the notice, regardless of UnknownPolicy;
+ * this fails closed on purpose and deliberately ignores the setting.
  */
 fun shouldShowHomeNotice(status: DefaultHomeStatus, driving: DrivingState): Boolean =
     status == DefaultHomeStatus.NOT_DEFAULT && driving == DrivingState.PARKED
 
-/** Result for the settings row and the home notice. [route] is set even when no notice shows. */
+/**
+ * Result for the settings row and the home notice. [route] is set even when no notice shows.
+ * The decision is a snapshot: the caller must re-check the driving policy at tap time before starting the route.
+ */
 data class HomeRoleDecision(val showNotice: Boolean, val route: FixRoute)
 
 fun evaluateHomeRole(

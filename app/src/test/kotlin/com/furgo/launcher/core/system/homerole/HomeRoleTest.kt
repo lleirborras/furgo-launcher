@@ -51,6 +51,14 @@ class HomeRoleTest {
     }
 
     // REQ-SYS-010, REQ-SYS-011
+    @Test fun defaultHomeKeepsRouteButShowsNoNotice() {
+        assertEquals(
+            HomeRoleDecision(false, FixRoute.ROLE_REQUEST),
+            evaluateHomeRole(DefaultHomeStatus.DEFAULT, 29, DrivingState.PARKED, true),
+        )
+    }
+
+    // REQ-SYS-010, REQ-SYS-011
     @Test fun decisionCombinesNoticeAndRoute() {
         assertEquals(
             HomeRoleDecision(true, FixRoute.ROLE_REQUEST),
