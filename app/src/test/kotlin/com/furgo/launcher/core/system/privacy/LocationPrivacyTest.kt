@@ -1,6 +1,7 @@
 package com.furgo.launcher.core.system.privacy
 
 import com.furgo.launcher.core.common.InMemoryFileSystem
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -135,6 +136,43 @@ class LocationPrivacyTest {
         fs.failReads(LastLocationStore.DEFAULT_PATH, false)
         fs.cutWriteAt(fs.nextWriteIndex, 0)
         assertFalse(store.save(3.0, 4.0))
+    }
+
+    @Test
+    fun roundIsTheOnlyRouteAndNeverYieldsMoreThanTwoDecimals() {
+        val r = LocationPrivacy.round(48.8566, 2.3522)!!
+        assertEquals("48.86, 2.35", r.text())
+        for ((lat, lon) in listOf(48.856612345 to 2.352212345, -0.000001 to 179.99999, 90.0 to -180.0, 12.3 to 4.0)) {
+            val t = LocationPrivacy.round(lat, lon)!!.text()
+            for (part in t.split(", ")) assertEquals(t, 2, part.substringAfter('.').length)
+        }
+    }
+
+    @Test
+    fun roundTripThroughTheFileIsStableAndLooseFormsAreRejected() {
+        val fs = InMemoryFileSystem()
+        val store = LastLocationStore(fs)
+        store.save(-0.001, 179.999)
+        assertEquals("0.00,180.00\n", String(fs.read(LastLocationStore.DEFAULT_PATH)!!, Charsets.US_ASCII))
+        assertEquals(rounded(0.0, 180.0), store.load())
+        for (content in listOf("41.39,2.16", "041.39,2.16\n", "-0.00,2.16\n", "41.39, 2.16\n", "41.390,2.16\n", "41.39,2.16\n\n")) {
+            fs.write(LastLocationStore.DEFAULT_PATH, content.toByteArray(Charsets.US_ASCII))
+            assertNull(content, store.load())
+        }
+    }
+
+    @Test
+    fun clearTriesTheTempFileEvenWhenTheFirstDeleteFails() {
+        val fs = object : com.furgo.launcher.core.common.FileSystem by InMemoryFileSystem() {
+            val deleted = mutableListOf<String>()
+            override fun delete(path: String): Boolean {
+                deleted += path
+                if (path == LastLocationStore.DEFAULT_PATH) throw IOException("boom")
+                return false
+            }
+        }
+        LastLocationStore(fs).clear()
+        assertEquals(listOf(LastLocationStore.DEFAULT_PATH, LastLocationStore.DEFAULT_PATH + ".tmp"), fs.deleted)
     }
 
     @Test

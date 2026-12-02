@@ -8,11 +8,18 @@ import java.io.IOException
  * [LocationPrivacy.round] and [LastLocationStore.load], and the store accepts nothing else, so a
  * full-precision coordinate has no path to disk.
  */
-class RoundedLocation internal constructor(
+class RoundedLocation private constructor(
     private val latScaled: Long,
     private val lonScaled: Long,
     val decimals: Int,
 ) {
+    init {
+        require(decimals in 0..LocationPrivacy.PERSISTED_DECIMALS) { "decimals out of range" }
+        val scale = pow10(decimals).toLong()
+        require(Math.abs(latScaled) <= (LocationPrivacy.MAX_LATITUDE * scale).toLong()) { "latitude out of range" }
+        require(Math.abs(lonScaled) <= (LocationPrivacy.MAX_LONGITUDE * scale).toLong()) { "longitude out of range" }
+    }
+
     val latitude: Double get() = latScaled / pow10(decimals)
     val longitude: Double get() = lonScaled / pow10(decimals)
 
@@ -36,6 +43,9 @@ class RoundedLocation internal constructor(
     override fun toString(): String = "RoundedLocation(${text()})"
 
     internal companion object {
+        /** The only constructor path; the invariants in `init` hold for every value built here. */
+        fun of(latScaled: Long, lonScaled: Long, decimals: Int): RoundedLocation = RoundedLocation(latScaled, lonScaled, decimals)
+
         fun pow10(decimals: Int): Double = if (decimals == 0) 1.0 else if (decimals == 1) 10.0 else 100.0
     }
 }
@@ -57,7 +67,7 @@ object LocationPrivacy {
     fun round(latitude: Double, longitude: Double, decimals: Int = PERSISTED_DECIMALS): RoundedLocation? {
         require(decimals in 0..PERSISTED_DECIMALS) { "decimals must be 0..$PERSISTED_DECIMALS" }
         if (!valid(latitude, MAX_LATITUDE) || !valid(longitude, MAX_LONGITUDE)) return null
-        return RoundedLocation(scale(latitude, decimals), scale(longitude, decimals), decimals)
+        return RoundedLocation.of(scale(latitude, decimals), scale(longitude, decimals), decimals)
     }
 
     private fun valid(v: Double, limit: Double): Boolean = !v.isNaN() && !v.isInfinite() && v >= -limit && v <= limit
@@ -112,6 +122,10 @@ class LastLocationStore(private val files: FileSystem, private val path: String 
     fun clear() {
         try {
             files.delete(path)
+        } catch (e: IOException) {
+            // best effort
+        }
+        try {
             files.delete("$path.tmp")
         } catch (e: IOException) {
             // best effort
@@ -128,6 +142,7 @@ class LastLocationStore(private val files: FileSystem, private val path: String 
     companion object {
         const val DEFAULT_PATH = "last-location.txt"
         private const val MAX_FILE_BYTES = 64
-        private val FILE_FORMAT = Regex("(-?[0-9]{1,3}\\.[0-9]{2}),(-?[0-9]{1,3}\\.[0-9]{2})\n?")
+        private const val COORD = "(?!-0\\.00)-?(?:0|[1-9][0-9]{0,2})\\.[0-9]{2}"
+        private val FILE_FORMAT = Regex("($COORD),($COORD)\n")
     }
 }

@@ -109,6 +109,66 @@ class LocationPrivacyRedactorTest {
     }
 
     @Test
+    fun invisibleFillersAndCombiningMarksBetweenDigitsDoNotHideACoordinate() {
+        val fillers = listOf(0xFE00, 0xFE0F, 0xE0100, 0xE01EF, 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x0301, 0x200D, 0x2060)
+        for (cp in fillers) {
+            assertRedacted("48.${u(cp)}8566, 2.${u(cp)}3522", "8566", "3522")
+            assertRedacted("4${u(cp)}8.8566", "8566")
+        }
+    }
+
+    @Test
+    fun leadingContextAndLeadingZerosDoNotHideACoordinate() {
+        assertRedacted("x.48.8566", "8566")
+        assertRedacted("pos.48.8566.2.3522", "8566", "3522")
+        assertRedacted("0048,8566", "8566")
+        assertRedacted("0048.8566", "8566")
+        assertRedacted("lat:48.8566lon:2.3522", "8566", "3522")
+    }
+
+    @Test
+    fun anotherDmsShapesAreRemoved() {
+        assertRedacted("48 51 23.4 N 2 21 8 E", "23.4", "21")
+        assertRedacted("48:51:23N", "51", "23")
+        assertRedacted("48-51-23 N, 2-21-8 E", "51", "21")
+        assertRedacted("48d51m23sN 2d21m8sE", "51", "21")
+        assertRedacted("48d 51m 23s N", "51")
+        assertRedacted("48${u(0x00BA)}51'23\"N", "51")
+        assertRedacted("48${u(0x2070)}51'23\"N", "51")
+        assertRedacted("48${u(0x02DA)}51'23\"N", "51")
+        assertRedacted("48${u(0x2218)}51'23\"N", "51")
+    }
+
+    @Test
+    fun decimalMarkVariantsAndPercentEncodingAreRemoved() {
+        assertRedacted("48${u(0x00B7)}8566", "8566")
+        assertRedacted("48${u(0x066B)}8566", "8566")
+        assertRedacted("48_8566", "8566")
+        assertRedacted("48. 8566", "8566")
+        assertRedacted("48 .8566", "8566")
+        assertRedacted("48%2E8566 2%2c3522", "8566", "3522")
+        assertRedacted("48${u(0xFF0E)}8566", "8566")
+        assertRedacted("48${u(0x2024)}8566", "8566")
+    }
+
+    @Test
+    fun knownOverRedactionIsPinnedForTimestampsAndPhones() {
+        // Unchanged: no decimal mark or no hemisphere letter.
+        for (v in listOf("2026-12-02 12:30:45", "12:30:45", "2026-12-02T12:30:45Z", "+34 612 345 678", "612-345-678", "+34 612 34 56 78")) {
+            assertEquals(v, LocationRedactor.redact(v))
+        }
+        // Over-redacted on purpose: three or more fractional digits, two after a dot, a letter-marked duration.
+        for (v in listOf("12:30:45.123", "2026-12-02T12:30:45.123Z", "612.345.678", "ratio 1.25", "5d 3m")) {
+            assertTrue(v, LocationRedactor.redact(v).contains(LocationRedactor.REDACTED))
+        }
+    }
+
+    @Test
+    fun dottedPairsLikeVersionsAreKnownMisses() {
+        assertEquals("48.85.2.35", LocationRedactor.redact("48.85.2.35"))
+    }
+
+    @Test
     fun redactionIsIdempotent() {
         val once = LocationRedactor.redact("a 41.38879, 2.15899 b 41${deg}23'19\"N")
         assertEquals(once, LocationRedactor.redact(once))

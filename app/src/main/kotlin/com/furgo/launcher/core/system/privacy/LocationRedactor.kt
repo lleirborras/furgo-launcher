@@ -4,28 +4,39 @@ import java.text.Normalizer
 
 /**
  * Removes text that looks like a geographic position (REQ-SYS-221). BEST EFFORT: this is a heuristic
- * over free text, not a proof. It fails toward redaction, so it also removes some harmless numbers such
- * as "1.25" or "N 5". The real control is that producers pass typed values and never a position; a
- * position leaves the unit only as a [RoundedLocation] the user chose to include.
+ * over free text, not a proof. It fails toward redaction, so it also removes some harmless text: numbers
+ * such as "1.25", "N 5" or "1o", a timestamp with 3 or more fractional digits ("12:30:45.123"), a
+ * number list such as "12.25", durations such as "5d 3m", and a dated "1" followed by a degree mark. The
+ * real control is that producers pass typed values and never a position; a position leaves the unit
+ * only as a [RoundedLocation] the user chose to include.
  *
- * Recognised: decimal degrees with 2 or more decimals ('.' or ',' as the mark, optional sign including
+ * Recognised: decimal degrees with 2 or more decimals ('.', ',', middle dot, Arabic decimal mark or
+ * '_' as the mark, a single space around a non-comma mark, leading zeros, optional sign including
  * U+2212), pairs of 1-decimal numbers, a number beside an N/S/E/W letter in either order, and
- * degrees-minutes-seconds with degree signs, "deg", prime and double-prime marks (common Unicode
- * variants), whatever separator (space, comma, semicolon, slash) sits between latitude and longitude.
- * Text is normalised first (NFKC, format characters removed, control characters to spaces). Input over
- * [MAX_INPUT_CHARS] is cut and the rest removed. Known misses: positions written as bare integers or
- * as words, and digits in scripts that NFKC leaves alone. Dotted versions such as "10.0.19.1" are kept.
+ * degrees-minutes-seconds with degree signs, "deg", d/m/s letters, prime marks, or ' ', ':' and '-'
+ * between the parts when a hemisphere letter follows. Separators between latitude and longitude do not
+ * matter. Text is normalised first: NFKC, degree-like signs mapped to the degree sign, percent-encoded
+ * '.', ',' and '-' decoded, and format characters, combining marks and invisible fillers (variation
+ * selectors, U+034F, U+115F, U+1160, U+3164, U+FFA0, U+2800) removed. Control characters become spaces.
+ * Input over [MAX_INPUT_CHARS] is cut and the rest removed.
+ *
+ * Known misses: integer E6/E7 forms (48856600), digits in scripts that NFKC leaves alone, other
+ * encodings (base64, hex, URL-encoded beyond the three characters above), positions in words, a
+ * position split across fields or lines, positions with 0 or 1 decimals and no hemisphere or pair
+ * shape, and dotted pairs such as "48.85.2.35", which look like version numbers and are kept.
  */
 object LocationRedactor {
     const val REDACTED = "[removed]"
     const val MAX_INPUT_CHARS = 4096
 
     private const val SIGN = "[-+\u2212\u2012-\u2015]?"
-    private const val DEG = "(?:[\u00B0\u00BA\u02DA\u2218\u2070\u030A]|[Dd][Ee][Gg](?:[Rr][Ee][Ee][Ss]?)?)"
-    private const val MIN = "['\u2032\u2019\u2018\u00B4\u02B9\u0301`]"
+    private const val DEG = "(?:\u00B0|[Dd][Ee][Gg](?:[Rr][Ee][Ee][Ss]?)?)"
+    private const val MIN = "['\u2032\u2019\u2018\u00B4\u02B9`]"
     private const val SEC = "(?:[\"\u2033\u201D\u201C]|$MIN$MIN)"
     private const val NUM = "[0-9]{1,3}(?:[.,][0-9]+)?"
     private const val HEMI = "[NSEWnsew]"
+    private const val MARKS = "[.\u00B7\u066B_]"
+    private const val WIDE = "0*[0-9]{1,3}"
 
     private val degreeForms = Regex(
         "$SIGN[0-9]{1,3} ?$DEG ?(?:[0-9]{1,2}(?:[.,][0-9]+)? ?$MIN ?)?" +
@@ -34,23 +45,40 @@ object LocationRedactor {
     private val minuteForms = Regex(
         "$SIGN[0-9]{1,3} ?$MIN ?(?:[0-9]{1,2}(?:[.,][0-9]+)? ?(?:$SEC|$MIN)? ?)?$HEMI?",
     )
+    private val separatedDms = Regex(
+        "(?<![0-9])[0-9]{1,3}[ :-][0-9]{1,2}[ :-][0-9]{1,2}(?:[.,][0-9]+)? ?$HEMI(?![\\p{L}\\p{N}])",
+    )
+    private val letterDms = Regex(
+        "(?<![\\p{L}\\p{N}])[0-9]{1,3} ?[Dd] ?[0-9]{1,2}(?:[.,][0-9]+)? ?[Mm]" +
+            "(?: ?[0-9]{1,2}(?:[.,][0-9]+)? ?[Ss])?(?: ?$HEMI)?(?![\\p{L}\\p{N}])",
+    )
     private val hemisphereBefore = Regex("(?<![\\p{L}\\p{N}])[NSEW] ?$SIGN$NUM(?![0-9])")
     private val hemisphereAfter = Regex("(?<![0-9.])$NUM ?[NSEW](?![\\p{L}\\p{N}])")
     private val hemisphereAfterDecimal = Regex("(?<![0-9.])[0-9]{1,3}[.,][0-9]+ ?$HEMI(?![\\p{L}\\p{N}])")
 
     private val decimal = Regex(
-        "(?<![0-9.])$SIGN[0-9]{1,3}(?:[.,][0-9]{3,}|[.,][0-9]{2}(?![0-9]|\\.[0-9]))",
+        "(?<![0-9])(?<![0-9]\\.)$SIGN$WIDE(?: ?$MARKS ?|,)(?:[0-9]{3,}|[0-9]{2}(?![0-9]|$MARKS[0-9]))",
     )
     private val oneDecimalPair = Regex(
-        "(?<![0-9.])$SIGN[0-9]{1,3}\\.[0-9] ?[,;/ ] ?$SIGN[0-9]{1,3}\\.[0-9](?![0-9])",
+        "(?<![0-9])(?<![0-9]\\.)$SIGN$WIDE\\.[0-9] ?[,;/ ] ?$SIGN$WIDE\\.[0-9](?![0-9])",
     )
 
-    private val dropped = Regex("[\\p{Cf}]")
+    private val toDegree = Regex("[\u00BA\u02DA\u2218\u2070\u1D52\u29BE]")
+    private val percent = Regex("%2[EeCcDd]")
+    private val dropped = Regex("[\\p{Cf}\\p{M}\u115F\u1160\u3164\uFFA0\u2800]")
     private val lineBreaks = Regex("[\\p{Cc}\\p{Zl}\\p{Zp}]+")
 
     /** Normalised and cut text: the form every pattern runs on. */
     internal fun normalise(text: String): String {
-        val normal = Normalizer.normalize(text.take(MAX_INPUT_CHARS), Normalizer.Form.NFKC)
+        val cut = text.take(MAX_INPUT_CHARS)
+        val mapped = percent.replace(toDegree.replace(cut, "\u00B0")) {
+            when (it.value[2]) {
+                'E', 'e' -> "."
+                'C', 'c' -> ","
+                else -> "-"
+            }
+        }
+        val normal = Normalizer.normalize(mapped, Normalizer.Form.NFKC)
         val s = lineBreaks.replace(dropped.replace(normal, ""), " ")
         return if (text.length > MAX_INPUT_CHARS) "$s $REDACTED" else s
     }
@@ -62,11 +90,24 @@ object LocationRedactor {
     internal fun degreeForms(s: String): String {
         var out = degreeForms.replace(s, REDACTED)
         out = minuteForms.replace(out, REDACTED)
+        out = separatedDms.replace(out, REDACTED)
+        out = letterDms.replace(out, REDACTED)
         out = hemisphereAfterDecimal.replace(out, REDACTED)
         out = hemisphereBefore.replace(out, REDACTED)
         return hemisphereAfter.replace(out, REDACTED)
     }
 
     /** Plain decimal numbers. Run after phone-number removal so "123.456.789" leaves no tail. */
-    internal fun decimals(s: String): String = decimal.replace(oneDecimalPair.replace(s, REDACTED), REDACTED)
+    internal fun decimals(s: String): String {
+        // A second pass sees the text after the first replacement, so "48.8566.2.3522" loses both halves.
+        var out = s
+        repeat(DECIMAL_PASSES) {
+            val next = decimal.replace(oneDecimalPair.replace(out, REDACTED), REDACTED)
+            if (next == out) return out
+            out = next
+        }
+        return out
+    }
+
+    private const val DECIMAL_PASSES = 3
 }

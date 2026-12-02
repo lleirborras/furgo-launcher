@@ -77,6 +77,42 @@ class LocationPrivacyExportTest {
     }
 
     @Test
+    fun reportedMarkersCannotReassembleACoordinateInALabelOrTitle() {
+        val registry = UnitCheckRegistry()
+        registry.register("p") {
+            UnitCheckSection(
+                "48.8(reported)566",
+                listOf(UnitCheckLine("48.8( reported )566,2.3(reported)522", "x"), UnitCheckLine("Q(rep(reported)orted)", "y")),
+            )
+        }
+        val text = UnitCheckExport.text(report, registry)
+        for (leak in listOf("8566", "566", "3522", "522")) assertFalse("$leak in:\n$text", text.contains(leak))
+        assertTrue(text, text.contains(UnitCheckExport.REDACTED))
+    }
+
+    @Test
+    fun invisibleFillersCannotHideACoordinateInAValue() {
+        val text = UnitCheckExport.text(
+            report,
+            withSection(UnitCheckLine("A", "48.${u(0xFE0F)}8566"), UnitCheckLine("B", "48.${u(0x3164)}8566"), UnitCheckLine("C", "48.${u(0x2800)}8566")),
+        )
+        assertFalse(text, text.contains("8566"))
+    }
+
+    @Test
+    fun reservedLabelCannotBeSpoofedByFormOrLookalike() {
+        val spoofs = listOf(
+            "Last  location (rounded)", "Lastlocation(rounded)", "Last location (rounded):", "LAST LOCATION (ROUNDED)",
+            "Last l${u(0x043E)}cation (rounded)", "Last-location (rounded)", "Location",
+        )
+        for (label in spoofs) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine(label, "41.39, 2.16")), includedLocation = stored)
+            assertTrue(label, text.contains("[section] p: unavailable\n"))
+            assertEquals(label, 1, Regex("rounded", RegexOption.IGNORE_CASE).findAll(text).count())
+        }
+    }
+
+    @Test
     fun theLocalLogExportIsUnchangedForTypedEntriesAndHasNoCoordinates() {
         val log = LocalLog(File(folder.root, "diag.log"), FakeClock(monotonicNanos = 1L, wallMillis = 1_700_000_000_000L))
         log.recordFreeze(5000)

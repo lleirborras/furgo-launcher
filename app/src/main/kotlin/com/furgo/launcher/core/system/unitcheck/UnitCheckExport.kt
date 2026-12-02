@@ -70,7 +70,7 @@ object UnitCheckExport {
             out.append(": ").append(clean(line.value, allowPackageNames = false)).append('\n')
         }
         if (includedLocation != null) out.append(LOCATION_LABEL).append(": ").append(includedLocation.text()).append('\n')
-        val coreLabels = coreLines.map { it.label.lowercase() }.toSet() + LOCATION_LABEL.lowercase()
+        val coreLabels = coreLines.map { skeleton(it.label) }.toSet() + reservedSkeleton
         for (entry in registry.snapshot().take(MAX_SECTIONS)) {
             out.append('\n')
             val section = try {
@@ -96,7 +96,7 @@ object UnitCheckExport {
         val out = StringBuilder(SECTION_PREFIX).append(title).append('\n')
         for (line in section.lines.take(MAX_LINES)) {
             val name = label(line.label)
-            require(name.isNotBlank() && name.lowercase() !in coreLabels && !name.startsWith(SECTION_PREFIX)) { "bad label" }
+            require(name.isNotBlank() && skeleton(name) !in coreLabels && "location" !in skeleton(name) && !name.startsWith(SECTION_PREFIX)) { "bad label" }
             out.append(name)
             if (line.reported) out.append(UnitCapabilityReport.REPORTED_SUFFIX)
             out.append(": ").append(clean(line.value, entry.allowPackageNames)).append('\n')
@@ -105,8 +105,37 @@ object UnitCheckExport {
     }
 
     /** Titles and labels of plugin sections: cleaned, with ':' and "(reported)" removed so they cannot pose as core lines. */
-    private fun label(text: String): String =
-        reportedText.replace(clean(text, allowPackageNames = false), "").replace(':', '-').trim()
+    private fun label(text: String): String {
+        // Removing "(reported)" can join two halves of a coordinate, so clean again until nothing changes.
+        var s = clean(text, allowPackageNames = false)
+        repeat(MAX_LABEL_PASSES) {
+            val stripped = clean(reportedText.replace(s, ""), allowPackageNames = false)
+            if (stripped == s) return s.replace(':', '-').trim()
+            s = stripped
+        }
+        return s.replace(':', '-').trim()
+    }
+
+    private const val MAX_LABEL_PASSES = 4
+
+    /** Lowercase letters and digits only, with Cyrillic and Greek look-alikes folded to Latin, for label comparison. */
+    private fun skeleton(text: String): String {
+        val folded = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase()
+        val out = StringBuilder()
+        for (c in folded) {
+            val m = CONFUSABLES[c] ?: c
+            if (m.isLetterOrDigit()) out.append(m)
+        }
+        return out.toString()
+    }
+
+    private val CONFUSABLES: Map<Char, Char> = mapOf(
+        '\u0430' to 'a', '\u0435' to 'e', '\u043E' to 'o', '\u0440' to 'p', '\u0441' to 'c', '\u0445' to 'x',
+        '\u0443' to 'y', '\u0456' to 'i', '\u0458' to 'j', '\u0455' to 's', '\u04CF' to 'l', '\u0501' to 'd',
+        '\u03BF' to 'o', '\u03B1' to 'a', '\u03B9' to 'i', '\u03BD' to 'v', '\u03C1' to 'p', '\u0131' to 'i',
+    )
+
+    private val reservedSkeleton = skeleton(LOCATION_LABEL)
 
     private val reportedText = Regex("\\( *reported *\\)", RegexOption.IGNORE_CASE)
 
@@ -124,8 +153,6 @@ object UnitCheckExport {
     private val dottedVersion = Regex("[1-9][0-9]?(?:\\.[0-9]{1,2}){3}")
     private val units = listOf("kHz", "MHz", "GHz", "Hz", "MB", "GB", "KB", "ms", "%")
     private val packageName = Regex("(?<![\\p{L}\\p{N}_.])\\p{L}[\\p{L}\\p{N}_]*(?:\\.\\p{L}[\\p{L}\\p{N}_]*)+")
-    private val dropped = Regex("[\\p{Cf}]")
-    private val lineBreaks = Regex("[\\p{Cc}\\p{Zl}\\p{Zp}]+")
 
     /**
      * Scans a bounded window (SCAN_CHARS), normalises it (NFKC, no format or control characters),
@@ -136,8 +163,7 @@ object UnitCheckExport {
      * tail. Only explicit classes and lookarounds are used, so the JVM and Android regex engines agree.
      */
     internal fun clean(text: String, allowPackageNames: Boolean): String {
-        val normal = Normalizer.normalize(text.take(SCAN_CHARS), Normalizer.Form.NFKC).take(SCAN_CHARS)
-        var s = lineBreaks.replace(dropped.replace(normal, ""), " ").trim()
+        var s = LocationRedactor.normalise(text.take(SCAN_CHARS)).take(SCAN_CHARS).trim()
         s = email.replace(s, REDACTED)
         s = vin.replace(s, REDACTED)
         s = LocationRedactor.degreeForms(s)

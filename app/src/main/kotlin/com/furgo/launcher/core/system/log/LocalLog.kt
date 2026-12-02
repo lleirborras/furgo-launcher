@@ -46,7 +46,7 @@ data class LocalLogConfig(
 /**
  * Local diagnostics log (REQ-SYS-052). Kept in [file], bounded in bytes, entries and entry length;
  * the oldest entries go first. Leaves the unit only through [export] to a stream the caller chose
- * (REQ-SYS-222); [export] also runs [LocationRedactor] over each message (best effort backstop). The module has no network code and no Android code.
+ * (REQ-SYS-222); [export] also runs [LocationRedactor] over each message: defence in depth for typed messages, best effort. The module has no network code and no Android code.
  *
  * Privacy (REQ-SYS-221): the recorders take typed values only. A crash entry holds the exception class
  * and stack frames only when they belong to the launcher or the platform; the exception message and
