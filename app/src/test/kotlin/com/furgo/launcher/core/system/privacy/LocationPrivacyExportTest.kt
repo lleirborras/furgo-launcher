@@ -154,6 +154,15 @@ class LocationPrivacyExportTest {
     }
 
     @Test
+    fun composedAccentsInsideAVinAreAKnownLimitTrackedSeparately() {
+        // The VIN pattern is ASCII only; VIN-versus-composed-accent handling is a separate follow-up, not part of REQ-SYS-221.
+        for (v in listOf("1H${u(0x01F4)}CM82633A004352", "1HG${u(0x0106)}M82633A004352")) {
+            val text = UnitCheckExport.text(report, withSection(UnitCheckLine("V", v)))
+            assertTrue(v, text.contains("82633"))
+        }
+    }
+
+    @Test
     fun aLabelWithTheLocationLetterRunInsideAWordIsAlsoDropped() {
         val text = UnitCheckExport.text(report, withSection(UnitCheckLine("Allocation", "x"), UnitCheckLine("Keep", "y")))
         assertFalse(text, text.contains("Allocation"))

@@ -18,7 +18,7 @@ import java.text.Normalizer
  * matter. Text is normalised first: NFKC, degree-like signs and the combining ring, acute and double acute
  * mapped to degree, minute and second signs, format characters and invisible fillers (U+115F, U+1160,
  * U+3164, U+FFA0, U+2800) removed, combining marks next to a digit, decimal mark or degree sign removed
- * (marks inside words stay), control characters turned into spaces, then percent-encoded '.', ',' and '-'
+ * (see "Combining marks" below), control characters turned into spaces, then percent-encoded '.', ',' and '-'
  * decoded.
  * Input over [MAX_INPUT_CHARS] is cut and the rest removed.
  *
@@ -26,15 +26,18 @@ import java.text.Normalizer
  * encodings (base64, hex, URL-encoded beyond the three characters above), positions in words, a
  * position split across fields or lines, positions with 0 or 1 decimals and no hemisphere or pair
  * shape, and dotted pairs such as "48.85.2.35", which look like version numbers and are kept. Also
- * missed: integer degrees written with a superscript zero (U+2070 becomes a plain 0 and then has no
- * mark), plus codes and geohashes, ISO 6709 integer forms (+4851-00221), words ("lat 48.9 lon 2.4",
+ * missed: plus codes and geohashes, ISO 6709 integer forms (+4851-00221), words ("lat 48.9 lon 2.4",
  * "deg/min/sec" spelled out), double percent-encoding (%252E), and a stray combining acute or ring
  * after a digit inside a VIN or phone number (it is read as a minute or degree sign). "1.2.345" is
  * over-redacted. The LocalLog sanitiser turns a degree sign into '?' before [redact] runs; its
  * recorders are typed, so this only matters for hand-written lines.
  *
+ * Superscript zero (U+2070) after a digit and before minutes or a hemisphere letter, and U+00B4 after a
+ * digit and before minutes, are read as degree signs (otherwise they stay digits or marks).
+ *
  * Combining marks: a combining ring, acute or double acute directly after a digit or a degree, minute
- * or second sign, and not before a decimal mark and digit, is read as a degree, minute or second sign.
+ * or second sign, not before a decimal mark and digit and not inside a decimal number, is read as a
+ * degree, minute or second sign.
  * Every other combining mark after an ASCII letter, a digit, '.', ',' or those signs, or before a
  * digit, is removed. Trade-off: marks on non-Latin letters stay (Devanagari, Thai), so a coordinate
  * hidden with marks on non-Latin base characters is not seen.
@@ -80,17 +83,25 @@ object LocationRedactor {
     )
 
     private val toDegree = Regex("[\u00BA\u02DA\u2218\u1D52\u29BE]")
+    // A superscript zero is a degree sign only after a digit and before minutes or a hemisphere letter, so a
+    // phone number or VIN with one still reads as plain digits after NFKC. Acute accent U+00B4 likewise.
+    private const val MINUTES_AHEAD = "[0-9]{1,2}(?:[.,][0-9]+)? ?['\u2032\u2019\u2018`\u00B4\u02B9]"
+    private val superscriptDegree = Regex("(?<=[0-9])\u2070(?= ?(?:$MINUTES_AHEAD|[NSEWnsew](?![\\p{L}\\p{N}])))")
+    private val acuteDegree = Regex("(?<=[0-9])\u00B4(?=$MINUTES_AHEAD)")
     private val percent = Regex("%2[EeCcDd]")
     private val dropped = Regex("[\\p{Cf}\u115F\u1160\u3164\uFFA0\u2800]")
-    private val combiningToMark = Regex("(?<=[0-9\u00B0\u2032\u2033\u030A\u0301\u030B])[\u030A\u0301\u030B](?![.,][0-9])")
+    private val combiningToMark = Regex("(?<=[0-9\u00B0\u2032\u2033\u030A\u0301\u030B])(?<![0-9][.,][0-9\u030A\u0301\u030B]{0,15})[\u030A\u0301\u030B](?![.,][0-9])")
     // Marks on ASCII letters, digits and decimal marks hide a coordinate, VIN or email; marks on other scripts stay.
     private val adjacentMarks = Regex("(?<=[A-Za-z0-9.,\u00B0\u2032\u2033'\"])\\p{M}++|\\p{M}++(?=[0-9])")
     private val lineBreaks = Regex("[\\p{Cc}\\p{Zl}\\p{Zp}]+")
 
+    private fun degreeSigns(text: String): String =
+        acuteDegree.replace(superscriptDegree.replace(toDegree.replace(text, "\u00B0"), "\u00B0"), "\u00B0")
+
     /** Normalised and cut text: the form every pattern runs on. */
     internal fun normalise(text: String): String {
         val cut = text.take(MAX_INPUT_CHARS)
-        val normal = Normalizer.normalize(toDegree.replace(cut, "\u00B0"), Normalizer.Form.NFKC)
+        val normal = Normalizer.normalize(degreeSigns(cut), Normalizer.Form.NFKC)
         val marked = combiningToMark.replace(dropped.replace(normal, "")) {
             when (it.value[0]) {
                 '\u030A' -> "\u00B0"

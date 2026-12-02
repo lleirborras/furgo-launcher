@@ -237,6 +237,18 @@ class LocationPrivacyRedactorTest {
     }
 
     @Test
+    fun marksBetweenDecimalDigitsAreDroppedAndTheWholeNumberGoes() {
+        assertNoDigits("48.8${u(0x0301)}5566")
+        assertNoDigits("48.8${u(0x0301)}566")
+        assertNoDigits("48.8${u(0x030A)}${u(0x0301)}566")
+    }
+
+    @Test
+    fun aSuperscriptZeroInAPhoneOrAfterNoMinutesStaysAPlainDigit() {
+        assertEquals("06112" + "0" + "3344", LocationRedactor.redact("06112${u(0x2070)}3344"))
+    }
+
+    @Test
     fun nmeaWithOneDecimalMinutesIsRemoved() {
         assertNoDigits("4851.4,N,00221.1,E")
     }
