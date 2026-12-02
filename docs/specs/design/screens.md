@@ -129,6 +129,8 @@ Fields in drop-out order (REQ-UX-104): title (`type.display` on a 2 x 2, `type.h
 | Pinned app | icon 64 dp, label 24 sp | app missing: dimmed with name, tap opens the Apps setting parked | The unit's missing factory apps dim instead of crashing (other-launchers idea 7) |
 | Hosted widget | provider content | restricted without drive-safe declaration: cover tile (REQ-UX-027) | Provider timeout 500 ms: placeholder with widget name |
 
+Text roles on cards (REQ-UX-005): a card title and a text-only button label are primary (32 sp or a larger display size). The pinned-app and navigation-shortcut app names, the clock date, the speed unit, widget captions and state text are secondary (24 sp).
+
 ### States
 
 | State | Behavior |

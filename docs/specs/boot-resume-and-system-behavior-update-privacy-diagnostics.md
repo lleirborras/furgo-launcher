@@ -56,6 +56,9 @@ Research gaps that apply to this whole file: self-update without Play Services, 
 - REQ-SYS-222 (MUST): Crash logs and diagnostics leave the unit only by an explicit user export to a file, USB or the system share sheet; there is no automatic upload.
   - Acceptance: review and test: the log module has no network dependency; export writes a file only after a user action.
   - Evidence: `stradaos.md` 2.38.0 (exportable diagnostics, no analytics); catalog SYS-04 narrowed to local and user-initiated export (see main spec, Cut or deferred).
+- REQ-SYS-223 (MUST): Diagnostics exports (the unit check export and the local log export) redact VINs, email addresses and phone numbers on a best-effort basis, including variants hidden with combining marks, look-alike letters or non-ASCII digits. Location is excluded unless the user ticks the include option of REQ-SYS-221. Redaction is a backstop: producers still pass typed values, not free text. Known limits, not redacted: MAC addresses, 16-hex serials, integer coordinates and plus codes.
+  - Acceptance: JVM tests run both exports over one fixed set of positive and negative samples. Positive samples (VINs, email addresses and phone numbers, plain and hidden with combining marks, look-alike letters or non-ASCII digits) come out redacted. Negative samples (for example short dotted versions such as "10.0.19.1", frequencies and sizes with units, ISO dates) come out unchanged.
+  - Evidence: `docs/research/obd2.md` item 11 (VIN and trip logs are personal data once shared); `stradaos.md` 2.38.0 (exportable diagnostics). Hypothesis: that identifiers hidden with marks, look-alikes or other digit sets reach an export; no case was found in the research.
 
 ### Unit check
 
