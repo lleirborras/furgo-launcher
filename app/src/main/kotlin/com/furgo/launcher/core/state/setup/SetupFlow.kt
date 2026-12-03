@@ -49,10 +49,16 @@ sealed interface SetupAdvance {
     /** Recorded. [next] is the step now current, or null when none is pending. */
     data class Recorded(val next: SetupStep?) : SetupAdvance
 
-    /** The driving policy does not allow setup now. Nothing was recorded or saved. */
+    /**
+     * The driving policy does not allow setup now. Nothing was recorded or saved. The tap spends the ticket: take a new
+     * one from [SetupFlow.ticket]. The UI takes the "available when parked" notice from [SetupFlow.mayOpen], not from [NotCurrent].
+     */
     data class Blocked(val decision: PolicyDecision) : SetupAdvance
 
-    /** The ticket is stale (another step is current, or setup was re-entered or redone). Nothing was recorded. */
+    /**
+     * The ticket is stale: another step is current, setup was re-entered or redone, or a previous attempt was
+     * [Blocked]. Nothing was recorded. Take a new ticket from [SetupFlow.ticket].
+     */
     object NotCurrent : SetupAdvance
 }
 
@@ -74,8 +80,11 @@ data class SetupPermissionItem(
  * First-run setup as a resumable step machine (REQ-CORE-040, 044, 046, 048). The current step is the first one
  * without a stored outcome, so a new instance over the same [store] resumes at the right step. Stored progress
  * is checked on load: an unknown version, step id or outcome, a repeat, a wrong order, too many records or any
- * failure while reading restores the start. The start is always safe because no step is required.
- * Progress is saved after every change; a failing store never stops setup, the user may then see a step again.
+ * failure while reading restores the start, except interruption and cancellation, which are rethrown. The start is
+ * always safe because no step is required.
+ * Progress is saved after every change; a failing store does not stop setup, the user may then see a step again.
+ * Interruption and cancellation from the store are rethrown, from [complete], [skip] and [redo] too; the in-memory
+ * change (outcome and ticket generation) then stands, unsaved, so [current] already shows the next step.
  *
  * Driving gate: the whole setup surface is one setup action (REQ-CORE-052, REQ-SYS-123). The UI must call
  * [mayOpen] before it shows any step or launches a system prompt. [complete] and [skip] ask again and record
@@ -141,6 +150,7 @@ class SetupFlow(
     /**
      * Re-entry for one step the user wants to do again. Returns the step now current. Like [reenter] it records
      * nothing new, but it clears a stored outcome: the caller must gate it with [mayOpen] before it shows the step.
+     * When the store rethrows interruption or cancellation, the cleared outcome and the new generation stand, unsaved.
      */
     fun redo(step: SetupStep): SetupStep? = synchronized(lock) {
         generation++

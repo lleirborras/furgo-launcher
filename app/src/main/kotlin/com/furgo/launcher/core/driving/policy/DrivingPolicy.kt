@@ -24,7 +24,7 @@ sealed interface PolicyDecision {
  *
  * A production source is a direct pass-through to [DrivingStateMachine]: no blocking, and no callback
  * into the override flow or the policy. Both calls must be quick and non-blocking (a memory read, no I/O, no waiting on another thread):
- * callers such as `OverrideConfirmation` call them while holding their own lock. A throwing source
+ * callers such as `OverrideConfirmation` and `SetupFlow` call them while holding their own lock. A throwing source
  * reads as MOVING.
  */
 interface DrivingStateSource {
@@ -51,7 +51,7 @@ class DrivingInputs(
 ) {
     /**
      * Takes no lock of its own and calls the source on the caller's thread. [PassengerOverride] reads
-     * before taking its own lock; `OverrideConfirmation` reads while holding its lock, so the source
+     * before taking its own lock; `OverrideConfirmation` and `SetupFlow` (through the policy) read while holding their lock, so the source
      * must be non-blocking and must never call back into either class.
      */
     fun read(): DrivingReading = try {

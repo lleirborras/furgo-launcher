@@ -303,12 +303,22 @@ class SetupFlowTest {
                 override fun save(progress: SetupProgress) = Unit
             }
             assertThrows(failure()::class.java) { flow(loading) }
+            var saves = 0
             val saving = object : SetupStore {
                 override fun load(): SetupProgress? = null
-                override fun save(progress: SetupProgress) = throw failure()
+                override fun save(progress: SetupProgress) {
+                    if (saves++ == 0) throw failure()
+                }
             }
             val f = flow(saving)
             assertThrows(failure()::class.java) { f.done() }
+            // The change stands in memory, unsaved; setup carries on from there.
+            assertEquals(SetupStep.DEFAULT_APPS, f.current())
+            assertEquals(SetupAdvance.Recorded(SetupStep.PERMISSIONS), f.done())
+            assertEquals(2, saves)
+            saves = 0
+            assertThrows(failure()::class.java) { f.redo(SetupStep.DEFAULT_HOME) }
+            assertEquals(SetupStep.DEFAULT_HOME, f.current())
         }
     }
 
