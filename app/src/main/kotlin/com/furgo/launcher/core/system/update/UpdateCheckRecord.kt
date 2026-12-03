@@ -67,8 +67,9 @@ data class UpdateCheckRecord(
     fun afterAttemptStarted(nowWallMillis: Long): UpdateCheckRecord = afterFailure(nowWallMillis)
 
     /**
-     * A stored record and whether it passed validation. When [valid] is false the caller must persist
-     * [record], so the replacement is the one on disk.
+     * A stored record and whether it passed validation. When [valid] is false the replacement [record] is the
+     * one to keep. Persist it only after a clock-synced signal (a wall clock at or above
+     * [WALL_CLOCK_FLOOR_MILLIS]): on an unset clock the replacement is [NONE] and would erase real history.
      */
     data class Loaded(val record: UpdateCheckRecord, val valid: Boolean)
 

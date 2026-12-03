@@ -191,6 +191,29 @@ class UnitSummaryTest {
 
     // REQ-CORE-046
     @Test
+    fun pluginTextOfCombiningMarksOrWithoutALetterGivesNoLabel() {
+        assertEquals(null, pluginLabel(u(0x0300, 0x0301)))
+        assertEquals(null, pluginLabel("a " + u(0x0301)))
+        assertEquals(null, pluginLabel("a" + u(0x0300, 0x0301, 0x0302, 0x0303)))
+        assertEquals(null, pluginLabel("...."))
+        val decomposed = "Cafe" + u(0x0301)
+        assertEquals(decomposed, (pluginLabel(decomposed) as FeatureLabel.Plugin).text)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun labelerThatThrowsGivesNoLabelAndKeepsTheSummary() {
+        val s = UnitSummary.of(
+            report(UnitProbeFixture().apiLevel(33).lowRam(false)),
+            registry,
+            true,
+            FeatureLabeler { error("boom") },
+        )
+        assertEquals(null, s.features.single { it.source == FeatureSource.PLUGIN }.label)
+    }
+
+    // REQ-CORE-046
+    @Test
     fun pluginTextEqualToALauncherLabelNameGivesNoLabel() {
         assertEquals(null, pluginLabel("feature_media_pnow__playing"))
     }

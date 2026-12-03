@@ -74,14 +74,41 @@ sealed interface FeatureLabel {
             /** Characters that render as nothing; a text made of them looks blank. */
             private val FILLERS = setOf('\u2800', '\u3164', '\u115F', '\u1160', '\uFFA0')
 
+            private const val MAX_MARK_RUN = 3
+
+            private fun isMark(c: Char) = Character.getType(c).let {
+                it == Character.NON_SPACING_MARK.toInt() || it == Character.ENCLOSING_MARK.toInt() ||
+                    it == Character.COMBINING_SPACING_MARK.toInt()
+            }
+
+            /**
+             * True when the text has a letter or digit, no mark stands without a base (start of text or after
+             * whitespace), and no mark run exceeds [MAX_MARK_RUN], so marks cannot make text look blank or stacked.
+             */
+            private fun hasBaseText(t: String): Boolean {
+                var run = 0
+                var prev = ' '
+                var visible = false
+                for (c in t) {
+                    if (isMark(c)) {
+                        if (prev.isWhitespace() || ++run > MAX_MARK_RUN) return false
+                    } else {
+                        run = 0
+                        if (c.isLetterOrDigit()) visible = true
+                    }
+                    prev = c
+                }
+                return visible
+            }
+
             /**
              * Rejects blank, over-long text, text with control, format, line or paragraph separator, private use or unassigned
-             * code points (same rule as feature reasons, by code point) or invisible filler characters, and text that equals the raw id, a launcher
+             * code points (same rule as feature reasons, by code point) or invisible filler characters, text with no letter or digit or with combining marks that lack a base or stack past a short run, and text that equals the raw id, a launcher
              * feature id, a launcher label name or a launcher-owned string name, so it cannot imitate launcher wording.
              */
             fun accepts(text: String, featureId: String, launcherIds: Set<String>, launcherLabelNames: Set<String>): Boolean {
                 val t = text.trim()
-                if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || hasForbiddenCharacter(t) || t.any { it in FILLERS }) return false
+                if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || hasForbiddenCharacter(t) || t.any { it in FILLERS } || !hasBaseText(t)) return false
                 val key = t.lowercase()
                 return key != featureId.lowercase() &&
                     key !in launcherIds &&
@@ -196,11 +223,19 @@ data class UnitSummary(
             }
         }
 
+        /** A labeler that throws gives no label; it must not break the unit summary. */
+        private fun safeLabel(labeler: FeatureLabeler, featureId: String): String? =
+            try {
+                labeler.labelFor(featureId)
+            } catch (e: Exception) {
+                null
+            }
+
         private fun labelOf(feature: FeatureDeclaration, launcherIds: Set<String>, labeler: FeatureLabeler): FeatureLabel? =
             if (feature.source == FeatureSource.LAUNCHER) {
                 FeatureLabel.Launcher("feature_" + launcherStringSuffix(feature.id))
             } else {
-                labeler.labelFor(feature.id)?.takeIf { FeatureLabel.Plugin.accepts(it, feature.id, launcherIds, launcherIds.map { id -> "feature_" + launcherStringSuffix(id) }.toSet()) }
+                safeLabel(labeler, feature.id)?.takeIf { FeatureLabel.Plugin.accepts(it, feature.id, launcherIds, launcherIds.map { id -> "feature_" + launcherStringSuffix(id) }.toSet()) }
                     ?.let { FeatureLabel.Plugin(it.trim(), feature.id) }
             }
 
