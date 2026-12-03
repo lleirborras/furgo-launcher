@@ -22,22 +22,25 @@ data class CrashLoopConfig(
 /**
  * A third-party widget provider or plugin, named by package and class. First-party code cannot be
  * built here, so no [SafeModeDecision] can suspend the driving-state gate or the reverse camera path.
- * Use [of]; it throws [IllegalArgumentException] for anything malformed.
+ * Use [of]; it throws [IllegalArgumentException] for anything malformed. The caller passes the
+ * launcher's own application id, taken from the build or the system, never a literal.
  */
 @JvmInline
 value class ThirdPartyComponent private constructor(val flattened: String) {
+    val packageName: String get() = flattened.substringBefore('/')
+
     companion object {
         private const val MAX_LENGTH = 255
-        private const val FIRST_PARTY_PACKAGE = "com.furgo.launcher"
         private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
         private val CLASS_NAME = Regex("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*")
 
-        fun of(packageName: String, className: String): ThirdPartyComponent {
+        fun of(packageName: String, className: String, firstPartyPackage: String): ThirdPartyComponent {
+            require(firstPartyPackage.isNotBlank()) { "first-party package must not be blank" }
             require(packageName.isNotBlank() && className.isNotBlank()) { "package and class must not be blank" }
             require(packageName.length + className.length + 1 <= MAX_LENGTH) { "component name too long" }
             require(PACKAGE.matches(packageName)) { "invalid package name" }
             require(CLASS_NAME.matches(className)) { "invalid class name" }
-            require(packageName != FIRST_PARTY_PACKAGE && !packageName.startsWith("$FIRST_PARTY_PACKAGE.")) {
+            require(packageName != firstPartyPackage && !packageName.startsWith("$firstPartyPackage.")) {
                 "first-party code cannot be suspended"
             }
             return ThirdPartyComponent("$packageName/$className")
@@ -117,7 +120,7 @@ sealed interface SafeModeDecision {
  * more after each start never trigger safe mode. A crash recorded before [onStart] ran in this
  * process is counted. Only the first crash of a process counts.
  *
- * While components are suspended, a new loop adds the newly named components (at most 8), and
+ * While components are suspended, a new loop adds the newly named components (at most 8 packages), and
  * escalates only when a counted crash is unattributed or names an already-suspended component.
  * Per-item re-enable under [SafeModeDecision.SuspendAll] belongs to T-072.
  *
@@ -201,26 +204,33 @@ class CrashLoopDetector(
     /**
      * Another loop while components are suspended. Escalates when a counted crash is unattributed
      * or names a component that is already suspended (the suspension did not help), or when the
-     * set would pass [MAX_SUSPENDED_COMPONENTS]. Otherwise adds the newly named components.
+     * set would pass [MAX_SUSPENDED_PACKAGES] packages. Otherwise adds the newly named components.
      */
     private fun extend(current: SafeModeDecision.SuspendComponents, crashes: List<CrashRecord>): SafeModeDecision {
         val named = crashes.map { it.component }
         if (named.any { it == null || it in current.components }) return SafeModeDecision.SuspendAll
-        val all = current.components + named.filterNotNull()
-        return if (all.size > MAX_SUSPENDED_COMPONENTS) SafeModeDecision.SuspendAll else SafeModeDecision.SuspendComponents(all)
+        return capped(current.components + named.filterNotNull())
     }
 
     private fun fromCrashes(crashes: List<CrashRecord>): SafeModeDecision {
         val components = crashes.map { it.component }
         return if (components.all { it != null }) {
-            SafeModeDecision.SuspendComponents(components.filterNotNull().toSet())
+            capped(components.filterNotNull().toSet())
         } else {
             SafeModeDecision.SuspendAll
         }
     }
 
+    /** The cap counts packages, not classes: many classes of one package are one item to the user. */
+    private fun capped(components: Set<ThirdPartyComponent>): SafeModeDecision =
+        if (components.map { it.packageName }.toSet().size > MAX_SUSPENDED_PACKAGES) {
+            SafeModeDecision.SuspendAll
+        } else {
+            SafeModeDecision.SuspendComponents(components)
+        }
+
     private companion object {
         const val NANOS_PER_MILLI = 1_000_000L
-        const val MAX_SUSPENDED_COMPONENTS = 8
+        const val MAX_SUSPENDED_PACKAGES = 8
     }
 }

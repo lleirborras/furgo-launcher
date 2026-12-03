@@ -28,6 +28,14 @@ In safe mode the driver sees a working home, a banner naming what was suspended,
 - [ ] Each suspended item has a re-enable action (REQ-SYS-050).
 - [ ] The Leave action is reachable from safe mode (REQ-SYS-013).
 
+## Contract with the detector (from #311)
+- `reenableAll` is reachable only from an explicit user action in the safe-mode banner, never from a service, receiver, intent or plugin.
+- Per-item re-enable under suspend-all is new work here: the detector only lifts suspend-all as a whole, so T-072 adds a per-item model (suspend-all names the third-party items it covers) without weakening the whole-lift rule.
+- Component ids come from the system-resolved `ComponentName` (REQ-PLUG-112), never from plugin-supplied strings. The platform layer builds `ThirdPartyComponent` with the launcher's own application id taken from the system, not a literal.
+- The production `CrashLoopStore` never throws from `load()` (missing or corrupt file gives an empty state) and keeps the suspension across reboot; it may drop only the start stamp and the counted crashes.
+- `CrashLoopDetector.onStart` is the first call in `Application.onCreate`, before any crash handler or third-party work.
+- The suspended-item cap counts packages, not classes.
+
 ## Out of scope
 Crash-loop logic (T-018). Plugin crash attribution (follows T-142).
 

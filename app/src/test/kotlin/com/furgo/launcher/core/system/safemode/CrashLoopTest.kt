@@ -6,6 +6,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private const val OWN_PACKAGE = "com.furgo.launcher"
+
+private fun comp(pkg: String, cls: String) = ThirdPartyComponent.of(pkg, cls, OWN_PACKAGE)
+
 private class FakeStore(var state: CrashLoopState = CrashLoopState()) : CrashLoopStore {
     override fun load() = state
     override fun save(state: CrashLoopState) {
@@ -18,8 +22,8 @@ class CrashLoopTest {
     private val store = FakeStore()
     private val config = CrashLoopConfig(maxCrashes = 3, windowMillis = 60_000L)
     private val detector = CrashLoopDetector(store, clock, config)
-    private val a = ThirdPartyComponent.of("org.example.plugin", "A")
-    private val b = ThirdPartyComponent.of("org.example.other", "B")
+    private val a = comp("org.example.plugin", "A")
+    private val b = comp("org.example.other", "B")
 
     /** Start, then crash [afterMillis] later. Returns the decision for that start. */
     private fun startAndCrash(afterMillis: Long, component: ThirdPartyComponent? = null): SafeModeDecision {
@@ -197,10 +201,10 @@ class CrashLoopTest {
             "com.x\n" to "Z",
         )
         for ((pkg, cls) in bad) {
-            assertTrue("$pkg/$cls", runCatching { ThirdPartyComponent.of(pkg, cls) }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue("$pkg/$cls", runCatching { comp(pkg, cls) }.exceptionOrNull() is IllegalArgumentException)
         }
-        ThirdPartyComponent.of("com.furgo.launcherx", "Y")
-        ThirdPartyComponent.of("org.example.plugin", "Outer\$Inner")
+        comp("com.furgo.launcherx", "Y")
+        comp("org.example.plugin", "Outer\$Inner")
     }
 
     // REQ-SYS-050
@@ -316,7 +320,7 @@ class CrashLoopTest {
 
     // REQ-SYS-051
     @Test fun suspendingMoreThanEightComponentsEscalates() {
-        fun c(n: Int) = ThirdPartyComponent.of("org.example.p$n", "C")
+        fun c(n: Int) = comp("org.example.p$n", "C")
         repeat(3) { startAndCrash(1_000, c(0)) }
         assertTrue(detector.onStart() is SafeModeDecision.SuspendComponents)
         for (n in 1..7) {
@@ -325,5 +329,47 @@ class CrashLoopTest {
         }
         repeat(3) { startAndCrash(1_000, c(8)) }
         assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun capCountsPackagesNotClasses() {
+        repeat(3) { startAndCrash(1_000, comp("org.example.big", "C0")) }
+        detector.onStart()
+        for (n in 1..20) {
+            repeat(3) { startAndCrash(1_000, comp("org.example.big", "C$n")) }
+            assertTrue(detector.onStart() is SafeModeDecision.SuspendComponents)
+        }
+        assertEquals(21, (store.state.suspension as SafeModeDecision.SuspendComponents).components.size)
+    }
+
+    // REQ-SYS-051
+    @Test fun firstDecisionAppliesThePackageCap() {
+        val d = CrashLoopDetector(store, clock, CrashLoopConfig(maxCrashes = 9, windowMillis = 60_000L))
+        repeat(9) {
+            d.onStart()
+            clock.advanceMillis(1_000)
+            d.recordCrash(comp("org.example.p$it", "C"))
+        }
+        assertEquals(SafeModeDecision.SuspendAll, d.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun firstDecisionWithManyClassesOfOnePackageStaysAttributed() {
+        val d = CrashLoopDetector(store, clock, CrashLoopConfig(maxCrashes = 9, windowMillis = 60_000L))
+        repeat(9) {
+            d.onStart()
+            clock.advanceMillis(1_000)
+            d.recordCrash(comp("org.example.one", "C$it"))
+        }
+        assertEquals(9, (d.onStart() as SafeModeDecision.SuspendComponents).components.size)
+    }
+
+    // REQ-SYS-051
+    @Test fun firstPartyPackageIsInjectedNotHardCoded() {
+        assertTrue(runCatching { ThirdPartyComponent.of("org.own.app", "X", "org.own.app") }.isFailure)
+        assertTrue(runCatching { ThirdPartyComponent.of("org.own.app.sub", "X", "org.own.app") }.isFailure)
+        assertTrue(runCatching { ThirdPartyComponent.of("org.example.p", "X", " ") }.isFailure)
+        assertEquals("org.example.p", ThirdPartyComponent.of("org.example.p", "X", "org.own.app").packageName)
+        ThirdPartyComponent.of("com.furgo.launcher", "X", "org.own.app")
     }
 }
