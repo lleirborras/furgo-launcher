@@ -12,6 +12,8 @@ import java.util.Locale
 class ClockFormatTest {
     private val enUs = Locale.forLanguageTag("en-US")
     private val ruRu = Locale.forLanguageTag("ru-RU")
+    private val arEg = Locale.forLanguageTag("ar-EG")
+    private val jdk = "JDK ${System.getProperty("java.version")}, CLDR text is JVM only"
 
     private fun millis(hour: Int, minute: Int, second: Int = 0): Long =
         LocalDateTime.of(2026, 12, 1, hour, minute, second).toInstant(ZoneOffset.UTC).toEpochMilli()
@@ -48,6 +50,7 @@ class ClockFormatTest {
         assertEquals("11:59 PM", time(ruRu, HourCycle.H12, 23, 59))
     }
 
+    /** The ru-RU part is JVM only: CLDR text from JDK 21; Android ICU may differ. */
     @Test
     fun launcherOverrideBeatsSystemSetting() {
         val times = listOf(0 to 5, 12 to 0, 23 to 59)
@@ -55,11 +58,20 @@ class ClockFormatTest {
         val h24 = listOf("00:05", "12:00", "23:59")
         for (locale in listOf(enUs, ruRu)) {
             times.forEachIndexed { i, (h, m) ->
-                assertEquals("$locale $h:$m", h12[i], time(locale, HourCycle.H24, h, m, override = HourCycle.H12))
-                assertEquals("$locale $h:$m", h24[i], time(locale, HourCycle.H12, h, m, override = HourCycle.H24))
+                assertEquals("$locale $h:$m $jdk", h12[i], time(locale, HourCycle.H24, h, m, override = HourCycle.H12))
+                assertEquals("$locale $h:$m $jdk", h24[i], time(locale, HourCycle.H12, h, m, override = HourCycle.H24))
             }
             assertEquals(HourCycle.H12, ClockFormat(locale, HourCycle.H24, HourCycle.H12).hourCycle)
         }
+    }
+
+    @Test
+    fun arEgTimeAndDateKeepLatinDigits() {
+        val text = ClockFormat(arEg, HourCycle.H12).format(millis(23, 59), ZoneOffset.UTC)
+        assertTrue("${text.time} $jdk", text.time.startsWith("11:59"))
+        val arabicIndic = (0x660..0x669) + (0x6F0..0x6F9)
+        assertTrue(text.date, arabicIndic.none { text.date.contains(u(it)) } && text.date.contains("2026"))
+        assertTrue(text.time, arabicIndic.none { text.time.contains(u(it)) })
     }
 
     @Test

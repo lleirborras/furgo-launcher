@@ -16,7 +16,8 @@ data class ClockText(val time: String, val date: String)
  * [launcherOverride], when set, wins over it. Date order comes from [locale].
  *
  * Known limit: the time patterns "HH:mm" and "h:mm a" are fixed, so the locale time separator and the
- * AM/PM position are not applied (ko, zh and ja put the marker first). Digits and marker text still follow [locale].
+ * AM/PM position are not applied (ko, zh and ja put the marker first). The AM/PM marker text follows [locale], but digits are always Latin
+ * (DecimalStyle.STANDARD), so locale digits such as ar-EG are not applied to the time or the date.
  */
 class ClockFormat(
     private val locale: Locale,
