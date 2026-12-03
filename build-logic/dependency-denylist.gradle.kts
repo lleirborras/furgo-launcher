@@ -119,7 +119,7 @@ tasks.register("checkDependencyDenylist") {
         File(denylistRootDir, "local.properties").takeIf { it.isFile }?.inputStream()?.use { props.load(it) }
         // A committed local.properties could widen the SDK exemption for everyone who checks it out. Bare `git` is resolved from PATH.
         // Tracked names are compared as files, not as strings: a case-insensitive or normalising filesystem (APFS, NTFS, trailing dot or space)
-        // lets another spelling reach the same file. A tracked top-level entry whose name lowercases (Locale.ROOT) to local.properties is refused too,
+        // lets another spelling reach the same file. A tracked top-level entry whose name equals local.properties ignoring case (including U+017F and U+0131) is refused too,
         // as a separate file it matters once the checkout moves to such a filesystem. The guarantee holds in a git checkout or under CI; a source
         // copy outside git without CI only gets a warning.
         val localPropertiesFile = File(denylistRootDir, "local.properties")
@@ -135,7 +135,8 @@ tasks.register("checkDependencyDenylist") {
             // Invariant: an alias can only select the SDK if it exists on disk and resolves to local.properties, so an entry that is
             // missing from the working tree (NoSuchFileException) is no alias. Any other failure to compare is an unknown answer.
             fun aliasesLocalProperties(entry: String): Boolean {
-                if (entry.lowercase(Locale.ROOT) == "local.properties") return true
+                // equals(ignoreCase) also folds U+017F and U+0131, which lowercase(Locale.ROOT) leaves alone.
+                if (entry.lowercase(Locale.ROOT) == "local.properties" || entry.equals("local.properties", ignoreCase = true)) return true
                 return try {
                     java.nio.file.Files.isSameFile(File(denylistRootDir, entry).toPath(), localPropertiesFile.toPath())
                 } catch (e: java.nio.file.NoSuchFileException) {

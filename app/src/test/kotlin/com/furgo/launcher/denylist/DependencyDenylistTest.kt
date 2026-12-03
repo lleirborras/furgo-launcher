@@ -273,6 +273,48 @@ class DependencyDenylistTest {
         }
     }
 
+    @Test fun trackedSeparateFileWithFoldedCharacterIsRejected() {
+        val dir = Files.createTempDirectory("denylist-fold").toFile()
+        try {
+            val root = writeBuild(dir, sdkProbes, withLibDenied = false)
+            listOf("local.propertie\u017f", "local.propert\u0131es").forEach { name ->
+                assumeFalse("filesystem folds $name onto local.properties", File(root, name).isFile)
+            }
+            File(root, "local.propertie\u017f").writeText("sdk.dir=elsewhere")
+            assertTracked(trackLocalProperties(dir, root, "local.propertie\u017f").message("exempt_sdk_platforms"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun trackedSymlinkLoopFailsClosedInsideARepository() {
+        assumeFalse(windows)
+        val dir = Files.createTempDirectory("denylist-loop").toFile()
+        try {
+            val root = writeBuild(dir, sdkProbes, withLibDenied = false)
+            Files.createSymbolicLink(File(root, "loop").toPath(), java.nio.file.Paths.get("loop"))
+            val m = trackLocalProperties(dir, root, "loop").message("exempt_sdk_platforms")
+            assertTrue(m, m.contains("cannot tell whether local.properties is tracked by git (cannot compare loop)"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun trackedFileMissingFromTheWorkingTreeIsNoAlias() {
+        val dir = Files.createTempDirectory("denylist-gone").toFile()
+        try {
+            val root = writeBuild(dir, sdkProbes, withLibDenied = false)
+            File(root, "gone.txt").writeText("x")
+            git(dir, root, "init", "-q")
+            git(dir, root, "add", "-f", "gone.txt")
+            check(File(root, "gone.txt").delete())
+            val r = runGradle(dir, root)
+            assertTrue(r.output, r.passed("exempt_sdk_platforms"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun gitEnvironmentIsScrubbed() {
         val m = gitEnvironmentRun.message("exempt_sdk_platforms")
         assertTracked(m)
@@ -292,9 +334,11 @@ class DependencyDenylistTest {
 
     @Test fun ciValuesOtherThanFalseOrZeroCountAsCi() {
         assumeFalse(windows)
-        val on = noGitRun(mapOf("CI" to "yes"))
-        assertTrue("CI=yes\n${on.output}", on.message("exempt_sdk_platforms").contains("cannot tell whether local.properties is tracked by git"))
-        listOf("False", "0").forEach { v ->
+        listOf("yes", "1").forEach { v ->
+            val on = noGitRun(mapOf("CI" to v))
+            assertTrue("CI=$v\n${on.output}", on.message("exempt_sdk_platforms").contains("cannot tell whether local.properties is tracked by git"))
+        }
+        listOf("False", "0", "").forEach { v ->
             val r = noGitRun(mapOf("CI" to v))
             assertTrue("CI=$v\n${r.output}", r.passed("exempt_sdk_platforms"))
         }
@@ -905,8 +949,10 @@ class DependencyDenylistTest {
                 val root = writeBuild(dir, sdkProbes, withLibDenied = false)
                 git(dir, root, "init", "-q")
                 git(dir, root, "add", "-f", "local.properties")
-                // An empty index changes what ls-files lists without making git fail; the script's git must still read the real index.
-                runGradle(dir, root, mapOf("GIT_INDEX_FILE" to File(dir, "empty-index").path))
+                // Neither an empty index nor another repository makes git fail, but each changes what ls-files lists; the script's git must read the real one.
+                val decoy = File(dir, "decoy").also { it.mkdirs() }
+                git(dir, decoy, "init", "-q")
+                runGradle(dir, root, mapOf("GIT_INDEX_FILE" to File(dir, "empty-index").path, "GIT_DIR" to File(decoy, ".git").path))
             } finally {
                 dir.deleteRecursively()
             }
