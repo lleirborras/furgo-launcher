@@ -178,8 +178,8 @@ class ManifestHygieneTest {
     @Test
     fun prefixedAttributeIsForeign() = assertFails("foreign_ns_attribute", Rule.XML_FOREIGN_NAMESPACE)
 
-    private fun bound(id: String, what: String) =
-        Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, "$id $what; add a reviewed AllowedComponent(id, permission) to ALLOWED_COMPONENTS")
+    private fun bound(id: String, what: String, entry: String = "AllowedComponent(id, permission)") =
+        Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, "$id $what; add a reviewed $entry to ALLOWED_COMPONENTS")
 
     private fun assertOnly(violations: List<Violation>, rule: Rule, detail: String) =
         assertEquals(listOf(Violation(rule, detail)), violations)
@@ -345,12 +345,13 @@ class ManifestHygieneTest {
     }
 
     private val prov = "provider:com.example.lib.Prov"
+    private val P = "AllowedComponent(provider:com.example.lib.Prov, "
 
     private fun provider(fixture: String, vararg allowed: AllowedComponent) = withAllowlist(fixture, allowed.toSet())
 
     @Test
     fun providerReadAndWritePermissionsNeedAReviewedEntry() {
-        val failure = listOf(bound(prov, "read=com.example.R (own), write=com.example.W (own)"))
+        val failure = listOf(bound(prov, "read=com.example.R (own), write=com.example.W (own)", "AllowedComponent(provider:com.example.lib.Prov, com.example.R, com.example.W)"))
         assertEquals(failure, fixture("provider_permissions"))
         assertEquals(failure, provider("provider_permissions", AllowedComponent(prov, null)))
         assertEquals(failure, provider("provider_permissions", AllowedComponent(prov, "com.example.R")))
@@ -369,7 +370,7 @@ class ManifestHygieneTest {
 
     @Test
     fun providerReadPermissionAloneLeavesWriteUnguardedAndIsAnotherKey() {
-        val failure = listOf(bound(prov, "read=com.example.P (own), write=none"))
+        val failure = listOf(bound(prov, "read=com.example.P (own), write=none", "AllowedComponent(provider:com.example.lib.Prov, com.example.P, null)"))
         assertEquals(failure, fixture("provider_read_only"))
         assertEquals(failure, provider("provider_read_only", AllowedComponent(prov, "com.example.P")))
         assertEquals(failure, provider("provider_read_only", AllowedComponent(prov, null, "com.example.P")))
@@ -378,7 +379,7 @@ class ManifestHygieneTest {
 
     @Test
     fun providerReadAndWriteSwapIsAnotherKey() {
-        val failure = listOf(bound(prov, "read=com.example.W (own), write=com.example.R (own)"))
+        val failure = listOf(bound(prov, "read=com.example.W (own), write=com.example.R (own)", "AllowedComponent(provider:com.example.lib.Prov, com.example.W, com.example.R)"))
         assertEquals(failure, fixture("provider_swapped"))
         assertEquals(failure, provider("provider_swapped", AllowedComponent(prov, "com.example.R", "com.example.W")))
         assertEquals(emptyList<Violation>(), provider("provider_swapped", AllowedComponent(prov, "com.example.W", "com.example.R")))
@@ -386,7 +387,7 @@ class ManifestHygieneTest {
 
     @Test
     fun providerSpecificPermissionsWinOverPermissionWhenAllThreeAreSet() {
-        val failure = listOf(bound(prov, "read=com.example.R (own), write=com.example.W (own)"))
+        val failure = listOf(bound(prov, "read=com.example.R (own), write=com.example.W (own)", "AllowedComponent(provider:com.example.lib.Prov, com.example.R, com.example.W)"))
         assertEquals(failure, fixture("provider_all_three"))
         assertEquals(failure, provider("provider_all_three", AllowedComponent(prov, "com.example.P")))
         assertEquals(failure, provider("provider_all_three", AllowedComponent(prov, "com.example.R", "com.example.P")))
@@ -395,7 +396,7 @@ class ManifestHygieneTest {
 
     @Test
     fun providerWriteInheritsTheApplicationPermissionAndTheLabelSaysSo() {
-        val failure = listOf(bound(prov, "read=com.example.R (own), write=com.example.A (inherited from <application>)"))
+        val failure = listOf(bound(prov, "read=com.example.R (own), write=com.example.A (inherited from <application>)", "AllowedComponent(provider:com.example.lib.Prov, com.example.R, com.example.A)"))
         assertEquals(failure, fixture("provider_inherited_write"))
         assertEquals(failure, provider("provider_inherited_write", AllowedComponent(prov, "com.example.R", null)))
         assertEquals(emptyList<Violation>(), provider("provider_inherited_write", AllowedComponent(prov, "com.example.R", "com.example.A")))
@@ -403,7 +404,7 @@ class ManifestHygieneTest {
 
     @Test
     fun aCommaInAPermissionNameCannotMergeTwoPermissions() {
-        val failure = listOf(bound(prov, "read=com.example.A,com.example.B (own), write=none"))
+        val failure = listOf(bound(prov, "read=com.example.A,com.example.B (own), write=none", "AllowedComponent(provider:com.example.lib.Prov, com.example.A,com.example.B, null)"))
         assertEquals(failure, fixture("provider_comma_name"))
         assertEquals(failure, provider("provider_comma_name", AllowedComponent(prov, "com.example.A", "com.example.B")))
         assertEquals(failure, provider("provider_comma_name", AllowedComponent(prov, "com.example.A,com.example.B")))
@@ -431,6 +432,84 @@ class ManifestHygieneTest {
             listOf(Violation(Rule.SHARED_USER_ID, "<manifest> android:sharedUserMaxSdkVersion")),
             packaged(manifestApk { appWithAttrs(listOf(max), emptyList()) }, true),
         )
+    }
+
+    @Test
+    fun providerEmptyReadPermissionIsUnguardedEvenWithPermissionSet() {
+        val failure = listOf(bound(prov, "read=none, write=com.example.P (own)", "${P}null, com.example.P)"))
+        assertEquals(failure, fixture("provider_empty_read"))
+        assertEquals(failure, provider("provider_empty_read", AllowedComponent(prov, "com.example.P")))
+        assertEquals(emptyList<Violation>(), provider("provider_empty_read", AllowedComponent(prov, null, "com.example.P")))
+    }
+
+    @Test
+    fun providerEmptyWritePermissionIsUnguardedEvenWithPermissionSet() {
+        val failure = listOf(bound(prov, "read=com.example.P (own), write=none", "${P}com.example.P, null)"))
+        assertEquals(failure, fixture("provider_empty_write"))
+        assertEquals(failure, provider("provider_empty_write", AllowedComponent(prov, "com.example.P")))
+        assertEquals(emptyList<Violation>(), provider("provider_empty_write", AllowedComponent(prov, "com.example.P", null)))
+    }
+
+    @Test
+    fun providerEmptyPermissionDoesNotInheritTheApplicationPermission() {
+        assertEquals(emptyList<Violation>(), fixture("provider_empty_permission_under_app"))
+    }
+
+    @Test
+    fun packagedProviderEmptyReadPermissionIsUnguarded() {
+        val perm = PbW.attr("permission", ns = ManifestHygieneChecker.ANDROID_NS, value = "com.example.P", id = 0x01010006)
+        val read = PbW.attr("readPermission", ns = ManifestHygieneChecker.ANDROID_NS, value = "", id = 0x01010007)
+        val write = PbW.attr("writePermission", ns = ManifestHygieneChecker.ANDROID_NS, value = "com.example.W", id = 0x01010008)
+        val el = PbW.el("provider", attrs = listOf(literalName("com.example.lib.Prov"), perm, read, write))
+        assertEquals(
+            listOf(bound("provider:com.example.lib.Prov", "read=none, write=com.example.W (own)", "${P}null, com.example.W)")),
+            packaged(manifestApk { appWith(el) }, true),
+        )
+    }
+
+    @Test
+    fun packagedProviderPermissionAttributesNeedTheirFrameworkIds() {
+        fun run(attr: ByteArray) = packaged(
+            manifestApk { appWith(PbW.el("provider", attrs = listOf(literalName("com.example.lib.Prov"), attr))) },
+            true,
+        )
+        val wrongRead = PbW.attr("readPermission", ns = ManifestHygieneChecker.ANDROID_NS, value = "com.example.R", id = 0x01010008)
+        assertTrue(
+            run(wrongRead).contains(
+                Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "android:readPermission has resource id 16842760, expected 16842759"),
+            ),
+        )
+        val noWriteId = PbW.attr("writePermission", ns = ManifestHygieneChecker.ANDROID_NS, value = "com.example.W")
+        assertTrue(
+            run(noWriteId).contains(
+                Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "android:writePermission has resource id null, expected 16842760"),
+            ),
+        )
+    }
+
+    @Test
+    fun providerGrantUriPermissionsTrueFails() = assertOnly(
+        fixture("provider_grant_uri_permissions"),
+        Rule.PROVIDER_URI_GRANT,
+        "$prov android:grantUriPermissions (true)",
+    )
+
+    @Test
+    fun providerGrantUriPermissionsFalsePasses() = assertEquals(emptyList<Violation>(), fixture("provider_grant_uri_false"))
+
+    @Test
+    fun providerPathPermissionFails() =
+        assertOnly(fixture("provider_path_permission"), Rule.PROVIDER_URI_GRANT, "$prov <path-permission>")
+
+    @Test
+    fun providerGrantUriPermissionChildFails() =
+        assertOnly(fixture("provider_grant_uri_child"), Rule.PROVIDER_URI_GRANT, "$prov <grant-uri-permission>")
+
+    @Test
+    fun packagedProviderGrantUriPermissionsFalseBooleanPasses() {
+        val grant = PbW.attr("grantUriPermissions", ns = ManifestHygieneChecker.ANDROID_NS, bool = false, id = 0x0101001b)
+        val el = PbW.el("provider", attrs = listOf(literalName("com.example.lib.Prov"), grant))
+        assertEquals(emptyList<Violation>(), packaged(manifestApk { appWith(el) }, true))
     }
 
     @Test
@@ -574,11 +653,6 @@ class ManifestHygieneTest {
         assertEquals(
             listOf(Violation(Rule.SHARED_USER_ID, "<manifest> android:sharedUserId")),
             packaged(manifestApk { appWithAttrs(listOf(shared), emptyList()) }, true),
-        )
-        val max = PbW.attr("sharedUserMaxSdkVersion", ns = ManifestHygieneChecker.ANDROID_NS, value = "32", id = 0x0101064d)
-        assertEquals(
-            listOf(Violation(Rule.SHARED_USER_ID, "<manifest> android:sharedUserMaxSdkVersion")),
-            packaged(manifestApk { appWithAttrs(listOf(max), emptyList()) }, true),
         )
         val offName = PbW.attr("label", ns = ManifestHygieneChecker.ANDROID_NS, value = "x", id = 0x0101000b)
         assertEquals(

@@ -45,6 +45,7 @@ enum class Rule {
     BINDING_NOT_LITERAL,
     SYSTEM_BOUND_COMPONENT_NOT_ALLOWED,
     SHARED_USER_ID,
+    PROVIDER_URI_GRANT,
 }
 
 /**
@@ -231,8 +232,8 @@ class ManifestHygieneChecker(
      * component's own, else the one on `<application>`, as the platform resolves it; an
      * `activity-alias` never inherits it. A provider has an effective read and an effective
      * write permission (see [AllowedComponent]); its entry carries both, as an ordered pair.
-     * Not checked (a known gap, see docs/dev-setup.md): `grantUriPermissions`, `<path-permission>`
-     * and `<grant-uri-permission>` on a provider.
+     * A provider with `grantUriPermissions` other than false, `<path-permission>` or
+     * `<grant-uri-permission>` is rejected (PROVIDER_URI_GRANT) until those are modelled.
      * Accessibility and device admin are rejected even when not exported. A permission, action or
      * meta-data name that is a reference (or, packaged, not a literal string) fails closed.
      */
@@ -271,11 +272,22 @@ class ManifestHygieneChecker(
                 if (privileged) {
                     out += Violation(Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, id)
                 } else if ((key != null || boundAction != null) && !allowed) {
+                    val entry = if (read.first == write.first) "AllowedComponent(id, permission)"
+                    else "AllowedComponent($id, ${read.first}, ${write.first})"
                     val what = if (key != null) describe(read, write) else "permission=none (system-binding action $boundAction)"
                     out += Violation(
                         Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED,
-                        "$id $what; add a reviewed AllowedComponent(id, permission) to ALLOWED_COMPONENTS",
+                        "$id $what; add a reviewed $entry to ALLOWED_COMPONENTS",
                     )
+                }
+                if (tag == "provider") {
+                    val grant = el.getAttributeNodeNS(ANDROID_NS, "grantUriPermissions")
+                    if (grant != null && flag(el, ANDROID_NS, "grantUriPermissions")?.trim()?.lowercase() != "false") {
+                        out += Violation(Rule.PROVIDER_URI_GRANT, "$id android:grantUriPermissions (${grant.value})")
+                    }
+                    for (child in listOf("path-permission", "grant-uri-permission")) {
+                        if (children(el, child).isNotEmpty()) out += Violation(Rule.PROVIDER_URI_GRANT, "$id <$child>")
+                    }
                 }
                 if (isExported(el, tag) && !allowed) {
                     out += Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, id)
@@ -506,6 +518,8 @@ class ManifestHygieneChecker(
         val EXPECTED_IDS: Map<String, Long> = mapOf(
             "name" to 0x01010003L,
             "permission" to 0x01010006L,
+            "readPermission" to 0x01010007L,
+            "writePermission" to 0x01010008L,
             "exported" to 0x01010010L,
             "sharedUserId" to 0x0101000bL,
             "sharedUserMaxSdkVersion" to 0x0101064dL,
