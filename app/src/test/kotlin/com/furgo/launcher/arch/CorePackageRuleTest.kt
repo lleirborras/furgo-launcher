@@ -1214,7 +1214,7 @@ class CorePackageRuleTest {
         val chain = "Lp0/" + (1..30_000).joinToString("/") { "s$it" } + ";"
         val started = System.nanoTime()
         assertEquals(listOf(chain.substring(1, chain.length - 1)), CorePackageRule.signatureTypes(chain))
-        val deep = "L" + "a/B<".repeat(30_000) + "Lx/Y;" + ">".repeat(30_000) + ";"
+        val deep = "La/B<".repeat(30_000) + "Lx/Y;" + ">;".repeat(30_000)
         assertEquals(null, CorePackageRule.signatureTypes(deep))
         val inner = "La/B" + "<TT;>.I".repeat(30_000) + ";"
         assertEquals(null, CorePackageRule.signatureTypes(inner))
@@ -1224,14 +1224,14 @@ class CorePackageRuleTest {
     }
 
     /** A core class file that holds nothing but a `Signature` attribute with [signature], written by hand (javac never writes the hostile ones). */
-    private fun classWithSignature(signature: String, name: String = "com/furgo/launcher/core/x/Hand"): File {
+    private fun classWithSignature(signature: String, name: String = "com/furgo/launcher/core/x/Hand", superName: String = "java/lang/Object"): File {
         val dir = File(tmp, "hand${compiles++}")
         val file = File(dir, "$name.class").also { it.parentFile!!.mkdirs() }
         java.io.DataOutputStream(file.outputStream()).use { o ->
             o.writeInt(0xCAFEBABE.toInt()); o.writeShort(0); o.writeShort(52); o.writeShort(7)
             o.writeByte(1); o.writeUTF(name)
             o.writeByte(7); o.writeShort(1)
-            o.writeByte(1); o.writeUTF("java/lang/Object")
+            o.writeByte(1); o.writeUTF(superName)
             o.writeByte(7); o.writeShort(3)
             o.writeByte(1); o.writeUTF("Signature")
             o.writeByte(1); o.writeUTF(signature)
@@ -1267,6 +1267,57 @@ class CorePackageRuleTest {
         }
         // Real descriptors keep reading: `$` and `/` are ordinary.
         assertTrue(handHits("Lcom/furgo/launcher/core/x/Hand\$In;").none { it.detail.contains(unreadable) })
+    }
+
+    @Test fun signatureCapsHoldAtTheExactBoundary() {
+        // Inner classes: 64 ok, 65 not; the names cap (10,000) is far away, so the inner cap is what fires.
+        assertEquals(65, CorePackageRule.signatureTypes("La/B" + ".I".repeat(64) + ";")!!.size)
+        assertEquals(null, CorePackageRule.signatureTypes("La/B" + ".I".repeat(65) + ";"))
+        assertEquals(null, CorePackageRule.signatureTypes("La/B" + ".I".repeat(100) + ";"))
+        // Nesting: 64 reference types deep (63 wrappers and the leaf) ok, 65 not.
+        assertEquals(63 + 1, CorePackageRule.signatureTypes("La/B<".repeat(63) + "Lx/Y;" + ">;".repeat(63))!!.size)
+        assertEquals(null, CorePackageRule.signatureTypes("La/B<".repeat(64) + "Lx/Y;" + ">;".repeat(64)))
+    }
+
+    @Test fun descriptorNameWithDotAngleBracketOrColonIsUnreadableEvenUnderCore() {
+        for (sig in listOf("Lcom/furgo/launcher/core/x.;", "Lcom/furgo/launcher/core/x<Y;", "Lcom/furgo/launcher/core/x>Y;", "Lcom/furgo/launcher/core/x:Y;")) {
+            val hits = handHits(sig)
+            assertTrue("$sig: ${hits.joinToString("\n") { it.toString().take(200) }}", hits.any { it.detail.contains(unreadable) })
+        }
+    }
+
+    @Test fun plainClassNameThatBreaksTheClassNameRuleIsUnreadable() {
+        for (bad in listOf("com/furgo/launcher/core/x.Y", "com/furgo/launcher/core/x<Y", "com/furgo/launcher/core/x>Y", "com/furgo/launcher/core/x:Y", "com/furgo/launcher/core/x Y", "com/furgo/launcher/core/x(Y", "com/furgo/launcher/core//Y", "/zz/Y", "zz/Y/")) {
+            val hits = scan(listOf(classWithSignature("Lx/Y;", superName = bad), libJar)).violations
+            assertTrue("$bad: ${hits.joinToString("\n") { it.toString().take(200) }}", hits.any { it.detail.contains(unreadable) })
+        }
+        val ok = scan(listOf(classWithSignature("Lx/Y;", superName = "java/lang/Object"), libJar)).violations
+        assertTrue(ok.none { it.detail.contains(unreadable) })
+    }
+
+    @Test fun platformNameAfterAnyLIsFoundWhateverFollowsTheRun() {
+        val expected = mapOf(
+            "xLandroid/os/Build.VERSION;" to "android/os/Build", "xLandroid/os/Build;" to "android/os/Build", "xLandroid/os/Build<" to "android/os/Build",
+            "[ILandroid/os/Bundle;" to "android/os/Bundle", "!Landroid/os/Build\$Inner.X;" to "android/os/Build\$Inner",
+        )
+        for ((s, name) in expected) assertEquals(s, listOf(name), CorePackageRule.platformAnywhere(s))
+        assertEquals(emptyList<String>(), CorePackageRule.platformAnywhere("xLandroid/os/Build"))
+        assertEquals(emptyList<String>(), CorePackageRule.platformAnywhere("Landroid/;"))
+        val hits = hitsOf(coreJava("Dot", "public class Dot { String s = \"xLandroid/os/Build.VERSION;\"; }"))
+        assertTrue(hits.joinToString("\n"), hits.any { it.where.endsWith("core/x/Dot.class") && it.detail.contains("android/os/Build") })
+    }
+
+    @Test fun hostileFreeTextWithManyPlatformPrefixesStaysLinear() {
+        val started = System.nanoTime()
+        // One long run with a platform prefix at every L and no terminator: a pattern that restarts at each L reads the rest of the run every time.
+        assertEquals(emptyList<String>(), CorePackageRule.platformAnywhere("Landroid/".repeat(60_000) + "!"))
+        assertEquals(1, CorePackageRule.platformAnywhere("Landroid/".repeat(60_000) + ";").size)
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", (System.nanoTime() - started) < 10_000_000_000L)
+        // The same on the scan path, as a 63k-character string constant (the class-file limit is 65,535 bytes).
+        val scanStarted = System.nanoTime()
+        val hits = hitsOf(coreJava("Quad", "public class Quad { String s = \"" + "Landroid/".repeat(7_000) + "!\"; }"))
+        assertTrue(hits.joinToString("\n") { it.toString().take(200) }, hits.none { it.detail.contains("Landroid") })
+        assertTrue("took ${(System.nanoTime() - scanStarted) / 1_000_000} ms", (System.nanoTime() - scanStarted) < 10_000_000_000L)
     }
 
     @Test fun followedDependencyWithASignaturePastTheCapIsReported() {

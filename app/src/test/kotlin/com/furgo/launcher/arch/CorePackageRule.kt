@@ -750,7 +750,7 @@ object CorePackageRule {
             val out = mutableListOf<String>()
             for (idx in cf.classRefs) {
                 val name = cf.utf8[idx] ?: continue
-                if (name.startsWith("[")) out += structuralTypes(name, problems) else out += name
+                out += classRefTypes(name, problems)
             }
             for (idx in cf.descriptors) cf.utf8[idx]?.let { out += structuralTypes(it, problems) }
             return out
@@ -810,7 +810,7 @@ object CorePackageRule {
                 if (s != null && idx !in structural) {
                     val read = readSignature(s)
                     // A string that is not a well-formed signature may hide a name right after a primitive (`[ILandroid/os/Bundle;`), where the anchored pattern cannot match.
-                    val unread = if (read.ok) emptyList() else PLATFORM_ANYWHERE.findAll(s).map { it.groupValues[1] }.toList()
+                    val unread = if (read.ok) emptyList() else platformAnywhere(s)
                     (looseTypes(s) + read.names + unread).forEach { name ->
                         if (name.startsWith("android/") || name.startsWith("androidx/")) found += "Android type $name"
                         else if (PLATFORM_PATHS.any { name.startsWith(it) }) found += "platform type $name"
@@ -828,8 +828,7 @@ object CorePackageRule {
             val found = linkedSetOf<String>()
             for (idx in cf.classRefs) {
                 val name = cf.utf8[idx] ?: continue
-                if (name.startsWith("[")) structuralTypes(name, found).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } }
-                else forbidden(name, extraAllowed)?.let { found += it }
+                classRefTypes(name, found).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } }
             }
             for (idx in cf.descriptors) {
                 cf.utf8[idx]?.let { s -> structuralTypes(s, found).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } } }
@@ -839,9 +838,33 @@ object CorePackageRule {
         }
     }
 
-    private val PLATFORM_ANYWHERE = Regex(
-        """L((?:androidx|android|dalvik|com/android|org/json|org/xmlpull|org/apache/http|javax/microedition|kotlinx/coroutines/android)/[\w$/]++)[;<]""",
+    private val PLATFORM_ANYWHERE_PREFIX = java.util.regex.Pattern.compile(
+        "L(?:androidx|android|dalvik|com/android|org/json|org/xmlpull|org/apache/http|javax/microedition|kotlinx/coroutines/android)/",
     )
+
+    private fun isRunChar(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '$' || c == '/'
+
+    /**
+     * Platform names after any `L`, even right after another word character (`[ILandroid/os/Bundle;`, `xLandroid/os/Build.VERSION;`),
+     * ended by `;`, `<` or `.` (the inner-class form). Each `[\w$/]` run is scanned once, so hostile text stays linear: a pattern
+     * that restarts at every `L` inside one long run is quadratic.
+     */
+    internal fun platformAnywhere(s: String): List<String> {
+        val out = mutableListOf<String>()
+        val m = PLATFORM_ANYWHERE_PREFIX.matcher(s)
+        var i = 0
+        while (i < s.length) {
+            if (!isRunChar(s[i])) { i++; continue }
+            var j = i
+            while (j < s.length && isRunChar(s[j])) j++
+            if (j < s.length && s[j] in ";<.") {
+                m.region(i, j)
+                if (m.find() && m.end() < j) out += s.substring(m.start() + 1, j)
+            }
+            i = j
+        }
+        return out
+    }
     private val FALLBACK_LOOSE = Regex("""(?<![\w/$])L([a-z_][\w$]*+/[\w$/]++)[;<]""")
     private val FALLBACK_STRUCTURAL = Regex("""(?<![\w/$])L([\w$/]++)[;<]""")
 
@@ -975,6 +998,13 @@ object CorePackageRule {
         val read = readSignature(s)
         if (!read.ok) problems += "$UNREADABLE: ${s.take(60)}"
         return (read.names + FALLBACK_STRUCTURAL.findAll(s).map { it.groupValues[1] }).distinct()
+    }
+
+    /** The types of a `CONSTANT_Class` name: an array form is structural; a plain name that breaks the class-name rule is unreadable (the JVM never resolves it) and is still checked by name. */
+    private fun classRefTypes(name: String, problems: MutableCollection<String>): List<String> {
+        if (name.startsWith("[")) return structuralTypes(name, problems)
+        if (!validClassName(name)) problems += "$UNREADABLE: ${name.take(60)}"
+        return listOf(name)
     }
 
     private const val UNREADABLE = "signature too large or malformed to read"
