@@ -1,5 +1,6 @@
 package com.furgo.launcher.core.state.format
 
+import com.furgo.launcher.core.common.u
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -39,6 +40,7 @@ class ClockFormatTest {
         assertEquals("23:59", time(ruRu, HourCycle.H24, 23, 59))
     }
 
+    /** JVM only: pins CLDR text from JDK 21; Android ICU may differ (T-083 checks the reference unit). */
     @Test
     fun ruRu12Hour() {
         assertEquals("12:05 AM", time(ruRu, HourCycle.H12, 0, 5))
@@ -48,9 +50,16 @@ class ClockFormatTest {
 
     @Test
     fun launcherOverrideBeatsSystemSetting() {
-        assertEquals("11:59 PM", time(enUs, HourCycle.H24, 23, 59, override = HourCycle.H12))
-        assertEquals("23:59", time(enUs, HourCycle.H12, 23, 59, override = HourCycle.H24))
-        assertEquals(HourCycle.H12, ClockFormat(enUs, HourCycle.H24, HourCycle.H12).hourCycle)
+        val times = listOf(0 to 5, 12 to 0, 23 to 59)
+        val h12 = listOf("12:05 AM", "12:00 PM", "11:59 PM")
+        val h24 = listOf("00:05", "12:00", "23:59")
+        for (locale in listOf(enUs, ruRu)) {
+            times.forEachIndexed { i, (h, m) ->
+                assertEquals("$locale $h:$m", h12[i], time(locale, HourCycle.H24, h, m, override = HourCycle.H12))
+                assertEquals("$locale $h:$m", h24[i], time(locale, HourCycle.H12, h, m, override = HourCycle.H24))
+            }
+            assertEquals(HourCycle.H12, ClockFormat(locale, HourCycle.H24, HourCycle.H12).hourCycle)
+        }
     }
 
     @Test
@@ -68,10 +77,11 @@ class ClockFormatTest {
         assertTrue(names.none { it.contains("sec") })
     }
 
+    /** The ru-RU date is JVM only: CLDR text from JDK 21 (narrow no-break space before the year marker). */
     @Test
     fun dateOrderFollowsLocale() {
         val at = millis(10, 0)
         assertEquals("Dec 1, 2026", ClockFormat(enUs, HourCycle.H24).format(at, ZoneOffset.UTC).date)
-        assertTrue(ClockFormat(ruRu, HourCycle.H24).format(at, ZoneOffset.UTC).date.startsWith("1 "))
+        assertEquals("1 " + u(0x434, 0x435, 0x43A) + ". 2026" + u(0x202F, 0x433) + ".", ClockFormat(ruRu, HourCycle.H24).format(at, ZoneOffset.UTC).date)
     }
 }

@@ -14,6 +14,9 @@ data class ClockText(val time: String, val date: String)
 /**
  * Formats the home clock and date. [systemHourCycle] is the platform 12 or 24 hour setting;
  * [launcherOverride], when set, wins over it. Date order comes from [locale].
+ *
+ * Known limit: the time patterns "HH:mm" and "h:mm a" are fixed, so the locale time separator and the
+ * AM/PM position are not applied (ko, zh and ja put the marker first). Digits and marker text still follow [locale].
  */
 class ClockFormat(
     private val locale: Locale,
