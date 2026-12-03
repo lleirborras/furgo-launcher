@@ -233,12 +233,22 @@ class UnitSummaryTest {
     // REQ-CORE-046
     @Test
     fun everyInvisibleMarkIsIgnoredWhenComparingNames() {
-        val invisible = listOf(0x034F, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0xFE00, 0xFE0F, 0xE0100, 0xE01EF)
+        val invisible = listOf(0x034F, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0x16FE4, 0x1D159, 0xFFFC, 0xFE00, 0xFE0F, 0xE0100, 0xE01EF)
         for (cp in invisible) {
             assertEquals("U+" + cp.toString(16), null, pluginLabel(media.id + u(cp)))
             assertEquals("U+" + cp.toString(16), null, pluginLabel(media.id.take(2) + u(cp) + media.id.drop(2)))
         }
         assertEquals(null, pluginLabel(u(0xFF4D, 0xFF45, 0xFF44, 0xFF49, 0xFF41, 0xFF0E) + media.id.substringAfter('.')))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun spaceSeparatorsInsideALauncherIdDoNotDefeatTheNameChecks() {
+        for (cp in listOf(0x200A, 0x2009, 0x00A0, 0x205F, 0x3000)) {
+            assertEquals("U+" + cp.toString(16), null, pluginLabel(media.id.take(5) + u(cp) + media.id.drop(5)))
+            assertEquals("U+" + cp.toString(16), null, pluginLabel(media.id + u(cp)))
+        }
+        assertEquals(FeatureLabel.Plugin("Media player", pluginFeature.id), pluginLabel("Media player"))
     }
 
     // REQ-CORE-046
