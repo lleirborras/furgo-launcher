@@ -36,6 +36,12 @@ enum class Rule {
     OVERLAYABLE_RESOURCE,
     MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE,
     MANIFEST_ATTRIBUTE_ID_MISMATCH,
+    PERMISSION_NOT_ALLOWED,
+    PERMISSION_NAME_NOT_LITERAL,
+    EXPORTED_COMPONENT_NOT_ALLOWED,
+    ACCESSIBILITY_OR_DEVICE_ADMIN,
+    NETWORK_CONFIG_DEBUG_RESOURCE,
+    CERTIFICATE_TRANSPARENCY_DISABLED,
 }
 
 data class Violation(val rule: Rule, val detail: String)
@@ -76,7 +82,7 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
     private fun checkRoot(root: Element, release: Boolean, out: MutableList<Violation>, packaged: Boolean): Set<String>? {
         checkManifestNamespaces(root, packaged, out)
         if (packaged) checkAttributeIds(root, out)
-        checkPermissions(root, out)
+        checkPermissions(root, packaged, out)
         val app = children(root, "application").singleOrNull()
         if (app == null) {
             out += Violation(Rule.ALLOW_BACKUP, "no <application> element")
@@ -94,9 +100,11 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
         if (release && app.hasAttributeNS(ANDROID_NS, "debuggable") && flag(app, ANDROID_NS, "debuggable") != "false") {
             out += Violation(Rule.DEBUGGABLE_RELEASE, "release manifest sets android:debuggable=${flag(app, ANDROID_NS, "debuggable")}")
         }
+        checkComponents(app, out)
         val names = mutableSetOf<String>()
         resolve(app, "networkSecurityConfig", Rule.NETWORK_CONFIG_MISSING, names, out)
             .forEach { expectRoot(it, "network-security-config", out); checkNetwork(it, out) }
+        for (name in names.toList()) checkDebugCompanion(name, out)
         resolve(app, "dataExtractionRules", Rule.BACKUP_FILE_MISSING, names, out)
             .forEach { expectRoot(it, "data-extraction-rules", out); checkExtraction(it, out) }
         resolve(app, "fullBackupContent", Rule.BACKUP_FILE_MISSING, names, out)
@@ -152,18 +160,76 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
         }
     }
 
-    private fun checkPermissions(root: Element, out: MutableList<Violation>) {
-        val names = children(root, "uses-permission") + children(root, "uses-permission-sdk-23")
-        for (name in names.mapNotNull { attr(it, "name") }) {
+    /**
+     * Every permission must be in [ALLOWED_PERMISSIONS] (architecture section 13), whichever library
+     * merged it in. The named denylist rules stay for a precise message. In the packaged layer the
+     * name must be a literal string: the platform drops a reference value, so the checked and the
+     * shipped permission would differ.
+     */
+    private fun checkPermissions(root: Element, packaged: Boolean, out: MutableList<Violation>) {
+        for (el in PERMISSION_TAGS.flatMap { children(root, it) }) {
+            val node = el.getAttributeNodeNS(ANDROID_NS, "name")
+            val name = node?.value?.takeIf { it.isNotEmpty() }
+            if (node == null || name == null) {
+                out += Violation(Rule.PERMISSION_NOT_ALLOWED, "<${local(el)}> has no android:name")
+                continue
+            }
+            if (packaged && node.getUserData(STRING_ONLY) != true) {
+                out += Violation(Rule.PERMISSION_NAME_NOT_LITERAL, "<${local(el)}> android:name is not a literal string ($name)")
+                continue
+            }
             val rule = when {
                 name == "android.permission.RECORD_AUDIO" -> Rule.RECORD_AUDIO
                 name == "android.permission.SYSTEM_ALERT_WINDOW" -> Rule.SYSTEM_ALERT_WINDOW
                 name == "android.permission.RECEIVE_BOOT_COMPLETED" -> Rule.RECEIVE_BOOT_COMPLETED
                 name == "android.permission.QUERY_ALL_PACKAGES" -> Rule.QUERY_ALL_PACKAGES
                 name.startsWith("android.permission.FOREGROUND_SERVICE") -> Rule.FOREGROUND_SERVICE
+                name !in ALLOWED_PERMISSIONS -> Rule.PERMISSION_NOT_ALLOWED
                 else -> null
             }
             if (rule != null) out += Violation(rule, name)
+        }
+    }
+
+    /**
+     * A component is exported when `android:exported` is true, when it is absent on a component
+     * with an intent filter, or when its value cannot be read as a boolean (fail closed). Each
+     * exported component must be in [ALLOWED_EXPORTED] (architecture section 13). Accessibility and
+     * device admin bindings are rejected even when not exported.
+     */
+    private fun checkComponents(app: Element, out: MutableList<Violation>) {
+        for (tag in COMPONENT_TAGS) {
+            for (el in children(app, tag)) {
+                val name = attr(el, "name")
+                val id = "$tag:${name ?: "(no android:name)"}"
+                if (attr(el, "permission") in PRIVILEGED_BINDINGS ||
+                    descendants(el).any { local(it) == "action" && attr(it, "name") in PRIVILEGED_ACTIONS }
+                ) {
+                    out += Violation(Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, id)
+                }
+                if (isExported(el, tag) && (name == null || id !in ALLOWED_EXPORTED)) {
+                    out += Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, id)
+                }
+            }
+        }
+    }
+
+    private fun isExported(el: Element, tag: String): Boolean {
+        val raw = flag(el, ANDROID_NS, "exported")
+        return when (raw?.trim()?.lowercase()) {
+            "true" -> true
+            "false" -> false
+            null -> el.hasAttributeNS(ANDROID_NS, "exported") ||
+                (tag != "provider" && children(el, "intent-filter").isNotEmpty())
+            else -> true
+        }
+    }
+
+    /** The platform loads `<config>_debug.xml` for a debuggable app when the main config has no debug-overrides. */
+    private fun checkDebugCompanion(configName: String, out: MutableList<Violation>) {
+        val companion = "${configName}_debug"
+        if (resources.resolve("@xml/$companion", mutableListOf()) != null) {
+            out += Violation(Rule.NETWORK_CONFIG_DEBUG_RESOURCE, "@xml/$companion exists next to @xml/$configName")
         }
     }
 
@@ -259,6 +325,9 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
                 flag(el, null, "cleartextTrafficPermitted") != "false"
             ) {
                 out += Violation(Rule.CLEARTEXT_CONFIG, "<${local(el)}> cleartextTrafficPermitted is not false")
+            }
+            if (local(el) == "certificateTransparency" && !insideDebugOverrides(el) && flag(el, null, "enabled") != "true") {
+                out += Violation(Rule.CERTIFICATE_TRANSPARENCY_DISABLED, "certificateTransparency enabled is ${flag(el, null, "enabled")}")
             }
             if (local(el) == "certificates" && !insideDebugOverrides(el)) {
                 val src = plain(el, "src")
@@ -361,6 +430,21 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
             "root", "file", "database", "sharedpref", "external",
             "device_root", "device_file", "device_database", "device_sharedpref",
         )
+        val PERMISSION_TAGS = listOf("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m")
+
+        /** Architecture section 13. INTERNET and REQUEST_INSTALL_PACKAGES wait for ADR-0014 to be accepted. */
+        val ALLOWED_PERMISSIONS = setOf(
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.BIND_APPWIDGET",
+            "android.permission.WRITE_SETTINGS",
+        )
+        val COMPONENT_TAGS = listOf("activity", "activity-alias", "service", "receiver", "provider")
+
+        /** `tag:android:name` of each component architecture section 13 lets be exported; none exists yet. */
+        val ALLOWED_EXPORTED: Set<String> = emptySet()
+        val PRIVILEGED_BINDINGS = setOf("android.permission.BIND_ACCESSIBILITY_SERVICE", "android.permission.BIND_DEVICE_ADMIN")
+        val PRIVILEGED_ACTIONS = setOf("android.accessibilityservice.AccessibilityService", "android.app.action.DEVICE_ADMIN_ENABLED")
         val NOT_SHIPPED = setOf("test", "androidTest")
     }
 }

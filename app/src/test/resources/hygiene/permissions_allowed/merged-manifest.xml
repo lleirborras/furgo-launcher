@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.furgo.launcher">
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission-sdk-23 android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission-sdk-m android:name="android.permission.BIND_APPWIDGET" />
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:usesCleartextTraffic="false">
+        <activity android:name="com.furgo.launcher.Inner" android:exported="false" />
+        <service android:name="com.furgo.launcher.Svc" android:exported="false">
+            <intent-filter><action android:name="com.furgo.launcher.INTERNAL" /></intent-filter>
+        </service>
+        <receiver android:name="com.furgo.launcher.Rcv" />
+        <provider android:name="com.furgo.launcher.Prov" android:authorities="com.furgo.launcher.prov" />
+    </application>
+</manifest>
