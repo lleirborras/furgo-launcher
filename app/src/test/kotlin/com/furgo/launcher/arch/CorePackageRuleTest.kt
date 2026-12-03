@@ -1287,12 +1287,25 @@ class CorePackageRuleTest {
     }
 
     @Test fun plainClassNameThatBreaksTheClassNameRuleIsUnreadable() {
-        for (bad in listOf("com/furgo/launcher/core/x.Y", "com/furgo/launcher/core/x<Y", "com/furgo/launcher/core/x>Y", "com/furgo/launcher/core/x:Y", "com/furgo/launcher/core/x Y", "com/furgo/launcher/core/x(Y", "com/furgo/launcher/core//Y", "/zz/Y", "zz/Y/")) {
+        for (bad in listOf("com/furgo/launcher/core/x.Y", "com/furgo/launcher/core/x<Y", "com/furgo/launcher/core/x>Y", "com/furgo/launcher/core/x:Y", "com/furgo/launcher/core/x;Y", "com/furgo/launcher/core/x[Y", "com/furgo/launcher/core//Y", "/zz/Y", "zz/Y/")) {
             val hits = scan(listOf(classWithSignature("Lx/Y;", superName = bad), libJar)).violations
             assertTrue("$bad: ${hits.joinToString("\n") { it.toString().take(200) }}", hits.any { it.detail.contains(unreadable) })
         }
         val ok = scan(listOf(classWithSignature("Lx/Y;", superName = "java/lang/Object"), libJar)).violations
         assertTrue(ok.none { it.detail.contains(unreadable) })
+    }
+
+    @Test fun plainClassNameWithASpaceOrParenthesisIsLegalAndNotUnreadable() {
+        // Kotlin names the classes of a backticked function after it: `UnitCheckPerfTest$api 30 fills every field$o$1`.
+        for (ok in listOf("com/furgo/launcher/core/x/A b\$1", "com/furgo/launcher/core/x/A(b)\$o\$1", "com/furgo/launcher/core/x/T\$api 30 fills every field\$o\$1")) {
+            val hits = scan(listOf(classWithSignature("Lx/Y;", superName = ok), libJar)).violations
+            assertTrue("$ok: ${hits.joinToString("\n") { it.toString().take(200) }}", hits.none { it.detail.contains(unreadable) })
+        }
+    }
+
+    @Test fun anonymousInnerClassNameIsNotUnreadable() {
+        val hits = hitsOf(coreJava("Bt", "public class Bt { Runnable r = new Runnable() { public void run() { } }; }"))
+        assertTrue(hits.joinToString("\n"), hits.none { it.detail.contains(unreadable) })
     }
 
     @Test fun platformNameAfterAnyLIsFoundWhateverFollowsTheRun() {
@@ -1313,6 +1326,12 @@ class CorePackageRuleTest {
         assertEquals(emptyList<String>(), CorePackageRule.platformAnywhere("Landroid/".repeat(60_000) + "!"))
         assertEquals(1, CorePackageRule.platformAnywhere("Landroid/".repeat(60_000) + ";").size)
         assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", (System.nanoTime() - started) < 10_000_000_000L)
+        // Runs with nothing to match: the scanner must not search each one again and again.
+        val noMatch = System.nanoTime()
+        assertEquals(emptyList<String>(), CorePackageRule.platformAnywhere("L".repeat(2_000_000) + ";"))
+        assertEquals(emptyList<String>(), CorePackageRule.platformAnywhere("Landroi".repeat(300_000) + ";"))
+        assertTrue("took ${(System.nanoTime() - noMatch) / 1_000_000} ms", (System.nanoTime() - noMatch) < 5_000_000_000L)
+        // Smoke check only (the old pattern needs about 2 s here): the regression test is the direct 540k-character call above.
         // The same on the scan path, as a 63k-character string constant (the class-file limit is 65,535 bytes).
         val scanStarted = System.nanoTime()
         val hits = hitsOf(coreJava("Quad", "public class Quad { String s = \"" + "Landroid/".repeat(7_000) + "!\"; }"))

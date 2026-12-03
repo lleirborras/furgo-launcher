@@ -1000,10 +1000,17 @@ object CorePackageRule {
         return (read.names + FALLBACK_STRUCTURAL.findAll(s).map { it.groupValues[1] }).distinct()
     }
 
-    /** The types of a `CONSTANT_Class` name: an array form is structural; a plain name that breaks the class-name rule is unreadable (the JVM never resolves it) and is still checked by name. */
+    /**
+     * A plain `CONSTANT_Class` name: JVMS 4.2.1 forbids `. ; [` and `/` in the wrong place (leading, trailing or doubled); space and `(` are legal
+     * (Kotlin names the classes of a backticked function after it). `<`, `>` and `:` are rejected as well: neither compiler writes them.
+     */
+    private fun validPlainClassName(name: String): Boolean =
+        name.isNotEmpty() && name.none { it in ".;[<>:" } && !name.startsWith("/") && !name.endsWith("/") && !name.contains("//")
+
+    /** The types of a `CONSTANT_Class` name: an array form is structural; a plain name that breaks [validPlainClassName] is unreadable and is still checked by name. */
     private fun classRefTypes(name: String, problems: MutableCollection<String>): List<String> {
         if (name.startsWith("[")) return structuralTypes(name, problems)
-        if (!validClassName(name)) problems += "$UNREADABLE: ${name.take(60)}"
+        if (!validPlainClassName(name)) problems += "$UNREADABLE: ${name.take(60)}"
         return listOf(name)
     }
 
