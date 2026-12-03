@@ -43,6 +43,25 @@ import java.util.zip.ZipFile
  * `INVISIBLE_` suppressions are flagged in EVERY non-test source, in code, in simple, raw and escaped string values. A
  * local named `android` used as a receiver is reported too; rename it.
  *
+ * Followed dependency classes get the same string-constant checks as core classes, best effort (a string that is a whole platform class
+ * name, a platform-prefixed type name or a signature that names one in any other Utf8 text such as a local-variable table or an
+ * `AnnotationDefault`). There is no exemption. The classes of the `kotlin-stdlib` component are trusted and not read, so their own
+ * `"android.os.Build$VERSION"` probe is not seen. kotlinx-coroutines-core 1.10.2 would trip this check on two probes in
+ * `FastServiceLoader`/`FastServiceLoaderKt` if it ever became a dependency that core reaches (a known future false positive: the owner
+ * decides then). Generic signatures are read token by token (identifiers, nesting depth, inner-class chain and name count are capped). A structural
+ * descriptor or signature that the tokeniser rejects is a violation (a compiler never writes one, and the pattern misses a name after a
+ * primitive); free text keeps the names read before it broke, plus the pattern. The patterns are non-recursive, so a 64k-character chain cannot overflow the stack. A name after a primitive array in a
+ * type argument (`Ljava/util/Map<[ILx/Y;>;`) is seen. In free text that is not a well-formed signature, a platform-prefixed name is also
+ * looked for anywhere after an `L`, so a cap or a stray character cannot hide it.
+ *
+ * Result binding, `CorePackageRuleTest` prints `coreguard-stamp=<sha256>` (an `@AfterClass`) into its result XML. The hash covers the
+ * `coreguard.*` values (paths), the content of the list files they name (paths) and the hashes of the rule and test sources
+ * ([runStamp]); it does NOT cover the bytes of the scanned classes, jars or sources (those rely on Gradle's input snapshots and its
+ * up-to-date checks). `verifyCoreGuardResults` computes the same value from the arguments of the unit-test task and fails on a
+ * missing, extra or different stamp, and, when `CI` or `GITHUB_ACTIONS` is set, on a task restored FROM-CACHE (the build script also
+ * makes the guard's unit-test tasks non-cacheable there). A stale result or one from other inputs fails; a hand-written one that
+ * runs the same algorithm does not (the stamp is not a secret).
+ *
  * Class scan, in each classpath entry every class under `com/furgo/launcher/core/` and, in directories, every class whose
  * `kotlin.Metadata` `pn` names a core package (a `JvmPackageName` relocation, itself a violation). Class references,
  * descriptors and Signature, annotation and parameter-annotation entries get the full rules; every other Utf8 constant
@@ -62,8 +81,8 @@ import java.util.zip.ZipFile
  * is seen only through class references; the module's classes inside a jar (the debug unit-test classpath holds the main
  * classes as `classes.jar`) are scanned as a dependency, not recognised as first-party, so the variant scans (directories)
  * are the authority; `INVISIBLE_` written so that the text never appears (a name built at run time by a plugin) is not
- * seen in source, the relocation check on `pn` is the backstop; Type annotations are not read; a dependency class's own
- * string constants are not checked; every class that core reaches through a dependency is followed whatever its package and checked for the named platform
+ * seen in source, the relocation check on `pn` is the backstop; Type annotations are not read as types (their Utf8 text only gets the platform
+ * deny); service files (`META-INF/services`) are not read; every class that core reaches through a dependency is followed whatever its package and checked for the named platform
  * packages, and one found nowhere fails (so a bridge chain is caught), but a dependency class that merely uses a non-allowed package
  * that is itself clean is not a violation; classes from other first-party modules (`:vehicle-obd`, `:plugin-sdk`) arrive
  * as jars and are treated as dependencies, so a `kotlinx.*` bridge class there is not caught as first-party.
@@ -109,6 +128,33 @@ object CorePackageRule {
         requireNotNull(System.getProperty("coreguard.testClasses")) { "coreguard.testClasses not set by Gradle" }
             .split(File.pathSeparator).filter { it.isNotEmpty() }.map(::File),
     )
+
+    /** Prefix of the line that the guard test prints into its result XML; `verifyCoreGuardResults` in `app/build.gradle.kts` computes the same value. */
+    const val STAMP_PREFIX = "coreguard-stamp="
+
+    /**
+     * Binds a result XML to the run that wrote it: SHA-256 (hex) of the sorted `coreguard.*` system properties of this JVM (the
+     * module directory replaced by `<module>`), the content of the list files that the `.jars`, `.stdlib` and `.sources`
+     * properties name, and the hashes of the rule and test sources. It does not cover the bytes of the scanned classes, jars or sources. A result
+     * file from another input set (stale, from a different classpath, or hand-written without the build script's algorithm)
+     * does not carry the value the verifier computes. It is not a secret: whoever can run the build script's algorithm can forge it.
+     */
+    fun runStamp(props: Map<String, String> = System.getProperties().stringPropertyNames().associateWith { System.getProperty(it)!! }): String {
+        val module = requireNotNull(props["coreguard.moduleDir"]) { "coreguard.moduleDir not set by Gradle" }
+        fun norm(v: String) = v.replace(module, "<module>")
+        fun sha(text: String) = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+        val arch = "src/test/kotlin/com/furgo/launcher/arch"
+        val text = buildString {
+            for (key in props.keys.filter { it.startsWith("coreguard.") }.sorted()) {
+                append(key).append('=').append(norm(props.getValue(key))).append('\n')
+                if (key.endsWith(".jars") || key.endsWith(".stdlib") || key.endsWith(".sources")) {
+                    append(key).append(".content=").append(norm(File(props.getValue(key)).readText())).append('\n')
+                }
+            }
+            for (f in listOf("CorePackageRule.kt", "CorePackageRuleTest.kt")) append(f).append('=').append(sha(File(module, "$arch/$f").readText())).append('\n')
+        }
+        return sha(text)
+    }
 
     private fun variantLists(suffix: String): Map<String, List<File>> =
         System.getProperties().stringPropertyNames().filter { it.startsWith("coreguard.variant.") && it.endsWith(suffix) }
@@ -676,10 +722,11 @@ object CorePackageRule {
                 else readCapped(zip(origin).let { it.getInputStream(it.getEntry("$name.class")) }, name)
                 val cf = parse(name, bytes)
                 val found = linkedSetOf<String>()
-                for (ref in references(cf)) {
+                for (ref in references(cf, found)) {
                     PLATFORM_PATHS.firstOrNull { ref.startsWith(it) }?.let { found += "platform type $ref" }
                     resolveClass(ref)?.let { found += it }
                 }
+                found += constantHits(cf)
                 found.forEach { violations += Violation("$name (${origin.name})", 0, "dependency of core references $it") }
             }
             return Report(violations, scanned)
@@ -699,13 +746,13 @@ object CorePackageRule {
         }
 
         /** Every type that [cf] names in a class reference or a descriptor or signature, not in a plain string constant. */
-        private fun references(cf: ClassFile): List<String> {
+        private fun references(cf: ClassFile, problems: MutableCollection<String>): List<String> {
             val out = mutableListOf<String>()
             for (idx in cf.classRefs) {
                 val name = cf.utf8[idx] ?: continue
-                if (name.startsWith("[")) out += structuralTypes(name) else out += name
+                if (name.startsWith("[")) out += structuralTypes(name, problems) else out += name
             }
-            for (idx in cf.descriptors) cf.utf8[idx]?.let { out += structuralTypes(it) }
+            for (idx in cf.descriptors) cf.utf8[idx]?.let { out += structuralTypes(it, problems) }
             return out
         }
 
@@ -751,23 +798,20 @@ object CorePackageRule {
             else -> "type outside core $name"
         }
 
-        private fun check(entry: String, cf: ClassFile, extraAllowed: List<String>): List<Violation> {
+        /**
+         * Everything that is not a type reference (string constants, annotation values, names, local-variable tables, `AnnotationDefault`)
+         * only gets the platform deny, so `"Light/dark;"` is fine; a string that is a whole platform class name is flagged too.
+         * Applied to core classes and to every followed dependency class.
+         */
+        private fun constantHits(cf: ClassFile): Set<String> {
             val found = linkedSetOf<String>()
-            val structural = mutableSetOf<Int>()
-            for (idx in cf.classRefs) {
-                structural += idx
-                val name = cf.utf8[idx] ?: continue
-                if (name.startsWith("[")) structuralTypes(name).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } }
-                else forbidden(name, extraAllowed)?.let { found += it }
-            }
-            for (idx in cf.descriptors) {
-                structural += idx
-                cf.utf8[idx]?.let { s -> structuralTypes(s).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } } }
-            }
-            // Everything else (string constants, annotation values, names) only gets the platform deny: it is data, not a type.
+            val structural = cf.classRefs.toSet() + cf.descriptors
             cf.utf8.forEachIndexed { idx, s ->
                 if (s != null && idx !in structural) {
-                    looseTypes(s).forEach { name ->
+                    val read = readSignature(s)
+                    // A string that is not a well-formed signature may hide a name right after a primitive (`[ILandroid/os/Bundle;`), where the anchored pattern cannot match.
+                    val unread = if (read.ok) emptyList() else PLATFORM_ANYWHERE.findAll(s).map { it.groupValues[1] }.toList()
+                    (looseTypes(s) + read.names + unread).forEach { name ->
                         if (name.startsWith("android/") || name.startsWith("androidx/")) found += "Android type $name"
                         else if (PLATFORM_PATHS.any { name.startsWith(it) }) found += "platform type $name"
                     }
@@ -777,14 +821,35 @@ object CorePackageRule {
                 val s = cf.utf8[idx] ?: continue
                 if (CLASS_LITERAL.matches(unwrapArray(s))) found += "Android class name string \"$s\""
             }
+            return found
+        }
+
+        private fun check(entry: String, cf: ClassFile, extraAllowed: List<String>): List<Violation> {
+            val found = linkedSetOf<String>()
+            for (idx in cf.classRefs) {
+                val name = cf.utf8[idx] ?: continue
+                if (name.startsWith("[")) structuralTypes(name, found).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } }
+                else forbidden(name, extraAllowed)?.let { found += it }
+            }
+            for (idx in cf.descriptors) {
+                cf.utf8[idx]?.let { s -> structuralTypes(s, found).forEach { forbidden(it, extraAllowed)?.let { f -> found += f } } }
+            }
+            found += constantHits(cf)
             return found.map { Violation(entry, 0, "references $it") }
         }
     }
 
-    private val FALLBACK_LOOSE = Regex("""(?<![\w/$])L([a-z_][\w$]*(?:/[\w$]+)+)[;<]""")
-    private val FALLBACK_STRUCTURAL = Regex("""(?<![\w/$])L([\w$]+(?:/[\w$]+)*)[;<]""")
+    private val PLATFORM_ANYWHERE = Regex(
+        """L((?:androidx|android|dalvik|com/android|org/json|org/xmlpull|org/apache/http|javax/microedition|kotlinx/coroutines/android)/[\w$/]++)[;<]""",
+    )
+    private val FALLBACK_LOOSE = Regex("""(?<![\w/$])L([a-z_][\w$]*+/[\w$/]++)[;<]""")
+    private val FALLBACK_STRUCTURAL = Regex("""(?<![\w/$])L([\w$/]++)[;<]""")
 
-    /** Object types named by a method or field descriptor; null if [s] is not a plain descriptor. */
+    /** A class name as the JVMS writes it (4.7.9.1): none of `. ; [ < > :`, no space or `(`, no leading, trailing or doubled `/`. */
+    private fun validClassName(name: String): Boolean =
+        name.isNotEmpty() && name.none { it in ".;[<>: (" } && !name.startsWith("/") && !name.endsWith("/") && !name.contains("//")
+
+    /** Object types named by a method or field descriptor; null if [s] is not a plain descriptor (a name that breaks the rule above makes it not one). */
     private fun descriptorTypes(s: String): List<String>? {
         val out = mutableListOf<String>()
         var i = 0
@@ -795,7 +860,7 @@ object CorePackageRule {
                     val e = s.indexOf(';', i)
                     if (e < 0) return null
                     val name = s.substring(i + 1, e)
-                    if (name.isEmpty() || name.any { it == '<' || it == '>' || it == ':' || it == '(' || it == ' ' }) return null
+                    if (!validClassName(name)) return null
                     out += name
                     i = e + 1
                 }
@@ -805,9 +870,114 @@ object CorePackageRule {
         return out
     }
 
-    /** Types in a descriptor or generic signature, which the compiler wrote itself: any name counts. */
-    private fun structuralTypes(s: String): List<String> =
-        (descriptorTypes(s) ?: emptyList()) + FALLBACK_STRUCTURAL.findAll(s).map { it.groupValues[1] }
+    /**
+     * Class types named by a generic signature (JVMS 4.7.9.1: class, method or field signature), read token by token. Returns a
+     * [SignatureRead]: `ok = false` (malformed, or past a cap) with the names read so far. A type variable (`TT;`) names no class; an inner class of a parameterised type (`Lp/O<TT;>.I;`) names `p/O` and `p/O$I`.
+     */
+    internal fun readSignature(s: String): SignatureRead {
+        val out = mutableListOf<String>()
+        var i = 0
+        var depth = 0
+        // An identifier holds none of `. ; [ / < > :` (JVMS 4.7.9.1); a package path (`/`) is allowed in a class name only.
+        fun ident(stop: String, path: Boolean): String? {
+            val start = i
+            while (i < s.length && s[i] !in stop) {
+                if (s[i] in ".;[<>:" || (!path && s[i] == '/')) return null
+                i++
+            }
+            if (i == start || i >= s.length) return null
+            val name = s.substring(start, i)
+            return if (path && (name.startsWith("/") || name.endsWith("/") || name.contains("//"))) null else name
+        }
+        fun refType(): Boolean {
+            if (++depth > MAX_SIGNATURE_DEPTH || out.size > MAX_SIGNATURE_NAMES) return false
+            try {
+                while (i < s.length && s[i] == '[') i++
+                if (i >= s.length) return false
+                when (s[i]) {
+                    'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z' -> { i++; return true }
+                    'T' -> { i++; if (ident(";", false) == null) return false; i++; return true }
+                    'L' -> {
+                        i++
+                        val outer = ident("<;.", true) ?: return false
+                        out += outer
+                        var name = outer
+                        var inner = 0
+                        while (true) {
+                            when (s.getOrNull(i)) {
+                                '<' -> {
+                                    i++
+                                    if (s.getOrNull(i) == '>') return false
+                                    while (s.getOrNull(i) != '>') {
+                                        when (s.getOrNull(i)) {
+                                            null -> return false
+                                            '*' -> i++
+                                            '+', '-' -> { i++; if (!refType()) return false }
+                                            else -> if (!refType()) return false
+                                        }
+                                    }
+                                    i++
+                                }
+                                '.' -> {
+                                    i++
+                                    if (++inner > MAX_SIGNATURE_DEPTH) return false
+                                    name = name + "$" + (ident("<;.", false) ?: return false)
+                                    out += name
+                                }
+                                ';' -> { i++; return true }
+                                else -> return false
+                            }
+                        }
+                    }
+                    else -> return false
+                }
+            } finally { depth-- }
+        }
+        if (s.startsWith("<")) {
+            i++
+            if (s.getOrNull(i) == '>') return SignatureRead(out, false)
+            while (s.getOrNull(i) != '>') {
+                if (ident(":", false) == null) return SignatureRead(out, false)
+                if (s.getOrNull(i) != ':') return SignatureRead(out, false)
+                while (s.getOrNull(i) == ':') {
+                    i++
+                    if (s.getOrNull(i) != ':' && !refType()) return SignatureRead(out, false)
+                }
+            }
+            i++
+        }
+        while (i < s.length) {
+            when (s[i]) {
+                '(', ')' -> i++
+                '^' -> { i++; if (!refType()) return SignatureRead(out, false) }
+                'V' -> i++
+                else -> if (!refType()) return SignatureRead(out, false)
+            }
+        }
+        return SignatureRead(out, true)
+    }
+
+    /** [names]: the class names read so far (all of them when [ok]); a cap or a malformed signature makes [ok] false and keeps the partial list. */
+    internal class SignatureRead(val names: List<String>, val ok: Boolean)
+
+    internal fun signatureTypes(s: String): List<String>? = readSignature(s).takeIf { it.ok }?.names
+
+    private const val MAX_SIGNATURE_DEPTH = 64
+    private const val MAX_SIGNATURE_NAMES = 10_000
+
+    /**
+     * Types in a descriptor or generic signature, which the compiler wrote itself: any name counts. Anything that a compiler never writes
+     * (malformed, past the tokeniser's caps) adds [UNREADABLE] to [problems]: it fails instead of being read by pattern, because the
+     * pattern misses a name that follows a primitive (`[ILx/Y;`).
+     */
+    private fun structuralTypes(s: String, problems: MutableCollection<String>): List<String> {
+        descriptorTypes(s)?.let { return it }
+        val read = readSignature(s)
+        if (!read.ok) problems += "$UNREADABLE: ${s.take(60)}"
+        return (read.names + FALLBACK_STRUCTURAL.findAll(s).map { it.groupValues[1] }).distinct()
+    }
+
+    private const val UNREADABLE = "signature too large or malformed to read"
 
     /** Types that a free-form string merely looks like it names: package-qualified, lower-case package only. */
     private fun looseTypes(s: String): List<String> = FALLBACK_LOOSE.findAll(s).map { it.groupValues[1] }.toList()

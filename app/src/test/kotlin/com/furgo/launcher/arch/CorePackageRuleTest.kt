@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import javax.tools.ToolProvider
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -11,6 +12,11 @@ import org.junit.Test
 
 /** Guard for ADR-0003 point 7 and architecture.md section 3: no Android reference under `core`. */
 class CorePackageRuleTest {
+    companion object {
+        // verifyCoreGuardResults compares this line in the result XML with the value it computes from the same inputs.
+        @AfterClass @JvmStatic fun printRunStamp() { println(CorePackageRule.STAMP_PREFIX + CorePackageRule.runStamp()) }
+    }
+
     private lateinit var tmp: File
 
     @Before fun setUp() { tmp = Files.createTempDirectory("coreguard").toFile() }
@@ -1161,5 +1167,206 @@ class CorePackageRuleTest {
             val hits = CorePackageRule.scanSources(tmp, listOf(File(tmp, dir))).violations
             assertTrue("$dir: $hits", hits.any { it.detail.startsWith("core sources must live under src/main") })
         }
+    }
+
+    // Dependency string constants, generic signatures, run stamp (#350).
+
+    @Test fun followedDependencyClassStringConstantsAreChecked() {
+        val core = coreJava("D1", "public class D1 { Object o = kotlinx.zz.Reflect.m(); }")
+        fun hits(body: String) = hitsWith(listOf(jarOf("dep.jar", "kotlinx/zz/Reflect.java" to "package kotlinx.zz; public class Reflect { public static Object m() { $body } }")), core)
+        for (literal in listOf("android.os.Bundle", "androidx/core/Foo", "Landroid/os/Bundle;", "[Landroid.os.Bundle;", "com.android.internal.Foo")) {
+            val found = hits("return \"$literal\";")
+            assertTrue("$literal: ${found.joinToString("\n")}", found.any { it.where.startsWith("kotlinx/zz/Reflect") && it.detail.contains("dependency of core references") })
+        }
+        // Constants that only look Android-ish stay clean, as in core classes.
+        val clean = hits("return \"android.permission.CAMERA\" + \"android.intent.action.MAIN\" + \"Light/dark;\" + \"https://example.com/android/os/Bundle\" + \"org.jetbrains.annotations.NotNull\";")
+        assertTrue(clean.joinToString("\n"), clean.isEmpty())
+    }
+
+    @Test fun genericSignatureIsReadTokenByToken() {
+        assertEquals(listOf("java/util/Map", "x/Y"), CorePackageRule.signatureTypes("Ljava/util/Map<[ILx/Y;>;"))
+        assertEquals(listOf("java/util/Map", "a/B", "c/D"), CorePackageRule.signatureTypes("Ljava/util/Map<+La/B;-[[Lc/D;>;"))
+        assertEquals(listOf("java/lang/Object", "java/lang/Comparable", "p/O", "p/O\$I"), CorePackageRule.signatureTypes("<T:Ljava/lang/Object;U::Ljava/lang/Comparable<TT;>;>(TT;[J)Lp/O<*>.I;"))
+        assertEquals(listOf("java/lang/Exception"), CorePackageRule.signatureTypes("()V^Ljava/lang/Exception;"))
+        assertEquals(listOf("java/util/List", "p/O", "p/O\$I"), CorePackageRule.signatureTypes("Ljava/util/List<Lp/O<TT;>.I;>;"))
+        for (bad in listOf("Ljava/util/Map<", "Ljava/util/Map<>;", "<T>", "Lx", "Q", "TT")) assertEquals(bad, null, CorePackageRule.signatureTypes(bad))
+    }
+
+    @Test fun androidTypeAfterAPrimitiveArrayInATypeArgumentIsReported() {
+        val single = hitsOf(coreJava("G2", "public class G2 { java.util.Map<int[], android.os.Bundle> m; }"))
+        assertTrue(single.joinToString("\n"), single.any { it.detail.contains("android/os/Bundle") })
+    }
+
+    @Test fun hostileTypeParameterNameThatLooksLikeAnAndroidTypeIsReported() {
+        // `<Landroid/os/Bundle;:Ljava/lang/Object;>Ljava/lang/Object;` is not a valid signature (the identifier holds `/` and `;`): the
+        // tokeniser steps aside and the regex still finds the name. javac cannot write it, so a 19-character parameter name is patched.
+        assertEquals(null, CorePackageRule.signatureTypes("<Landroid/os/Bundle;:Ljava/lang/Object;>Ljava/lang/Object;"))
+        val dir = compile(bundleStub, coreJava("Gen", "public class Gen<TTTTTTTTTTTTTTTTTTT> { }"))
+        val cls = File(dir, "com/furgo/launcher/core/x/Gen.class")
+        val text = cls.readBytes().toString(Charsets.ISO_8859_1)
+        assertTrue(text.contains("<TTTTTTTTTTTTTTTTTTT:Ljava/lang/Object;>"))
+        cls.writeBytes(text.replace("<TTTTTTTTTTTTTTTTTTT:", "<Landroid/os/Bundle;:").toByteArray(Charsets.ISO_8859_1))
+        val hits = scan(listOf(dir, libJar)).violations
+        assertTrue(hits.joinToString("\n"), hits.any { it.where.endsWith("core/x/Gen.class") && it.detail.contains("android/os/Bundle") })
+    }
+
+    @Test fun hostileSignaturesAreCappedAndStayFast() {
+        val chain = "Lp0/" + (1..30_000).joinToString("/") { "s$it" } + ";"
+        val started = System.nanoTime()
+        assertEquals(listOf(chain.substring(1, chain.length - 1)), CorePackageRule.signatureTypes(chain))
+        val deep = "L" + "a/B<".repeat(30_000) + "Lx/Y;" + ">".repeat(30_000) + ";"
+        assertEquals(null, CorePackageRule.signatureTypes(deep))
+        val inner = "La/B" + "<TT;>.I".repeat(30_000) + ";"
+        assertEquals(null, CorePackageRule.signatureTypes(inner))
+        val many = "La/B<" + "Lx/Y;".repeat(30_000) + ">;"
+        assertEquals(null, CorePackageRule.signatureTypes(many))
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", (System.nanoTime() - started) < 5_000_000_000L)
+    }
+
+    /** A core class file that holds nothing but a `Signature` attribute with [signature], written by hand (javac never writes the hostile ones). */
+    private fun classWithSignature(signature: String, name: String = "com/furgo/launcher/core/x/Hand"): File {
+        val dir = File(tmp, "hand${compiles++}")
+        val file = File(dir, "$name.class").also { it.parentFile!!.mkdirs() }
+        java.io.DataOutputStream(file.outputStream()).use { o ->
+            o.writeInt(0xCAFEBABE.toInt()); o.writeShort(0); o.writeShort(52); o.writeShort(7)
+            o.writeByte(1); o.writeUTF(name)
+            o.writeByte(7); o.writeShort(1)
+            o.writeByte(1); o.writeUTF("java/lang/Object")
+            o.writeByte(7); o.writeShort(3)
+            o.writeByte(1); o.writeUTF("Signature")
+            o.writeByte(1); o.writeUTF(signature)
+            o.writeShort(0x21); o.writeShort(2); o.writeShort(4); o.writeShort(0); o.writeShort(0); o.writeShort(0)
+            o.writeShort(1); o.writeShort(5); o.writeInt(2); o.writeShort(6)
+        }
+        return dir
+    }
+
+    private fun handHits(signature: String): List<CorePackageRule.Violation> {
+        val started = System.nanoTime()
+        val hits = scan(listOf(classWithSignature(signature), libJar)).violations
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", (System.nanoTime() - started) < 10_000_000_000L)
+        return hits
+    }
+
+    /** Scans a core class that reaches the class `kotlinx/zz/Hand`, whose bytes are written by hand with [signature] (a jar, so it is a followed dependency). */
+    private fun depHits(signature: String): List<CorePackageRule.Violation> {
+        val stub = jarOf("stub${compiles}.jar", "kotlinx/zz/Hand.java" to "package kotlinx.zz; public class Hand { public static Object m() { return null; } }")
+        val core = compileWith(listOf(libJar, stub), coreJava("D2", "public class D2 { Object o = kotlinx.zz.Hand.m(); }"))
+        val hand = zip(classWithSignature(signature, "kotlinx/zz/Hand"), File(tmp, "hand${compiles++}.jar"))
+        return scan(listOf(core, hand, libJar)).violations
+    }
+
+    private val unreadable = "signature too large or malformed to read"
+
+    @Test fun descriptorNamesThatBreakTheClassNameRuleAreUnreadable() {
+        for (sig in listOf("Lcom/furgo/launcher/core/x[ILandroid/os/Bundle;", "Lcom/furgo/launcher/core//x;", "L/a/B;", "La/B/;")) {
+            val core = handHits(sig)
+            assertTrue("core $sig: ${core.joinToString("\n") { it.toString().take(200) }}", core.any { it.detail.contains(unreadable) })
+            val dep = depHits(sig)
+            assertTrue("dependency $sig: ${dep.joinToString("\n") { it.toString().take(200) }}", dep.any { it.detail.contains("dependency of core references $unreadable") })
+        }
+        // Real descriptors keep reading: `$` and `/` are ordinary.
+        assertTrue(handHits("Lcom/furgo/launcher/core/x/Hand\$In;").none { it.detail.contains(unreadable) })
+    }
+
+    @Test fun followedDependencyWithASignaturePastTheCapIsReported() {
+        val hits = depHits("La/B<".repeat(70) + "Lx/Y;" + ">;".repeat(70))
+        assertTrue(hits.joinToString("\n") { it.toString().take(200) }, hits.any { it.where.startsWith("kotlinx/zz/Hand") && it.detail.contains("dependency of core references $unreadable") })
+    }
+
+    private fun deepLocal(levels: Int) =
+        "public class %s { void f() { " + "java.util.List<".repeat(levels) + "java.util.Map<int[], android.os.Bundle>" + ">".repeat(levels) + " m = null; } }"
+
+    @Test fun androidTypeInAPastTheCapLocalVariableTypeTableIsReported() {
+        javacExtra = listOf("-g")
+        val core = hitsOf(coreJava("Deep", deepLocal(65).format("Deep")))
+        assertTrue(core.joinToString("\n") { it.toString().take(200) }, core.any { it.where.endsWith("core/x/Deep.class") && it.detail.contains("android/os/Bundle") })
+        val dep = hitsWith(
+            listOf(jarOf("deep.jar", "kotlinx/zz/Deep.java" to "package kotlinx.zz;\n" + deepLocal(65).format("Deep").replace("{ void f", "{ public static Object m() { return null; } void f"))),
+            coreJava("D3", "public class D3 { Object o = kotlinx.zz.Deep.m(); }"),
+        )
+        assertTrue(dep.joinToString("\n") { it.toString().take(200) }, dep.any { it.where.startsWith("kotlinx/zz/Deep") && it.detail.contains("android/os/Bundle") })
+        // The same string as a constant (free Utf8, no table).
+        val str = "Ljava/util/List<".repeat(65) + "Ljava/util/Map<[ILandroid/os/Bundle;>;" + ">;".repeat(65)
+        val viaString = hitsOf(coreJava("Deep2", "public class Deep2 { String s = \"$str\"; }"))
+        assertTrue(viaString.joinToString("\n") { it.toString().take(200) }, viaString.any { it.detail.contains("android/os/Bundle") })
+    }
+
+    @Test fun signatureBeyondTheCapsFailsInsteadOfBeingReadByPattern() {
+        // The regex fallback misses a name right after a primitive (`[ILandroid/os/Bundle;`), so a cap must not fall back to it silently.
+        for (levels in listOf(64, 65, 200)) {
+            val hits = handHits("La/B<".repeat(levels) + "[ILandroid/os/Bundle;" + ">;".repeat(levels))
+            assertTrue("$levels: ${hits.joinToString("\n") { it.toString().take(200) }}", hits.any { it.detail.contains("too large or malformed to read") })
+        }
+        val repro = handHits("Ljava/util/Map<[ILandroid/os/Bundle;" + "Ljava/util/List<".repeat(65))
+        assertTrue(repro.joinToString("\n") { it.toString().take(200) }, repro.any { it.detail.contains("too large or malformed to read") })
+        val ok = handHits("La/B<".repeat(10) + "[ILx/Y;" + ">;".repeat(10))
+        assertTrue(ok.joinToString("\n") { it.toString().take(200) }, ok.none { it.detail.contains("too large") } && ok.any { it.detail.contains("x/Y") })
+    }
+
+    @Test fun hostileSignaturesThroughTheScanNeverErrorOut() {
+        val chain = handHits("L" + "a/".repeat(32_000) + "a;")
+        assertTrue(chain.isNotEmpty())
+        val deep = handHits("La/B<".repeat(8_000) + "Lx/Y;" + ">;".repeat(8_000))
+        assertTrue(deep.any { it.detail.contains("too large or malformed to read") })
+        val many = handHits("La/B<" + "Lx/Y;".repeat(12_000) + ">;")
+        assertTrue(many.any { it.detail.contains("too large or malformed to read") })
+        val inner = handHits("La/B" + "<TT;>.I".repeat(8_000) + ";")
+        assertTrue(inner.any { it.detail.contains("too large or malformed to read") })
+        assertTrue(handHits("L" + "/".repeat(60_000) + "x;").isNotEmpty())
+        // The two pattern fallbacks run over a 64k-character chain without a stack overflow.
+        assertTrue(handHits("L" + "a/".repeat(32_000) + "a<").any { it.detail.contains("too large or malformed to read") })
+        val text = "L" + "a/".repeat(32_000) + "a;"
+        val viaString = hitsOf(coreJava("Chain", "public class Chain { String s = \"$text\"; }"))
+        assertTrue(viaString.joinToString("\n") { it.toString().take(200) }, viaString.none { it.detail.contains("android") })
+    }
+
+    @Test fun freeTextSignatureKeepsTheNamesReadBeforeItBreaks() {
+        // Best effort for free text: the name after the primitive was read before the stray `!`, and the pattern alone would miss it.
+        val hits = hitsOf(coreJava("Txt", "public class Txt { String s = \"Ljava/util/Map<[ILandroid/os/Bundle;>;!\"; }"))
+        assertTrue(hits.joinToString("\n"), hits.any { it.where.endsWith("core/x/Txt.class") && it.detail.contains("android/os/Bundle") })
+    }
+
+    @Test fun classNameWithAStrayOrDoubledSlashIsNotAValidSignature() {
+        for (bad in listOf("L/a/B;", "La/B/;", "La//B;")) assertEquals(bad, null, CorePackageRule.signatureTypes(bad))
+        assertEquals(listOf("a/B"), CorePackageRule.signatureTypes("La/B;"))
+    }
+
+    @Test fun signatureInALocalVariableTypeTableIsReported() {
+        javacExtra = listOf("-g")
+        val hits = hitsOf(coreJava("Lv", "public class Lv { void f() { java.util.Map<int[], android.os.Bundle> m = null; } }"))
+        assertTrue(hits.joinToString("\n"), hits.any { it.where.endsWith("core/x/Lv.class") && it.detail.contains("android/os/Bundle") })
+    }
+
+    private fun stampProps(root: File, classpath: String = "a.jar", jars: String = "x.jar\n", stdlib: String = "s.jar\n", sources: String = "src\n"): Map<String, String> {
+        val arch = File(root, "src/test/kotlin/com/furgo/launcher/arch").also { it.mkdirs() }
+        File(arch, "CorePackageRule.kt").writeText("rule")
+        File(arch, "CorePackageRuleTest.kt").writeText("test")
+        File(root, "build").mkdirs()
+        fun list(name: String, text: String) = File(root, "build/debug-$name.txt").also { it.writeText(text.replace("x.jar", File(root, "x.jar").path)) }.path
+        return mapOf(
+            "coreguard.moduleDir" to root.path, "coreguard.classpath" to "${root.path}/$classpath",
+            "coreguard.variant.debug.jars" to list("jars", jars), "coreguard.variant.debug.stdlib" to list("stdlib", stdlib),
+            "coreguard.variant.debug.sources" to list("sources", sources), "other" to "1",
+        )
+    }
+
+    @Test fun runStampFollowsEveryInputOfTheRun() {
+        val a = File(tmp, "a").also { it.mkdirs() }
+        val base = CorePackageRule.runStamp(stampProps(a))
+        assertEquals(base, CorePackageRule.runStamp(stampProps(a)))
+        assertEquals("a non-coreguard property is not an input", base, CorePackageRule.runStamp(stampProps(a) + ("other" to "2")))
+        assertTrue("classpath", base != CorePackageRule.runStamp(stampProps(a, classpath = "b.jar")))
+        assertTrue("content of the jars list", base != CorePackageRule.runStamp(stampProps(a, jars = "x.jar\ny.jar\n")))
+        assertTrue("content of the stdlib list", base != CorePackageRule.runStamp(stampProps(a, stdlib = "t.jar\n")))
+        assertTrue("content of the sources list", base != CorePackageRule.runStamp(stampProps(a, sources = "src\nextra\n")))
+        assertTrue("an extra coreguard property", base != CorePackageRule.runStamp(stampProps(a) + ("coreguard.testClasses" to "t")))
+        val arch = File(a, "src/test/kotlin/com/furgo/launcher/arch")
+        for (f in listOf("CorePackageRule.kt", "CorePackageRuleTest.kt")) {
+            val props = stampProps(a)
+            File(arch, f).writeText("changed")
+            assertTrue("source hash of $f", base != CorePackageRule.runStamp(props))
+        }
+        assertEquals(base, CorePackageRule.runStamp(stampProps(a)))
     }
 }

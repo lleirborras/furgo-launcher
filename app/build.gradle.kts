@@ -1,5 +1,6 @@
 import com.android.build.api.artifact.SingleArtifact
 import org.gradle.api.attributes.Attribute
+import java.security.MessageDigest
 import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
@@ -87,11 +88,14 @@ tasks.withType<Test>().configureEach {
 // Classpath entries that Gradle lists but no compiler created (no Java test sources) are dropped here, so the guard never sees a missing path; the tests' non-vacuity assertions fail instead.
 // Only the AGP unit-test tasks get the guard's arguments and inputs; checkReleaseHarnessFree is a Test task too and does not need them.
 val coreGuardTestName = Regex("test.+UnitTest")
+val coreGuardInCi = !System.getenv("CI").isNullOrEmpty() || !System.getenv("GITHUB_ACTIONS").isNullOrEmpty()
 tasks.withType<Test>().matching { it.name.matches(coreGuardTestName) }.configureEach {
     val moduleDir = projectDir.absolutePath
     jvmArgumentProviders.add(
         CommandLineArgumentProvider { listOf("-Dcoreguard.moduleDir=$moduleDir", "-Dcoreguard.classpath=${classpath.files.filter { it.exists() }.joinToString(File.pathSeparator)}", "-Dcoreguard.testClasses=${testClassesDirs.files.filter { it.exists() }.joinToString(File.pathSeparator)}") },
     )
+    // In CI a cache hit would be a result that another run wrote, and verifyCoreGuardResults rejects it: the guard tests run there.
+    if (coreGuardInCi) outputs.doNotCacheIf("core guard must run in CI") { true }
     inputs.files(
         fileTree(layout.projectDirectory.dir("src")) { include("*/**"); exclude("test*/**", "androidTest*/**") },
     ).withPropertyName("coreGuardSources").withPathSensitivity(PathSensitivity.RELATIVE)
@@ -174,11 +178,25 @@ androidComponents {
 // from the cache) and carry no filter, exclude or ignoreFailures of their own. It depends on the unit-test tasks, so a plain `assembleRelease` (the CI release step) runs them too.
 // This cannot be turned off silently ONLY while CI asserts that this task's line ran: the ci.yml release-step loop must list verifyCoreGuardResults (owner .github step); until then
 // `-x verifyCoreGuardResults`, `enabled = false` or a deleted finalizedBy line passes CI.
-// A `--tests` filter on the command line alone (no check, assembleRelease, bundleRelease or packageRelease in the same run) is a focused developer run and is not verified; never when the CI env var is set.
+// A `--tests` filter on the command line alone (no check, assembleRelease, bundleRelease or packageRelease in the same run) is a focused developer run and is not verified; never when `CI` or `GITHUB_ACTIONS` is set.
 val coreGuardTestSource = layout.projectDirectory.file("src/test/kotlin/com/furgo/launcher/arch/CorePackageRuleTest.kt")
 val coreGuardUnitTests = tasks.withType<Test>().matching { it.name.matches(coreGuardTestName) }
 // The one exclude that the unit-test tasks carry on purpose: the harness check runs as its own task (T-006 block below).
 val coreGuardAllowedExcludes = setOf("com.furgo.launcher.harness.ReleaseHarnessFreeTest")
+// Same algorithm as CorePackageRule.runStamp (the test prints it into the result XML): the sorted coreguard.* properties, the content of the list files, the hashes of the rule and test sources.
+fun coreGuardStamp(props: Map<String, String>): String {
+    val module = props.getValue("coreguard.moduleDir")
+    fun norm(v: String) = v.replace(module, "<module>")
+    fun sha(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+    val text = buildString {
+        for (key in props.keys.sorted()) {
+            append(key).append('=').append(norm(props.getValue(key))).append('\n')
+            if (key.endsWith(".jars") || key.endsWith(".stdlib") || key.endsWith(".sources")) append(key).append(".content=").append(norm(File(props.getValue(key)).readText())).append('\n')
+        }
+        for (f in listOf("CorePackageRule.kt", "CorePackageRuleTest.kt")) append(f).append('=').append(sha(File(module, "src/test/kotlin/com/furgo/launcher/arch/$f").readText())).append('\n')
+    }
+    return sha(text)
+}
 val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
     description = "Verifies that CorePackageRuleTest ran in every unit-test task (every test, the real* ones by name, no failure or skip)."
     outputs.upToDateWhen { false }
@@ -195,10 +213,12 @@ val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
         val pinned = listOf("realCoreSourcesHaveNoAndroidReference", "realCompiledCoreClassesHaveNoAndroidReference", "realClassesOfEveryVariantAreScanned", "realCoreClassesComeFromSourcesTheScanTreatedAsCore", "realKotlinStdlibIsIdentifiedByComponentIdInEveryVariant")
         if (!real.containsAll(pinned)) throw GradleException("$coreGuardTestSource no longer declares the real tests ${pinned.filter { it !in real }}")
         val graph = gradle.taskGraph
-        val focused = System.getenv("CI").isNullOrEmpty() && unitTests.any { (it.filter as org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter).commandLineIncludePatterns.isNotEmpty() } && !graph.hasTask(":app:check") && !listOf("assembleRelease", "bundleRelease", "packageRelease").any { graph.hasTask(":app:$it") }
+        val focused = !coreGuardInCi && unitTests.any { (it.filter as org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter).commandLineIncludePatterns.isNotEmpty() } && !graph.hasTask(":app:check") && !listOf("assembleRelease", "bundleRelease", "packageRelease").any { graph.hasTask(":app:$it") }
         if (focused) { logger.lifecycle("verifyCoreGuardResults: command-line --tests filter without check or assembleRelease; the core import guard is not verified"); return@doLast }
         for (t in unitTests) {
             val state = t.state
+            // FROM-CACHE is a result that another run wrote; CI must run the guard itself (use --no-build-cache or rerun the task).
+            if (state.skipped && state.skipMessage == "FROM-CACHE" && coreGuardInCi) throw GradleException("${t.name} was restored from the build cache in CI; the core import guard did not run here")
             val ran = if (state.skipped) state.skipMessage in setOf("UP-TO-DATE", "FROM-CACHE") else state.executed
             if (!ran) throw GradleException("${t.name} did not run (skipMessage=${state.skipMessage}); the core import guard is off")
             val f = t.filter
@@ -213,6 +233,11 @@ val verifyCoreGuardResults = tasks.register("verifyCoreGuardResults") {
             if (n("tests") != declared.size || n("failures") != 0 || n("errors") != 0 || n("skipped") != 0) {
                 throw GradleException("${t.name}: CorePackageRuleTest tests=${n("tests")} (the source declares ${declared.size}), failures=${n("failures")}, errors=${n("errors")}, skipped=${n("skipped")}")
             }
+            // The result must belong to this run: the guard test prints a value derived from the arguments that this task passes to its JVM.
+            val expectedStamp = coreGuardStamp(t.jvmArgumentProviders.flatMap { it.asArguments() }.filter { it.startsWith("-Dcoreguard.") }.associate { it.removePrefix("-D").substringBefore('=') to it.substringAfter('=') })
+            val outs = root.getElementsByTagName("system-out")
+            val stamps = (0 until outs.length).flatMap { outs.item(it).textContent.lines() }.filter { it.startsWith("coreguard-stamp=") }.map { it.removePrefix("coreguard-stamp=").trim() }
+            if (stamps != listOf(expectedStamp)) throw GradleException("${t.name}: the result file $xml does not carry this run's stamp (found $stamps, expected $expectedStamp); stale or from another input set: rerun with --rerun-tasks")
             val cases = root.getElementsByTagName("testcase")
             val clean = mutableSetOf<String>()
             for (k in 0 until cases.length) {
