@@ -273,7 +273,7 @@ class ManifestHygieneChecker(
                     out += Violation(Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, id)
                 } else if ((key != null || boundAction != null) && !allowed) {
                     val entry = if (read.first == write.first) "AllowedComponent(id, permission)"
-                    else "AllowedComponent($id, ${read.first}, ${write.first})"
+                    else "AllowedComponent($id, ${quoted(read.first)}, ${quoted(write.first)})"
                     val what = if (key != null) describe(read, write) else "permission=none (system-binding action $boundAction)"
                     out += Violation(
                         Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED,
@@ -283,10 +283,12 @@ class ManifestHygieneChecker(
                 if (tag == "provider") {
                     val grant = el.getAttributeNodeNS(ANDROID_NS, "grantUriPermissions")
                     if (grant != null && flag(el, ANDROID_NS, "grantUriPermissions")?.trim()?.lowercase() != "false") {
-                        out += Violation(Rule.PROVIDER_URI_GRANT, "$id android:grantUriPermissions (${grant.value})")
+                        out += Violation(Rule.PROVIDER_URI_GRANT, "$id android:grantUriPermissions (${grant.value})$URI_GRANT_NEXT_STEP")
                     }
                     for (child in listOf("path-permission", "grant-uri-permission")) {
-                        if (children(el, child).isNotEmpty()) out += Violation(Rule.PROVIDER_URI_GRANT, "$id <$child>")
+                        if (descendants(el).any { local(it) == child }) {
+                            out += Violation(Rule.PROVIDER_URI_GRANT, "$id <$child>$URI_GRANT_NEXT_STEP")
+                        }
                     }
                 }
                 if (isExported(el, tag) && !allowed) {
@@ -303,6 +305,8 @@ class ManifestHygieneChecker(
             }
         }
     }
+
+    private fun quoted(permission: String?) = permission?.let { "\"$it\"" } ?: "null"
 
     private fun describe(read: Pair<String?, String>, write: Pair<String?, String>): String {
         fun part(p: Pair<String?, String>) = p.first?.let { "$it (${p.second})" } ?: "none"
@@ -511,6 +515,8 @@ class ManifestHygieneChecker(
 
     companion object {
         const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+        const val URI_GRANT_NEXT_STEP =
+            "; URI grants are not modelled yet (see docs/dev-setup.md): extend the checker and allowlist before adding this provider"
         const val STRING_ONLY = "hygiene.stringOnly"
         const val RES_ID = "hygiene.resId"
 
@@ -519,6 +525,7 @@ class ManifestHygieneChecker(
             "name" to 0x01010003L,
             "permission" to 0x01010006L,
             "readPermission" to 0x01010007L,
+            "grantUriPermissions" to 0x0101001bL,
             "writePermission" to 0x01010008L,
             "exported" to 0x01010010L,
             "sharedUserId" to 0x0101000bL,
