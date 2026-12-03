@@ -110,8 +110,15 @@ class ManifestHygieneTest {
         }!!.flatMap { fixture(it.name, release = true).map { v -> v.rule } }.toSet()
         // RESOURCE_UNRESOLVED and OVERLAYABLE_RESOURCE come from the resource table, which only
         // proto fixtures can express; see aliasInPackagedTableIsRejected, overlayableResourceIsRejected and
-        // prvAttributeFirstCannotShadowTheAndroidOne (MANIFEST_ATTRIBUTE_ID_MISMATCH).
-        assertEquals(Rule.entries.toSet() - Rule.RESOURCE_UNRESOLVED - Rule.OVERLAYABLE_RESOURCE - Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, covered)
+        // prvAttributeFirstCannotShadowTheAndroidOne (MANIFEST_ATTRIBUTE_ID_MISMATCH) and
+        // packagedPermissionNameThatIsAReferenceFails (PERMISSION_NAME_NOT_LITERAL, a compiled value).
+        val protoOnly = setOf(
+            Rule.RESOURCE_UNRESOLVED,
+            Rule.OVERLAYABLE_RESOURCE,
+            Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH,
+            Rule.PERMISSION_NAME_NOT_LITERAL,
+        )
+        assertEquals(Rule.entries.toSet() - protoOnly, covered)
     }
 
     @Test
@@ -170,6 +177,388 @@ class ManifestHygieneTest {
 
     @Test
     fun prefixedAttributeIsForeign() = assertFails("foreign_ns_attribute", Rule.XML_FOREIGN_NAMESPACE)
+
+    private fun bound(id: String, what: String) =
+        Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, "$id $what; add a reviewed AllowedComponent(id, permission) to ALLOWED_COMPONENTS")
+
+    private fun assertOnly(violations: List<Violation>, rule: Rule, detail: String) =
+        assertEquals(listOf(Violation(rule, detail)), violations)
+
+    @Test
+    fun allowedPermissionsAndInternalComponentsPass() = assertEquals(emptyList<Violation>(), fixture("permissions_allowed"))
+
+    @Test
+    fun permissionOutsideTheAllowlistFails() =
+        assertOnly(fixture("permission_not_allowed"), Rule.PERMISSION_NOT_ALLOWED, "android.permission.READ_SMS")
+
+    @Test
+    fun sdkMPermissionOutsideTheAllowlistFails() =
+        assertOnly(fixture("permission_sdk_m_not_allowed"), Rule.PERMISSION_NOT_ALLOWED, "android.permission.READ_SMS")
+
+    @Test
+    fun permissionWithoutANameFails() =
+        assertOnly(fixture("permission_no_name"), Rule.PERMISSION_NOT_ALLOWED, "<uses-permission> has no android:name")
+
+    @Test
+    fun adrGatedInternetPermissionFails() =
+        assertOnly(fixture("permission_internet"), Rule.PERMISSION_NOT_ALLOWED, "android.permission.INTERNET")
+
+    @Test
+    fun adrGatedRequestInstallPackagesFails() =
+        assertOnly(fixture("permission_request_install"), Rule.PERMISSION_NOT_ALLOWED, "android.permission.REQUEST_INSTALL_PACKAGES")
+
+    @Test
+    fun sharedUserIdFails() {
+        val violations = fixture("shared_user_id")
+        assertEquals(
+            listOf(
+                Violation(Rule.SHARED_USER_ID, "<manifest> android:sharedUserId"),
+                Violation(Rule.SHARED_USER_ID, "<manifest> android:sharedUserMaxSdkVersion"),
+            ),
+            violations,
+        )
+    }
+
+    @Test
+    fun deviceAdminPermissionFails() =
+        assertOnly(fixture("bind_device_admin_permission"), Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, "receiver:com.example.lib.Admin")
+
+    @Test
+    fun accessibilityActionFails() =
+        assertOnly(fixture("accessibility_action"), Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, "service:com.example.lib.Acc")
+
+    @Test
+    fun exportedActivityAliasFails() =
+        assertOnly(fixture("exported_activity_alias"), Rule.EXPORTED_COMPONENT_NOT_ALLOWED, "activity-alias:com.example.lib.Alias")
+
+    @Test
+    fun emptyExportedValueFailsClosed() =
+        assertOnly(fixture("exported_empty"), Rule.EXPORTED_COMPONENT_NOT_ALLOWED, "activity:com.example.lib.Empty")
+
+    @Test
+    fun permissionReferenceOnAComponentFails() = assertOnly(
+        fixture("permission_reference"),
+        Rule.BINDING_NOT_LITERAL,
+        "service:com.example.lib.Svc android:permission is not a literal (@string/p)",
+    )
+
+    @Test
+    fun actionReferenceOnAComponentFails() = assertOnly(
+        fixture("action_reference"),
+        Rule.BINDING_NOT_LITERAL,
+        "service:com.example.lib.Svc action name is not a literal (@string/a)",
+    )
+
+    @Test
+    fun accessibilityMetaDataFails() =
+        assertOnly(fixture("meta_accessibility"), Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, "meta-data:android.accessibilityservice")
+
+    @Test
+    fun deviceAdminMetaDataFails() =
+        assertOnly(fixture("meta_device_admin"), Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, "meta-data:android.app.device_admin")
+
+    @Test
+    fun nonExportedSystemBoundServiceFails() =
+        assertEquals(listOf(bound("service:com.example.lib.Ime", "permission=android.permission.BIND_INPUT_METHOD (own)")), fixture("bind_input_method"))
+
+    @Test
+    fun systemBindingActionWithoutPermissionFails() =
+        assertEquals(
+            listOf(bound("service:com.example.lib.Dream", "permission=none (system-binding action android.service.dreams.DreamService)")),
+            fixture("bound_action_without_permission"),
+        )
+
+    private fun listenerViolations(allowed: Set<AllowedComponent>): List<Violation> {
+        val dir = File(fixtures, "exported_listener")
+        return ManifestHygieneChecker(DirResources(listOf(File(fixtures, "clean/res/xml"))), File(dir, "src"), allowed)
+            .check(File(dir, FIXTURE_MANIFEST), release = false)
+    }
+
+    private val listener = "service:com.furgo.launcher.Listener"
+    private val listenerPermission = "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+
+    @Test
+    fun reviewedComponentMustMatchNameAndPermissionTogether() {
+        assertEquals(
+            listOf(
+                bound(listener, "permission=$listenerPermission (own)"),
+                Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, listener),
+            ),
+            listenerViolations(emptySet()),
+        )
+        assertEquals(emptyList<Violation>(), listenerViolations(setOf(AllowedComponent(listener, listenerPermission))))
+        val both = listOf(
+            bound(listener, "permission=$listenerPermission (own)"),
+            Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, listener),
+        )
+        assertEquals(both, listenerViolations(setOf(AllowedComponent(listener, "android.permission.BIND_INPUT_METHOD"))))
+        assertEquals(both, listenerViolations(setOf(AllowedComponent(listener, null))))
+    }
+
+    @Test
+    fun applicationPermissionIsTheEffectivePermissionOfEveryComponent() = assertEquals(
+        listOf(bound("service:com.example.lib.Ime", "permission=android.permission.BIND_INPUT_METHOD (inherited from <application>)")),
+        fixture("app_permission_bind"),
+    )
+
+    @Test
+    fun applicationPermissionThatIsAReferenceFails() = assertOnly(
+        fixture("app_permission_reference"),
+        Rule.BINDING_NOT_LITERAL,
+        "application android:permission is not a literal (@string/p)",
+    )
+
+    @Test
+    fun componentPermissionReplacesTheApplicationOne() = assertOnly(
+        fixture("component_permission_overrides_app"),
+        Rule.BINDING_NOT_LITERAL,
+        "service:com.example.lib.Ime android:permission is not a literal (@string/own)",
+    )
+
+    @Test
+    fun reviewedComponentMatchesOnTheInheritedPermission() {
+        val dir = File(fixtures, "app_permission_bind")
+        fun run(allowed: Set<AllowedComponent>) =
+            ManifestHygieneChecker(DirResources(listOf(File(fixtures, "clean/res/xml"))), File(dir, "src"), allowed)
+                .check(File(dir, FIXTURE_MANIFEST), release = false)
+        val ime = "service:com.example.lib.Ime"
+        assertEquals(emptyList<Violation>(), run(setOf(AllowedComponent(ime, "android.permission.BIND_INPUT_METHOD"))))
+        assertEquals(
+            listOf(bound(ime, "permission=android.permission.BIND_INPUT_METHOD (inherited from <application>)")),
+            run(setOf(AllowedComponent(ime, null))),
+        )
+    }
+
+    private fun withAllowlist(name: String, allowed: Set<AllowedComponent>): List<Violation> {
+        val dir = File(fixtures, name)
+        return ManifestHygieneChecker(DirResources(listOf(File(fixtures, "clean/res/xml"))), File(dir, "src"), allowed)
+            .check(File(dir, FIXTURE_MANIFEST), release = false)
+    }
+
+    @Test
+    fun activityAliasDoesNotInheritTheApplicationPermission() {
+        val alias = "activity-alias:com.example.lib.Alias"
+        val exported = listOf(Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, alias))
+        assertEquals(exported, fixture("alias_with_app_permission"))
+        assertEquals(exported, withAllowlist("alias_with_app_permission", setOf(AllowedComponent(alias, "com.example.lib.P"))))
+        assertEquals(emptyList<Violation>(), withAllowlist("alias_with_app_permission", setOf(AllowedComponent(alias, null))))
+    }
+
+    @Test
+    fun providerReadAndWritePermissionsNeedAReviewedEntry() {
+        val prov = "provider:com.example.lib.Prov"
+        val failure = listOf(bound(prov, "permission=com.example.R,com.example.W (own)"))
+        assertEquals(failure, fixture("provider_permissions"))
+        assertEquals(failure, withAllowlist("provider_permissions", setOf(AllowedComponent(prov, null))))
+        assertEquals(failure, withAllowlist("provider_permissions", setOf(AllowedComponent(prov, "com.example.R"))))
+        assertEquals(emptyList<Violation>(), withAllowlist("provider_permissions", setOf(AllowedComponent(prov, "com.example.R,com.example.W"))))
+    }
+
+    @Test
+    fun providerPermissionThatIsAReferenceFails() = assertOnly(
+        fixture("provider_permission_reference"),
+        Rule.BINDING_NOT_LITERAL,
+        "provider:com.example.lib.Prov android:readPermission is not a literal (@string/r)",
+    )
+
+    @Test
+    fun mediaBrowserActionIsSystemBound() =
+        assertEquals(
+            listOf(bound("service:com.example.lib.Media", "permission=none (system-binding action android.media.browse.MediaBrowserService)")),
+            fixture("media_browser_action"),
+        )
+
+    @Test
+    fun metaDataNameThatIsAReferenceFails() =
+        assertOnly(fixture("meta_reference"), Rule.BINDING_NOT_LITERAL, "meta-data android:name is not a literal (@string/m)")
+
+    @Test
+    fun anyComponentPermissionOutsideTheReviewedListFails() =
+        assertEquals(
+            listOf(bound("service:com.example.lib.Svc", "permission=com.example.lib.CUSTOM (own)")),
+            fixture("component_custom_permission"),
+        )
+
+    @Test
+    fun packagedComponentPermissionThatIsAReferenceFails() {
+        val svc = PbW.el(
+            "service",
+            attrs = listOf(
+                literalName("com.example.lib.Svc"),
+                PbW.androidAttr("permission", ref = 0x7f0b0002),
+                PbW.attr("exported", ns = ManifestHygieneChecker.ANDROID_NS, bool = false, id = 0x01010010),
+            ),
+        )
+        assertEquals(
+            listOf(Violation(Rule.BINDING_NOT_LITERAL, "service:com.example.lib.Svc android:permission is not a literal (@0x7f0b0002)")),
+            packaged(manifestApk { appWith(svc) }, true),
+        )
+    }
+
+    private fun appWith(vararg children: ByteArray) = appWithAttrs(emptyList(), emptyList(), *children)
+
+    private fun appWithAttrs(rootAttrs: List<ByteArray>, appAttrs: List<ByteArray>, vararg children: ByteArray) = PbW.el(
+        "manifest",
+        attrs = rootAttrs,
+        children = listOf(
+            PbW.el(
+                "application",
+                attrs = listOf(
+                    PbW.androidAttr("allowBackup", bool = false),
+                    PbW.androidAttr("usesCleartextTraffic", bool = false),
+                    PbW.androidAttr("networkSecurityConfig", ref = 0x7f010002),
+                    PbW.androidAttr("dataExtractionRules", ref = 0x7f010001),
+                    PbW.androidAttr("fullBackupContent", ref = 0x7f010000),
+                ) + appAttrs,
+                children = children.toList(),
+            ),
+        ),
+    )
+
+    private fun serviceWith(vararg attrs: ByteArray) = PbW.el("service", attrs = listOf(literalName("com.example.lib.Svc")) + attrs.toList())
+
+    @Test
+    fun packagedExportedAttributeWithTheWrongIdFails() {
+        val wrong = PbW.attr("exported", ns = ManifestHygieneChecker.ANDROID_NS, bool = false, id = 0x01010011)
+        assertEquals(
+            listOf(Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "android:exported has resource id 16842769, expected 16842768")),
+            packaged(manifestApk { appWith(serviceWith(wrong)) }, true),
+        )
+    }
+
+    @Test
+    fun packagedExportedAttributeWithoutAnIdFails() {
+        val none = PbW.attr("exported", ns = ManifestHygieneChecker.ANDROID_NS, bool = false)
+        assertEquals(
+            listOf(Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "android:exported has resource id null, expected 16842768")),
+            packaged(manifestApk { appWith(serviceWith(none)) }, true),
+        )
+    }
+
+    @Test
+    fun packagedNoNamespaceAttributeCarryingAReservedIdFails() {
+        val plain = PbW.attr("exported", bool = true, id = 0x01010010)
+        assertEquals(
+            listOf(Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attribute exported on <service> carries resource id 0x01010010 reserved for android:exported")),
+            packaged(manifestApk { appWith(serviceWith(plain)) }, true),
+        )
+    }
+
+    @Test
+    fun packagedAndroidAttributeCarryingAnotherAttributesIdFails() {
+        val label = PbW.attr("label", ns = ManifestHygieneChecker.ANDROID_NS, value = "x", id = 0x01010010)
+        assertEquals(
+            listOf(Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attribute android:label on <service> carries resource id 0x01010010 reserved for android:exported")),
+            packaged(manifestApk { appWith(serviceWith(label)) }, true),
+        )
+    }
+
+    private val notExported = PbW.attr("exported", ns = ManifestHygieneChecker.ANDROID_NS, bool = false, id = 0x01010010)
+
+    @Test
+    fun packagedApplicationPermissionIsInheritedByComponents() {
+        val appPermission = PbW.attr("permission", ns = ManifestHygieneChecker.ANDROID_NS, value = "android.permission.BIND_INPUT_METHOD", id = 0x01010006)
+        val m = manifestApk { appWithAttrs(emptyList(), listOf(appPermission), serviceWith(notExported)) }
+        assertEquals(
+            listOf(bound("service:com.example.lib.Svc", "permission=android.permission.BIND_INPUT_METHOD (inherited from <application>)")),
+            packaged(m, true),
+        )
+        val reference = PbW.attr("permission", ns = ManifestHygieneChecker.ANDROID_NS, ref = 0x7f0b0004, id = 0x01010006)
+        assertEquals(
+            listOf(Violation(Rule.BINDING_NOT_LITERAL, "application android:permission is not a literal (@0x7f0b0004)")),
+            packaged(manifestApk { appWithAttrs(emptyList(), listOf(reference)) }, true),
+        )
+    }
+
+    @Test
+    fun packagedActionNameThatIsAReferenceFails() {
+        val action = PbW.el("action", attrs = listOf(PbW.attr("name", ns = ManifestHygieneChecker.ANDROID_NS, ref = 0x7f0b0003, id = 0x01010003)))
+        val svc = PbW.el("service", attrs = listOf(literalName("com.example.lib.Svc"), notExported), children = listOf(PbW.el("intent-filter", children = listOf(action))))
+        assertEquals(
+            listOf(Violation(Rule.BINDING_NOT_LITERAL, "service:com.example.lib.Svc action name is not a literal (@0x7f0b0003)")),
+            packaged(manifestApk { appWith(svc) }, true),
+        )
+    }
+
+    @Test
+    fun packagedPermissionWithAnUnknownCompiledItemIsNotALiteral() {
+        val odd = PbW.len(4, PbW.str(1, ManifestHygieneChecker.ANDROID_NS), PbW.str(2, "permission"), PbW.vi(5, 0x01010006), PbW.len(6, PbW.len(3, PbW.str(1, "x"))))
+        assertEquals(
+            listOf(Violation(Rule.BINDING_NOT_LITERAL, "service:com.example.lib.Svc android:permission is not a literal (<compiled>)")),
+            packaged(manifestApk { appWith(serviceWith(notExported, odd)) }, true),
+        )
+    }
+
+    @Test
+    fun packagedSharedUserIdFailsAndAnOffNameAttributeCannotCarryItsId() {
+        val shared = PbW.attr("sharedUserId", ns = ManifestHygieneChecker.ANDROID_NS, value = "com.example.shared", id = 0x0101000b)
+        assertEquals(
+            listOf(Violation(Rule.SHARED_USER_ID, "<manifest> android:sharedUserId")),
+            packaged(manifestApk { appWithAttrs(listOf(shared), emptyList()) }, true),
+        )
+        val max = PbW.attr("sharedUserMaxSdkVersion", ns = ManifestHygieneChecker.ANDROID_NS, value = "32", id = 0x0101064d)
+        assertEquals(
+            listOf(Violation(Rule.SHARED_USER_ID, "<manifest> android:sharedUserMaxSdkVersion")),
+            packaged(manifestApk { appWithAttrs(listOf(max), emptyList()) }, true),
+        )
+        val offName = PbW.attr("label", ns = ManifestHygieneChecker.ANDROID_NS, value = "x", id = 0x0101000b)
+        assertEquals(
+            listOf(Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attribute android:label on <manifest> carries resource id 0x0101000b reserved for android:sharedUserId")),
+            packaged(manifestApk { appWithAttrs(listOf(offName), emptyList()) }, true),
+        )
+    }
+
+    @Test
+    fun packagedPermissionNameWithoutItsIdFails() {
+        val none = PbW.attr("name", ns = ManifestHygieneChecker.ANDROID_NS, value = "android.permission.ACCESS_COARSE_LOCATION")
+        val m = manifestApk { application(extraChildren = listOf(permissionTag("uses-permission", none))) }
+        assertEquals(
+            listOf(Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "android:name has resource id null, expected 16842755")),
+            packaged(m, true),
+        )
+    }
+
+    @Test
+    fun exportedActivityFails() =
+        assertOnly(fixture("exported_activity"), Rule.EXPORTED_COMPONENT_NOT_ALLOWED, "activity:com.example.lib.Open")
+
+    @Test
+    fun intentFilterWithoutExportedAttributeCountsAsExported() =
+        assertOnly(fixture("exported_by_intent_filter"), Rule.EXPORTED_COMPONENT_NOT_ALLOWED, "service:com.example.lib.Svc")
+
+    @Test
+    fun unreadableExportedValueFailsClosed() =
+        assertOnly(fixture("exported_unreadable"), Rule.EXPORTED_COMPONENT_NOT_ALLOWED, "receiver:com.example.lib.Rcv")
+
+    @Test
+    fun exportedProviderFails() =
+        assertOnly(fixture("exported_provider"), Rule.EXPORTED_COMPONENT_NOT_ALLOWED, "provider:com.example.lib.Prov")
+
+    @Test
+    fun accessibilityBindingFailsEvenWhenNotExported() =
+        assertOnly(fixture("accessibility_service"), Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, "service:com.example.lib.Acc")
+
+    @Test
+    fun deviceAdminReceiverFailsEvenWhenNotExported() =
+        assertOnly(fixture("device_admin_receiver"), Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, "receiver:com.example.lib.Admin")
+
+    @Test
+    fun networkConfigDebugCompanionResourceFails() = assertOnly(
+        fixture("network_config_debug_resource"),
+        Rule.NETWORK_CONFIG_DEBUG_RESOURCE,
+        "@xml/network_security_config_debug exists next to @xml/network_security_config",
+    )
+
+    @Test
+    fun certificateTransparencyDisabledOutsideDebugOverridesFails() = assertOnly(
+        fixture("certificate_transparency_disabled"),
+        Rule.CERTIFICATE_TRANSPARENCY_DISABLED,
+        "certificateTransparency enabled is false",
+    )
+
+    @Test
+    fun certificateTransparencyEnabledPassesAndDebugOverridesMayDisableIt() =
+        assertEquals(emptyList<Violation>(), fixture("certificate_transparency_enabled"))
 
     private fun proto(name: String) = ProtoApk.open(File(fixtures, "proto/$name.pb.ap_"))
 
@@ -542,13 +931,20 @@ class ManifestHygieneTest {
     }
 
     private val prv = "http://schemas.android.com/apk/prv/res/android"
+    private val prvPrefix = "n" + Integer.toHexString(prv.hashCode())
 
     private fun manifestApk(apk: String = "clean-release", build: () -> ByteArray) = proto(apk).with("AndroidManifest.xml", build())
 
     @Test
     fun prvDebuggableCannotHideAReleaseDebuggable() {
         val m = manifestApk { application(extraAttrs = listOf(PbW.attr("debuggable", ns = prv, bool = true, id = 0x0101000f))) }
-        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE), rules(packaged(m, release = true)))
+        assertEquals(
+            listOf(
+                Violation(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, "manifest attribute $prvPrefix:debuggable in $prv on <application>"),
+                Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attribute $prvPrefix:debuggable on <application> carries resource id 0x0101000f reserved for android:debuggable"),
+            ),
+            packaged(m, true),
+        )
     }
 
     @Test
@@ -556,13 +952,27 @@ class ManifestHygieneTest {
         val m = manifestApk {
             application(allowBackup = listOf(PbW.attr("allowBackup", ns = prv, bool = true, id = 0x01010280), PbW.androidAttr("allowBackup", bool = false)))
         }
-        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(m, true)))
+        assertEquals(
+            listOf(
+                Violation(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, "manifest attribute $prvPrefix:allowBackup in $prv on <application>"),
+                Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attributes android:allowBackup, $prvPrefix:allowBackup on <application> share resource id 0x01010280"),
+                Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attribute $prvPrefix:allowBackup on <application> carries resource id 0x01010280 reserved for android:allowBackup"),
+            ),
+            packaged(m, true),
+        )
     }
 
     @Test
     fun prvNetworkSecurityConfigIsRejected() {
         val m = manifestApk { application(extraAttrs = listOf(PbW.attr("networkSecurityConfig", ns = prv, ref = 0x7f010003, id = 0x01010527))) }
-        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(m, true)))
+        assertEquals(
+            listOf(
+                Violation(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, "manifest attribute $prvPrefix:networkSecurityConfig in $prv on <application>"),
+                Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attributes android:networkSecurityConfig, $prvPrefix:networkSecurityConfig on <application> share resource id 0x01010527"),
+                Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attribute $prvPrefix:networkSecurityConfig on <application> carries resource id 0x01010527 reserved for android:networkSecurityConfig"),
+            ),
+            packaged(m, true),
+        )
     }
 
     @Test
@@ -570,12 +980,116 @@ class ManifestHygieneTest {
         val permission = PbW.el(
             "uses-permission",
             attrs = listOf(
-                PbW.androidAttr("name", value = "android.permission.HARMLESS", id = 0x01010003),
+                PbW.androidAttr("name", value = "android.permission.ACCESS_COARSE_LOCATION", id = 0x01010003),
                 PbW.attr("name", ns = prv, value = "android.permission.RECORD_AUDIO", id = 0x01010003),
             ),
         )
         val m = manifestApk { application(extraChildren = listOf(permission)) }
-        assertEquals(setOf(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH), rules(packaged(m, true)))
+        assertEquals(
+            listOf(
+                Violation(Rule.MANIFEST_FOREIGN_NAMESPACE_ATTRIBUTE, "manifest attribute $prvPrefix:name in $prv on <uses-permission>"),
+                Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attributes android:name, $prvPrefix:name on <uses-permission> share resource id 0x01010003"),
+                Violation(Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH, "attribute $prvPrefix:name on <uses-permission> carries resource id 0x01010003 reserved for android:name"),
+            ),
+            packaged(m, true),
+        )
+    }
+
+    private fun permissionTag(tag: String, name: ByteArray) = PbW.el(tag, attrs = listOf(name))
+
+    private fun literalName(value: String) = PbW.attr("name", ns = ManifestHygieneChecker.ANDROID_NS, value = value, id = 0x01010003)
+
+    @Test
+    fun packagedPermissionOutsideTheAllowlistFailsForEveryTag() {
+        for (tag in ManifestHygieneChecker.PERMISSION_TAGS) {
+            val m = manifestApk { application(extraChildren = listOf(permissionTag(tag, literalName("android.permission.READ_SMS")))) }
+            assertEquals(listOf(Violation(Rule.PERMISSION_NOT_ALLOWED, "android.permission.READ_SMS")), packaged(m, true))
+        }
+        val allowed = manifestApk {
+            application(extraChildren = listOf(permissionTag("uses-permission-sdk-m", literalName("android.permission.ACCESS_COARSE_LOCATION"))))
+        }
+        assertEquals(emptyList<Violation>(), packaged(allowed, true))
+    }
+
+    @Test
+    fun packagedPermissionNameThatIsAReferenceFails() {
+        val reference = PbW.attr("name", ns = ManifestHygieneChecker.ANDROID_NS, ref = 0x7f0b0001, id = 0x01010003)
+        val m = manifestApk { application(extraChildren = listOf(permissionTag("uses-permission", reference))) }
+        assertEquals(
+            listOf(Violation(Rule.PERMISSION_NAME_NOT_LITERAL, "<uses-permission> android:name is not a literal string (@0x7f0b0001)")),
+            packaged(m, true),
+        )
+    }
+
+    @Test
+    fun packagedExportedComponentFailsAndBooleanFalseIsNotExported() {
+        fun service(exported: ByteArray?, vararg children: ByteArray) = PbW.el(
+            "service",
+            attrs = listOfNotNull(PbW.attr("name", ns = ManifestHygieneChecker.ANDROID_NS, value = "com.example.lib.Svc", id = 0x01010003), exported),
+            children = children.toList(),
+        )
+        fun withService(el: ByteArray) = manifestApk {
+            PbW.el(
+                "manifest",
+                children = listOf(
+                    PbW.el(
+                        "application",
+                        attrs = listOf(
+                            PbW.androidAttr("allowBackup", bool = false),
+                            PbW.androidAttr("usesCleartextTraffic", bool = false),
+                            PbW.androidAttr("networkSecurityConfig", ref = 0x7f010002),
+                            PbW.androidAttr("dataExtractionRules", ref = 0x7f010001),
+                            PbW.androidAttr("fullBackupContent", ref = 0x7f010000),
+                        ),
+                        children = listOf(el),
+                    ),
+                ),
+            )
+        }
+        val exportedAttr = { v: Boolean -> PbW.attr("exported", ns = ManifestHygieneChecker.ANDROID_NS, bool = v, id = 0x01010010) }
+        assertEquals(emptyList<Violation>(), packaged(withService(service(exportedAttr(false))), true))
+        assertEquals(
+            listOf(Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, "service:com.example.lib.Svc")),
+            packaged(withService(service(exportedAttr(true))), true),
+        )
+        val stringOnly = PbW.attr("exported", ns = ManifestHygieneChecker.ANDROID_NS, value = "false", id = 0x01010010)
+        assertEquals(
+            listOf(Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, "service:com.example.lib.Svc")),
+            packaged(withService(service(stringOnly)), true),
+        )
+        assertEquals(
+            listOf(Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, "service:com.example.lib.Svc")),
+            packaged(withService(service(null, PbW.el("intent-filter"))), true),
+        )
+    }
+
+    @Test
+    fun packagedNetworkConfigDebugCompanionFails() {
+        val table = PbW.table(
+            listOf(
+                Triple(0, "backup_rules", listOf(PbW.fileValue("res/xml/backup_rules.xml"))),
+                Triple(1, "data_extraction_rules", listOf(PbW.fileValue(extractionPath))),
+                Triple(2, "network_security_config", listOf(PbW.fileValue(nscPath))),
+                Triple(3, "network_security_config_debug", listOf(PbW.fileValue(nscPath))),
+            ),
+        )
+        val apk = proto("clean-release").with("resources.pb", table)
+        assertEquals(
+            listOf(Violation(Rule.NETWORK_CONFIG_DEBUG_RESOURCE, "@xml/network_security_config_debug exists next to @xml/network_security_config")),
+            packaged(apk, true),
+        )
+    }
+
+    @Test
+    fun packagedCertificateTransparencyMustBeCompiledTrueOutsideDebugOverrides() {
+        fun ct(value: Boolean) = PbW.el("certificateTransparency", attrs = listOf(PbW.attr("enabled", bool = value)))
+        val off = proto("clean-release").with(nscPath, nscDoc(PbW.el("base-config", attrs = listOf(PbW.attr("cleartextTrafficPermitted", bool = false)), children = listOf(anchors(cert("system")), ct(false))), debugOverrides))
+        assertEquals(listOf(Violation(Rule.CERTIFICATE_TRANSPARENCY_DISABLED, "certificateTransparency enabled is false")), packaged(off, true))
+        val on = proto("clean-release").with(nscPath, nscDoc(PbW.el("base-config", attrs = listOf(PbW.attr("cleartextTrafficPermitted", bool = false)), children = listOf(anchors(cert("system")), ct(true))), debugOverrides))
+        assertEquals(emptyList<Violation>(), packaged(on, true))
+        val sourceOnly = PbW.el("certificateTransparency", attrs = listOf(PbW.attr("enabled", value = "true")))
+        val str = proto("clean-release").with(nscPath, nscDoc(PbW.el("base-config", attrs = listOf(PbW.attr("cleartextTrafficPermitted", bool = false)), children = listOf(anchors(cert("system")), sourceOnly)), debugOverrides))
+        assertEquals(listOf(Violation(Rule.CERTIFICATE_TRANSPARENCY_DISABLED, "certificateTransparency enabled is <string:true>")), packaged(str, true))
     }
 
     @Test

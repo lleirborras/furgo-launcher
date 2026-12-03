@@ -49,8 +49,23 @@ object PbW {
         *children.map { len(5, it) }.toTypedArray(),
     )
 
-    /** An android attribute carrying its framework resource id when the checker knows it. */
-    fun androidAttr(name: String, value: String? = null, bool: Boolean? = null, ref: Long? = null, id: Long? = ManifestHygieneChecker.EXPECTED_IDS[name]) =
+    /** Framework attribute ids written out here, not read from the checker, so a wrong checker value fails a test. */
+    private val androidIds = mapOf(
+        "name" to 0x01010003L,
+        "permission" to 0x01010006L,
+        "sharedUserId" to 0x0101000bL,
+        "debuggable" to 0x0101000fL,
+        "exported" to 0x01010010L,
+        "allowBackup" to 0x01010280L,
+        "usesCleartextTraffic" to 0x010104ecL,
+        "networkSecurityConfig" to 0x01010527L,
+        "dataExtractionRules" to 0x0101063eL,
+        "fullBackupContent" to 0x010104ebL,
+        "sharedUserMaxSdkVersion" to 0x0101064dL,
+    )
+
+    /** An android attribute carrying its framework resource id when known. */
+    fun androidAttr(name: String, value: String? = null, bool: Boolean? = null, ref: Long? = null, id: Long? = androidIds[name]) =
         attr(name, ManifestHygieneChecker.ANDROID_NS, value, bool, ref, id)
 
     /** A `resources.pb` with one package 0x7f and one xml type; each entry is (entry id, name, config values). */
