@@ -23,6 +23,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CancellationException
 
 /** Tags: REQ-CORE-040, REQ-CORE-041, REQ-CORE-044, REQ-CORE-046, REQ-CORE-048, REQ-CORE-052, REQ-SYS-121, REQ-SYS-123. */
 class SetupFlowTest {
@@ -187,7 +188,7 @@ class SetupFlowTest {
     }
 
     @Test
-    fun malformedProgressObjectStartsFreshWithoutThrowing() {
+    fun throwingStoreStartsFreshButFatalErrorsPropagate() {
         val hostile = object : SetupStore {
             override fun load(): SetupProgress = throw LinkageError()
             override fun save(progress: SetupProgress) = Unit
@@ -281,6 +282,34 @@ class SetupFlowTest {
         assertEquals(SetupStep.UNIT_CHECK, f.current())
         assertEquals(SetupAdvance.Blocked(PolicyDecision.Blocked(BlockReason.MOVING)), f.done())
         assertEquals(3, store.saves)
+    }
+
+    @Test
+    fun ticketTakenWhileBlockedCannotBeReusedAfterParking() {
+        val f = flow()
+        state = DrivingState.MOVING
+        val ticket = f.ticket()!!
+        assertTrue(f.complete(ticket) is SetupAdvance.Blocked)
+        state = DrivingState.PARKED
+        assertEquals(SetupAdvance.NotCurrent, f.complete(ticket))
+        assertEquals(SetupAdvance.Recorded(SetupStep.DEFAULT_APPS), f.done())
+    }
+
+    @Test
+    fun interruptionAndCancellationFromTheStoreAreRethrown() {
+        for (failure in listOf<() -> Throwable>({ InterruptedException() }, { CancellationException() })) {
+            val loading = object : SetupStore {
+                override fun load(): SetupProgress = throw failure()
+                override fun save(progress: SetupProgress) = Unit
+            }
+            assertThrows(failure()::class.java) { flow(loading) }
+            val saving = object : SetupStore {
+                override fun load(): SetupProgress? = null
+                override fun save(progress: SetupProgress) = throw failure()
+            }
+            val f = flow(saving)
+            assertThrows(failure()::class.java) { f.done() }
+        }
     }
 
     @Test
