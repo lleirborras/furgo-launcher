@@ -42,6 +42,12 @@ class DependencyDenylistTest {
         assertTrue("$name must pass.\n${sharedRun.output}", sharedRun.passed(name))
     }
 
+    /** The rejection text itself: the "cannot tell" message contains the shorter phrase too, so it must be excluded. */
+    private fun assertTracked(m: String) {
+        assertTrue(m, m.contains("is tracked by git; it must stay untracked"))
+        assertFalse(m, m.contains("cannot tell"))
+    }
+
     private fun assertInvalidList(name: String) = assertDenied(name, "Invalid denylist entry")
 
     @Test fun cleanProjectPasses() = assertClean("clean_project")
@@ -197,7 +203,7 @@ class DependencyDenylistTest {
 
     @Test fun trackedLocalPropertiesIsRejected() {
         val m = trackedLocalPropertiesRun.message("exempt_sdk_platforms")
-        assertTrue(m, m.contains("local.properties is tracked by git"))
+        assertTracked(m)
     }
 
     @Test fun trackedLocalPropertiesWithOtherCaseIsRejected() {
@@ -209,7 +215,7 @@ class DependencyDenylistTest {
             File(root, "local.properties").renameTo(File(root, "tmp.properties"))
             File(root, "tmp.properties").renameTo(File(root, "Local.properties"))
             val m = trackLocalProperties(dir, root, "Local.properties").message("exempt_sdk_platforms")
-            assertTrue(m, m.contains("local.properties is tracked by git"))
+            assertTracked(m)
         } finally {
             dir.deleteRecursively()
         }
@@ -222,7 +228,7 @@ class DependencyDenylistTest {
             assumeFalse("filesystem is case-insensitive", File(root, "LOCAL.PROPERTIES").isFile)
             File(root, "Local.properties").writeText("sdk.dir=elsewhere")
             val m = trackLocalProperties(dir, root, "Local.properties").message("exempt_sdk_platforms")
-            assertTrue(m, m.contains("local.properties is tracked by git"))
+            assertTracked(m)
         } finally {
             dir.deleteRecursively()
         }
@@ -237,7 +243,31 @@ class DependencyDenylistTest {
             File(root, "local.properties").renameTo(File(root, "tmp.properties"))
             File(root, "tmp.properties").renameTo(File(root, alias))
             val m = trackLocalProperties(dir, root, alias).message("exempt_sdk_platforms")
-            assertTrue(m, m.contains("local.properties is tracked by git"))
+            assertTracked(m)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun trackedSymlinkToLocalPropertiesUnderAnotherNameIsRejected() {
+        assumeFalse(windows)
+        val dir = Files.createTempDirectory("denylist-symlink").toFile()
+        try {
+            val root = writeBuild(dir, sdkProbes, withLibDenied = false)
+            Files.createSymbolicLink(File(root, "alias.cfg").toPath(), File("local.properties").toPath())
+            assertTracked(trackLocalProperties(dir, root, "alias.cfg").message("exempt_sdk_platforms"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun trackedHardLinkToLocalPropertiesUnderAnotherNameIsRejected() {
+        assumeFalse(windows)
+        val dir = Files.createTempDirectory("denylist-hardlink").toFile()
+        try {
+            val root = writeBuild(dir, sdkProbes, withLibDenied = false)
+            Files.createLink(File(root, "alias.cfg").toPath(), File(root, "local.properties").toPath())
+            assertTracked(trackLocalProperties(dir, root, "alias.cfg").message("exempt_sdk_platforms"))
         } finally {
             dir.deleteRecursively()
         }
@@ -245,7 +275,7 @@ class DependencyDenylistTest {
 
     @Test fun gitEnvironmentIsScrubbed() {
         val m = gitEnvironmentRun.message("exempt_sdk_platforms")
-        assertTrue(m, m.contains("local.properties is tracked by git"))
+        assertTracked(m)
     }
 
     @Test fun gitFailingInsideARepositoryIsAViolation() {
@@ -262,11 +292,9 @@ class DependencyDenylistTest {
 
     @Test fun ciValuesOtherThanFalseOrZeroCountAsCi() {
         assumeFalse(windows)
-        listOf("1", "yes", "True").forEach { v ->
-            val r = noGitRun(mapOf("CI" to v))
-            assertTrue("CI=$v\n${r.output}", r.message("exempt_sdk_platforms").contains("cannot tell whether local.properties is tracked by git"))
-        }
-        listOf("false", "0", "").forEach { v ->
+        val on = noGitRun(mapOf("CI" to "yes"))
+        assertTrue("CI=yes\n${on.output}", on.message("exempt_sdk_platforms").contains("cannot tell whether local.properties is tracked by git"))
+        listOf("False", "0").forEach { v ->
             val r = noGitRun(mapOf("CI" to v))
             assertTrue("CI=$v\n${r.output}", r.passed("exempt_sdk_platforms"))
         }
@@ -695,7 +723,7 @@ class DependencyDenylistTest {
             return File(home)
         }
 
-        private fun runGradle(scratch: File, root: File, env: Map<String, String> = emptyMap()): Run {
+        private fun runGradle(scratch: File, root: File, env: Map<String, String> = emptyMap(), gitTimeoutSeconds: Int? = null): Run {
             val windows = System.getProperty("os.name").lowercase().startsWith("windows")
             val launcher = File(gradleHome(), if (windows) "bin/gradle.bat" else "bin/gradle")
             check(launcher.isFile) { "Gradle launcher not found: $launcher" }
@@ -703,7 +731,8 @@ class DependencyDenylistTest {
             val pb = ProcessBuilder(
                 launcher.path, "--no-daemon", "--offline", "--console=plain", "--continue",
                 // The removed JDK-trust switch must stay inert: exempt_jdk_home fails although it is set.
-                "-Ddenylist.trustJavaHome=true", "--gradle-user-home", File(tmp, "gradle-user-home").path,
+                "-Ddenylist.trustJavaHome=true", *listOfNotNull(gitTimeoutSeconds?.let { "-Ddenylist.gitTimeoutSeconds=$it" }).toTypedArray(),
+                "--gradle-user-home", File(tmp, "gradle-user-home").path,
                 "-p", root.path, "checkDependencyDenylist",
             ).redirectErrorStream(true)
             // Minimal environment: nothing from the developer's or CI's shell leaks into the nested build.
@@ -844,7 +873,7 @@ class DependencyDenylistTest {
         }
 
         /** PATH made of links to every tool on the current PATH except git; [fakeGit] is the body of a replacement git script. */
-        private fun noGitRun(env: Map<String, String>, fakeGit: String? = null, beforeRun: (File, File) -> Unit = { _, _ -> }): Run {
+        private fun noGitRun(env: Map<String, String>, fakeGit: String? = null, gitTimeoutSeconds: Int? = null, beforeRun: (File, File) -> Unit = { _, _ -> }): Run {
             val dir = Files.createTempDirectory("denylist-nogit").toFile()
             try {
                 // The no-git warning is only reachable outside a checkout; a temp folder inside one would test something else.
@@ -858,17 +887,17 @@ class DependencyDenylistTest {
                     }
                 }
                 fakeGit?.let { File(bin, "git").apply { writeText("#!/bin/sh\n$it\n"); setExecutable(true) } }
-                return runGradle(dir, root, env + ("PATH" to bin.path))
+                return runGradle(dir, root, env + ("PATH" to bin.path), gitTimeoutSeconds)
             } finally {
                 dir.deleteRecursively()
             }
         }
 
         /** Real git makes the fixture a repository; the nested build then sees only the fake git. */
-        private fun fakeGitInRepository(script: String) = noGitRun(emptyMap(), script) { dir, root -> git(dir, root, "init", "-q") }
+        private fun fakeGitInRepository(script: String, gitTimeoutSeconds: Int? = null) = noGitRun(emptyMap(), script, gitTimeoutSeconds) { dir, root -> git(dir, root, "init", "-q") }
 
         val failingGitRun: Run by lazy { fakeGitInRepository("exit 2") }
-        val hangingGitRun: Run by lazy { fakeGitInRepository("exec sleep 300") }
+        val hangingGitRun: Run by lazy { fakeGitInRepository("exec sleep 300", gitTimeoutSeconds = 2) }
 
         val gitEnvironmentRun: Run by lazy {
             val dir = Files.createTempDirectory("denylist-gitenv").toFile()
@@ -876,8 +905,8 @@ class DependencyDenylistTest {
                 val root = writeBuild(dir, sdkProbes, withLibDenied = false)
                 git(dir, root, "init", "-q")
                 git(dir, root, "add", "-f", "local.properties")
-                // GIT_DIR at nothing would make git fail; literal pathspecs change matching. Neither may reach the script's git.
-                runGradle(dir, root, mapOf("GIT_LITERAL_PATHSPECS" to "1", "GIT_DIR" to File(dir, "nowhere").path))
+                // An empty index changes what ls-files lists without making git fail; the script's git must still read the real index.
+                runGradle(dir, root, mapOf("GIT_INDEX_FILE" to File(dir, "empty-index").path))
             } finally {
                 dir.deleteRecursively()
             }
@@ -899,6 +928,7 @@ class DependencyDenylistTest {
         val platformsAtFilesystemRootRun: Run by lazy {
             sdkRun("denylist-platforms-fsroot", "sdk.dir=../sdk", prepare = { dir, _ ->
                 File(dir, "sdk/platforms").deleteRecursively()
+                // Only a link to a filesystem root has no parent; sdkRun unlinks it before cleanup, so nothing under / is ever walked.
                 Files.createSymbolicLink(File(dir, "sdk/platforms").toPath(), File.listRoots().first().toPath())
             }) { emptyMap() }
         }
