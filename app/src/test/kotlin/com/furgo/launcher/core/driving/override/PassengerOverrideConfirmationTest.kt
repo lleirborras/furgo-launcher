@@ -404,9 +404,10 @@ class PassengerOverrideConfirmationTest {
         assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
         assertTrue(s.thrown is IllegalStateException)
         clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
+        // The first read failed (epoch -1), so the next poll sees a changed epoch and drops the confirmation.
+        assertEquals(OverrideUiState.Idle, s.f.state())
         val second = s.f.onInput(UNLOCK, TAP)
         assertTrue(second.toString(), second == OverrideOutcome.Ignored || second is OverrideOutcome.Rejected)
-        assertFalse(second == OverrideOutcome.Lifted)
         if (second is OverrideOutcome.Rejected) assertEquals(OverrideRejection.SOURCE_UNAVAILABLE, second.reason)
         s.f.leave()
         assertEquals(OverrideUiState.Idle, s.f.state())
