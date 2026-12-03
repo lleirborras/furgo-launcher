@@ -32,6 +32,8 @@ Run the checks the sources require and automation cannot do, and record results 
 | 1234.5, no grouping | `1234.5` | `1234,5` | `1234,5` | `1234,5` | `١٢٣٤٫٥` |
 | 1234567.5, grouped (spaces shown as labelled) | `1,234,567.5` | `1.234.567,5` | `1 234 567,5` (U+00A0) | `1 234 567,5` (U+202F) | `١٬٢٣٤٬٥٦٧٫٥` |
 | -12 (whole) | `-12` | `-12` | `-12` | `-12` | U+061C `-` `١٢` |
+- [ ] It records the unit's clock text (REQ-UX-223, #305) for ru-RU in 12-hour mode at 00:05, 12:00 and 23:59, next to the JVM values pinned by `ClockFormatTest` ("12:05 AM", "12:00 PM", "11:59 PM"). Android ICU may differ; a difference is recorded, not fixed here.
+- [ ] It records (REQ-UX-222, #153) the unit's text for the single-separator whole numbers 1000 or more in Pa, K and degF, in the five locales above, and whether grouping is ambiguous for zero-decimal units. A difference is recorded, not fixed here.
 
 ## Out of scope
 Fixes; any claim of compliance (REQ-UX-030).
