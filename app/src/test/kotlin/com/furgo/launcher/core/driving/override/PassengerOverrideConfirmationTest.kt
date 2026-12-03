@@ -341,4 +341,29 @@ class PassengerOverrideConfirmationTest {
         assertEquals(1, results.count { it == OverrideOutcome.ConfirmationRequested })
         assertEquals(1, results.count { it == OverrideOutcome.Ignored })
     }
+
+    @Test
+    fun reentrantSourceFailsVisiblyAndLeavesFlowUsable() { // REQ-UX-032
+        lateinit var f: OverrideConfirmation
+        var armed = true
+        var nested: Throwable? = null
+        val reentrant = object : DrivingStateSource {
+            override fun state(): DrivingState {
+                if (armed) {
+                    armed = false
+                    nested = runCatching { f.onInput(NOT_DRIVING, TAP) }.exceptionOrNull()
+                }
+                return MOVING
+            }
+
+            override fun parkedEpoch(): Long = 1L
+        }
+        val ri = DrivingInputs(reentrant)
+        f = OverrideConfirmation(clock, ri, PassengerOverride(clock, ri))
+        assertEquals(OverrideOutcome.ConfirmationRequested, f.onInput(NOT_DRIVING, TAP))
+        assertTrue(nested is IllegalStateException)
+        assertEquals(OverrideUiState.Confirming, f.state())
+        f.leave()
+        assertEquals(OverrideUiState.Idle, f.state())
+    }
 }

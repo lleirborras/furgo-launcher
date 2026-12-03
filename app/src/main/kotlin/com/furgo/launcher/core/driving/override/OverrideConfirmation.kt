@@ -65,6 +65,9 @@ sealed interface OverrideOutcome {
  * Expiry is poll-only: nothing fires at the deadline. The UI asks [state] (and [remainingMillis] for its
  * timer) and every input applies the timeout first.
  *
+ * A call that re-enters from inside another call (a source calling back into this class) throws
+ * [IllegalStateException] instead of running nested.
+ *
  * Thread-safe. Lock order: this lock, then [DrivingInputs.read] (every read happens under this lock,
  * so the epoch matches the pending step) or [PassengerOverride]'s own lock; neither calls back into
  * this class, and the [DrivingStateSource] must not block. The lock is held across [PassengerOverride.request] and
@@ -91,15 +94,27 @@ class OverrideConfirmation(
 
     private val lock = Any()
     private var pending: Pending? = null
+    private var active = false
+
+    /** Runs [body] under the lock. A call that re-enters from inside [body] (a source calling back) throws. */
+    private inline fun <T> guarded(body: () -> T): T = synchronized(lock) {
+        check(!active) { "re-entrant call into OverrideConfirmation" }
+        active = true
+        try {
+            body()
+        } finally {
+            active = false
+        }
+    }
 
     /** Applies the timeout and the end of the restriction, then says whether the confirmation shows. */
-    fun state(): OverrideUiState = synchronized(lock) {
+    fun state(): OverrideUiState = guarded {
         applyEndsLocked()
         if (pending == null) OverrideUiState.Idle else OverrideUiState.Confirming
     }
 
     /** Milliseconds left on the confirmation (rounded up), or null when none shows. Poll-only, like [state]. */
-    fun remainingMillis(): Long? = synchronized(lock) {
+    fun remainingMillis(): Long? = guarded {
         applyEndsLocked()
         val p = pending ?: return null
         val left = timeoutNanos - (clock.monotonicNanos() - p.at)
@@ -116,7 +131,7 @@ class OverrideConfirmation(
 
     /** The confirmation screen closed or lost focus. */
     fun leave() {
-        synchronized(lock) {
+        guarded {
             pending = null
             override.cancel()
         }
@@ -124,13 +139,13 @@ class OverrideConfirmation(
 
     /** Every start path ends the override and the confirmation. */
     fun onStart(path: StartPath) {
-        synchronized(lock) {
+        guarded {
             pending = null
             override.onStart(path)
         }
     }
 
-    private fun first(): OverrideOutcome = synchronized(lock) {
+    private fun first(): OverrideOutcome = guarded {
         expireLocked()
         if (pending != null) return OverrideOutcome.Ignored
         val epoch = inputs.read().parkedEpoch
@@ -144,7 +159,7 @@ class OverrideConfirmation(
         }
     }
 
-    private fun second(): OverrideOutcome = synchronized(lock) {
+    private fun second(): OverrideOutcome = guarded {
         expireLocked()
         val taken = pending ?: return OverrideOutcome.Ignored
         pending = null
