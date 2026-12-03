@@ -28,6 +28,16 @@ In safe mode the driver sees a working home, a banner naming what was suspended,
 - [ ] Each suspended item has a re-enable action (REQ-SYS-050).
 - [ ] The Leave action is reachable from safe mode (REQ-SYS-013).
 
+## Contract with the detector (from #311)
+- `reenableAll` is reachable only from an explicit user action in the safe-mode banner, never from a service, receiver, intent or plugin.
+- Per-item re-enable under suspend-all is new work here: the detector only lifts suspend-all as a whole, so T-072 adds a per-item model (suspend-all names the third-party items it covers) without weakening the whole-lift rule.
+- Component ids come from the system-resolved `ComponentName` (REQ-PLUG-112), never from plugin-supplied strings. The platform layer builds `ThirdPartyComponent` with the launcher's own application id taken from the system, not a literal.
+- The production `CrashLoopStore` never throws from `load()` (missing or corrupt file gives an empty state) and keeps the suspension across reboot; it may drop only the start stamp and the counted crashes.
+- `CrashLoopDetector.onStart` is the first call in `Application.onCreate`, before any crash handler or third-party work.
+- Safe mode never throws out of the crash handler. Component names can be attacker-chosen (over 255 chars, non-ASCII class name). The platform layer builds them with `ThirdPartyComponent.ofOrNull`; a null is recorded with `recordCrash(null)`, an unattributed crash that leads to `SuspendAll`. A package equal to or under the launcher's own, ignoring case, is rejected and the crash is recorded unattributed.
+- The unit of re-enable in the banner is the package. The banner calls `reenablePackage(packageName)`, which lifts every component of the package in one save, so the banner and the detector agree. The attributed suspension caps at 8 packages and 16 components (`CrashLoopConfig`). A loop escalates to `SuspendAll` only when a crash is unattributed or names a component that is already suspended; a second provider of a suspended package is added. A package that names a new class every loop reaches the component cap and escalates, so the set stays bounded.
+- Follow-up: a valid package with an invalid class name is recorded unattributed and leads to `SuspendAll`; a package-level suspension would isolate it better.
+
 ## Out of scope
 Crash-loop logic (T-018). Plugin crash attribution (follows T-142).
 

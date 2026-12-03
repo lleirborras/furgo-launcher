@@ -233,6 +233,7 @@ All values are proposed and unmeasured; each lives in one config object that tes
 | AppWidget image cap | one full-screen ARGB_8888 buffer of the unit | REQ-PLUG-015 | D-PLUG-02 |
 | Multi-state slot dwell and manual hold | 10 s dwell, 60 s hold (designer may change) | REQ-PLUG-032 | designer review, drive test |
 | Crash loop for safe mode | 3 crashes within 60 s of start | REQ-SYS-050 | field use |
+| Safe-mode suspended-package cap | 8 packages, 16 components | REQ-SYS-051 | field use |
 | Freeze threshold for the local log | 5 s (StradaOS uses 8 s; 5 s matches the platform ANR limit, `performance-low-end-android.md` 3.12) | REQ-SYS-052 | field use |
 | Return-to-home window after power-on | 30 s (AGAMA precedent) | REQ-SYS-012 | D-SYS-02 |
 | Autostart list | at most 5 entries, at least 3 s apart (AGAMA advises 5 s) | REQ-SYS-020 | D-SYS-04 |
