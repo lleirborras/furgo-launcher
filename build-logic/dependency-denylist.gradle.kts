@@ -76,7 +76,7 @@ tasks.register("checkDependencyDenylist") {
                     buildscriptConfigurations.map { "buildscript $projectPath: ${it.name}" to it } +
                     rootBuildscriptConfigurations.map { "buildscript root: ${it.name}" to it } +
                     settings.buildscript.configurations.map { "buildscript settings: ${it.name}" to it }
-                ).distinctBy { System.identityHashCode(it.second) }
+                ).let { all -> java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Configuration, Boolean>()).let { seen -> all.filter { seen.add(it.second) } } }
         val violations = sortedSetOf<String>()
         // A flat directory repository has no coordinates, so nothing it serves can be checked. Project and buildscript repositories
         // also refuse local files (maven, ivy, mavenLocal): they bypass the checksum and metadata rules. That covers the repository url,
@@ -115,15 +115,58 @@ tasks.register("checkDependencyDenylist") {
                 }
             }
         }
+        val props = java.util.Properties()
+        File(denylistRootDir, "local.properties").takeIf { it.isFile }?.inputStream()?.use { props.load(it) }
+        // A committed local.properties could widen the SDK exemption for everyone who checks it out. Bare `git` is resolved from PATH.
+        // The icase pathspec also catches Local.properties, which a case-insensitive filesystem (macOS, NTFS) lets AGP read.
+        val localPropertiesFile = File(denylistRootDir, "local.properties")
+        if (localPropertiesFile.isFile) {
+            val ci = System.getenv("CI").equals("true", ignoreCase = true)
+            val insideGit = generateSequence(denylistRootDir.canonicalFile) { it.parentFile }.any { File(it, ".git").exists() }
+            // Unknown answer: a violation when a repository is there or CI runs; otherwise the check is skipped with a warning.
+            fun unknown(why: String) {
+                if (ci || insideGit) violations += "cannot tell whether local.properties is tracked by git ($why)"
+                else logger.warn("checkDependencyDenylist: tracked-local.properties check skipped ($why)")
+            }
+            try {
+                val out = File.createTempFile("denylist-git", ".log")
+                try {
+                    val pb = ProcessBuilder("git", "ls-files", "--error-unmatch", ":(icase)local.properties")
+                        .directory(denylistRootDir).redirectErrorStream(true).redirectOutput(out)
+                    pb.environment().keys.removeIf { it.startsWith("GIT_", ignoreCase = true) }
+                    val p = pb.start()
+                    if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                        p.destroyForcibly()
+                        unknown("git timed out")
+                    } else when (val code = p.exitValue()) {
+                        0 -> violations += "local.properties is tracked by git; it must stay untracked because it selects the trusted SDK"
+                        1 -> Unit
+                        else -> unknown("git exited with $code")
+                    }
+                } finally {
+                    out.delete()
+                }
+            } catch (e: java.io.IOException) {
+                unknown("git is not available")
+            }
+        }
+        // AGP also takes the SDK from android.dir (platform source trees); only sdk.dir, ANDROID_HOME and ANDROID_SDK_ROOT are trusted sources.
+        if (props.getProperty("android.dir") != null) violations += "local.properties sets android.dir, an SDK source that is not trusted"
         val trustedRoots: List<java.nio.file.Path> = run {
-            val props = java.util.Properties()
-            File(denylistRootDir, "local.properties").takeIf { it.isFile }?.inputStream()?.use { props.load(it) }
             // The one SDK directory AGP uses (sdk.dir, then ANDROID_HOME, then ANDROID_SDK_ROOT; AGP 9.5.3 reads all three and fails when the
             // environment ones differ), and only its platforms/ folder: android.jar and core-for-system-modules.jar live there; extras/ (Play
             // services, Google Repository) must not be trusted. A relative path is taken from the root project, as AGP does. No JDK path is trusted.
             val sdk = listOf(props.getProperty("sdk.dir"), System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT")).firstOrNull { !it.isNullOrBlank() }
-            listOfNotNull(sdk?.let { File(it.trim()).let { f -> if (f.isAbsolute) f else File(denylistRootDir, it.trim()) } }?.let { File(it, "platforms") })
-                .map { it.canonicalFile.toPath() }
+            val sdkDir = sdk?.let { File(it.trim()).let { f -> if (f.isAbsolute) f else File(denylistRootDir, it.trim()) } }?.canonicalFile
+            if (sdkDir != null) {
+                // A filesystem root or a folder inside (or equal to) the project would trust files the project itself controls.
+                if (sdkDir.parentFile == null) violations += "trusted SDK directory $sdkDir is a filesystem root"
+            }
+            listOfNotNull(sdkDir?.let { File(it, "platforms") }).map { it.canonicalFile.toPath() }.onEach { platforms ->
+                // Either containing the other is refused: a platforms folder inside the project, or the project inside platforms (also through symlinks).
+                val project = denylistRootDir.canonicalFile.toPath()
+                if (platforms.startsWith(project) || project.startsWith(platforms)) violations += "trusted SDK folder $platforms overlaps the project $project"
+            }
         }
         fun outsideTrustedRoots(f: File) = trustedRoots.none { f.canonicalFile.toPath().startsWith(it) }
         // Only a project configuration with an exempt name is exempt; same-named buildscript or settings configurations are not.
