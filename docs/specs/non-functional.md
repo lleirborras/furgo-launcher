@@ -32,11 +32,28 @@ Three pillars apply to every feature from the first slice. They are not a later 
 
 ## 1. Speed (NFR-PERF)
 
-Reference devices. No unit model is named yet (decision HD-07 in `docs/specs/decisions-needed.md`). Selection rule:
+Reference devices. One real unit is measured (see Reference unit below); R1 is not yet chosen (decision HD-07 in `docs/specs/decisions-needed.md`). Selection rule:
 - R1 is the slowest unit the owner has, judged by a measured cold start of the toolkit prototypes (ADR-0002), not by the RAM or Android version it reports, which can be falsified (`performance-low-end-android.md` 3.9).
 - R2 is the owner's most common mainstream unit, if a second unit exists.
 - Budgets apply to R1 unless stated. Emulator profiles (REQ-ENG-001) check function only and never pass a budget (REQ-ENG-021).
 - Each recorded result states unit model, real API level, real RAM, build variant, compilation state, number of runs and median (REQ-ENG-027). Budgets compare medians.
+
+### Reference unit
+
+Measured on the owner unit, 2026-12-03, with adb-free Termux. The vendor table values 2400x900 and 12 GB RAM were wrong for this unit; the 256 GB value is withdrawn as unverified.
+
+| Item | Measured value |
+|---|---|
+| Model line | Topway TS18-class (from the owner, not re-measured) |
+| Screen | 1920x720 px at 240 dpi, density 1.5, 1280x480 dp (window class S-1280, `design/tokens.md` section 2) |
+| RAM | 5.9 GB total (about 6 GB); MemFree only about 340 MB at idle (`/proc/meminfo`) |
+| SoC | Unisoc SC9863A (`ro.board.platform` sp9863a), 8 cores |
+| Android | 10 |
+| Fingerprint | `SPRD/s9863a1h10_Natv/s9863a1h10:10/QP1A.190711.020/14613:user/release-keys` |
+| Storage | not measured |
+| adb | untested (measured with Termux only) |
+
+This is the only real unit. Whether it is also R1 (slowest) stays open until the ADR-0002 prototypes run on it (HD-07).
 
 | ID | Requirement | Proposed budget | Measured by |
 |---|---|---|---|
@@ -99,6 +116,7 @@ The launcher is a platform. Widgets and plugins are first-class from the first s
 Resolved by proposed ADRs (accepted only when the owner accepts them): widget and plugin host (ADR-0001, ADR-0004, ADR-0005); which measurements run in CI and which on hardware (section 1 above).
 
 Still open:
-- Reference units R1 and R2 (HD-07). No budget can pass until R1 exists.
-- Whether budgets need a second tier for R2: decide after the first R1 and R2 runs.
+- Reference units R1 and R2 (HD-07). One unit is measured (Reference unit above); no budget can pass until R1 is chosen and run.
+- Whether budgets need a second tier for R2: decide after the first R1 and R2 runs, if a second unit exists.
+- Memory budgets (NFR-PERF-005, NFR-PERF-011) against MemFree about 340 MB at idle on the measured unit: owner decision needed.
 - Every "proposed, unmeasured" number above, until a recorded device run supports or replaces it.

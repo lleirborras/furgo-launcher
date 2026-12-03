@@ -36,9 +36,9 @@ Rules: REQ-UX-100, 101, 106, 110. Margins and gutters 24 dp. Strip 56 dp. Dock 1
 | S-1600 (1600x600, derived hypothesis) | regular | 1552 | 6 (cap; formula gives 7) | 238 x 176 | 9 (cap) | 8 x 2 = 16 |
 | S-1200 (1200x450, derived hypothesis) | compact | 1032 | 4 | 240 x 161 | 3 | 5 x 2 = 10 |
 
-The 2400x900 rows assume the owner-reported panel; density is unconfirmed (HD-07), so only R-2400 at 160 dpi uses the file's nominal density. The 6-column cap bites at R-2400 (formula gives 10) and S-1600 (7); the 9 dock cap applies to the regular rows. Cells stay above the 200 x 136 floor of REQ-UX-100 in all three rows (S-1200 is the tightest at 161 dp high). Drawer tiles use the 184 dp pitch of REQ-UX-110; R-2400 drawer grid height is 596 dp.
+The 2400x900 rows are hypothetical: the vendor-table panel was wrong for the owner unit (measured 2026-12-03: 1920x720 at 240 dpi, which is the S-1280 row). Only R-2400 at 160 dpi uses the file's nominal density. The 6-column cap bites at R-2400 (formula gives 10) and S-1600 (7); the 9 dock cap applies to the regular rows. Cells stay above the 200 x 136 floor of REQ-UX-100 in all three rows (S-1200 is the tightest at 161 dp high). Drawer tiles use the 184 dp pitch of REQ-UX-110; R-2400 drawer grid height is 596 dp.
 
-The 1000 dp collapse of the glass home (REQ-UX-149) is judged on dp width, so it depends on density: 2400 px wide stays at or above 1000 dp up to 384 dpi. All three 2400x900 rows (2400, 1600, 1200 dp) stay in the multi-column home.
+The 1000 dp collapse of the glass home (REQ-UX-149) is judged on dp width, so it depends on density: 2400 px wide stays at or above 1000 dp up to 384 dpi. All three 2400x900 rows (2400, 1600, 1200 dp) stay in the multi-column home. The measured owner unit is 1280 dp wide (S-1280), also above 1000 dp, so it stays in the multi-column home with margin of 280 dp.
 
 Drawer vertical layout: strip 56, header row 80, gap 24, grid, gap 24, dock 120 (regular only). Drawer grid height is window height minus 304 (regular) or minus 184 (compact).
 
