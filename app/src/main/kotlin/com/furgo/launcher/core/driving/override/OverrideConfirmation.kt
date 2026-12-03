@@ -66,7 +66,10 @@ sealed interface OverrideOutcome {
  * timer) and every input applies the timeout first.
  *
  * A call that re-enters from inside another call (a source calling back into this class) throws
- * [IllegalStateException] instead of running nested.
+ * [IllegalStateException] instead of running nested. The guard is per thread: another thread waits for the lock
+ * instead of failing. [DrivingInputs.read] swallows the exception when it escapes the source, so the outer call
+ * fails closed (MOVING, epoch -1; a later confirm is rejected). A nested [leave] or [onStart] is dropped that way,
+ * so cancel and start signals must come from outside any source call.
  *
  * Thread-safe. Lock order: this lock, then [DrivingInputs.read] (every read happens under this lock,
  * so the epoch matches the pending step) or [PassengerOverride]'s own lock; neither calls back into

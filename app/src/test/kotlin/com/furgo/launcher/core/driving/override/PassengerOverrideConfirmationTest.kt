@@ -366,4 +366,74 @@ class PassengerOverrideConfirmationTest {
         f.leave()
         assertEquals(OverrideUiState.Idle, f.state())
     }
+
+    /** A source that, when armed, calls [nested] once from inside a read and lets any exception propagate. */
+    private inner class PropagatingSource {
+        lateinit var f: OverrideConfirmation
+        var armed = false
+        var nested: (() -> Unit)? = null
+        var thrown: Throwable? = null
+        val inputs = DrivingInputs(object : DrivingStateSource {
+            override fun state(): DrivingState {
+                if (armed) {
+                    armed = false
+                    try {
+                        nested?.invoke()
+                    } catch (t: Throwable) {
+                        thrown = t
+                        throw t
+                    }
+                }
+                return MOVING
+            }
+
+            override fun parkedEpoch(): Long = 1L
+        })
+
+        fun build(): PropagatingSource {
+            f = OverrideConfirmation(clock, inputs, PassengerOverride(clock, inputs))
+            return this
+        }
+    }
+
+    @Test
+    fun reentrantSourceThatLetsTheExceptionPropagateNeverLifts() { // REQ-UX-032
+        val s = PropagatingSource().build()
+        s.nested = { s.f.onInput(NOT_DRIVING, TAP) }
+        s.armed = true
+        assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
+        assertTrue(s.thrown is IllegalStateException)
+        clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
+        val second = s.f.onInput(UNLOCK, TAP)
+        assertTrue(second.toString(), second == OverrideOutcome.Ignored || second is OverrideOutcome.Rejected)
+        assertFalse(second == OverrideOutcome.Lifted)
+        if (second is OverrideOutcome.Rejected) assertEquals(OverrideRejection.SOURCE_UNAVAILABLE, second.reason)
+        s.f.leave()
+        assertEquals(OverrideUiState.Idle, s.f.state())
+    }
+
+    @Test
+    fun reentranceDuringSecondStateAndRemainingMillisFailsClosed() { // REQ-UX-032
+        val calls = listOf<Pair<String, (OverrideConfirmation) -> Any?>>(
+            "second" to { it.onInput(UNLOCK, TAP) },
+            "state" to { it.state() },
+            "remainingMillis" to { it.remainingMillis() },
+        )
+        for ((name, nestedCall) in calls) {
+            for ((outer, outerCall) in calls) {
+                val s = PropagatingSource().build()
+                s.nested = { nestedCall(s.f) }
+                assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
+                clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
+                s.armed = true
+                val result = outerCall(s.f)
+                val label = "$outer then nested $name -> $result"
+                assertFalse(label, result == OverrideOutcome.Lifted)
+                if (s.thrown != null) assertTrue(label, s.thrown is IllegalStateException)
+                s.f.leave()
+                assertEquals(label, OverrideUiState.Idle, s.f.state())
+                assertEquals(label, null, s.f.remainingMillis())
+            }
+        }
+    }
 }
