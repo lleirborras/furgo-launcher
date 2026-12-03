@@ -46,7 +46,7 @@ dp values assume the unit reports density correctly; `unverified` per unit. Layo
 | R-2400 | 2400x900 | 160 dpi | 2400x900 | regular | nominal; hypothetical class, no known unit has this panel (the vendor-table 2400x900 was wrong for the owner unit, measured 2026-12-03) |
 | S-683 | 1024x600 | 240 dpi | 683x400 | compact | stress; derived |
 | S-853 | 1280x720 | 240 dpi | 853x480 | compact | stress; derived |
-| S-1280 | 1920x720 | 240 dpi | 1280x480 | compact | stress; derived. Matches the owner unit, measured 2026-12-03 (1920x720 at 240 dpi): the only real unit sits in this compact row, not a nominal one |
+| S-1280 | 1920x720 | 240 dpi | 1280x480 | compact | reference (measured). Matches the owner unit, measured 2026-12-03 (1920x720 at 240 dpi): the only real unit sits in this compact row, not a nominal one |
 | S-1600 | 2400x900 | 240 dpi | 1600x600 | regular | stress; derived hypothesis, no known unit |
 | S-1200 | 2400x900 | 320 dpi | 1200x450 | compact | stress; derived hypothesis, no known unit |
 

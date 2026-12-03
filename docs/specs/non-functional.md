@@ -40,17 +40,18 @@ Reference devices. One real unit is measured (see Reference unit below); R1 is n
 
 ### Reference unit
 
-Measured on the owner unit, 2026-12-03, with adb-free Termux. The vendor table values (2400x900, 12 GB RAM, 256 GB) were wrong for this unit and are withdrawn.
+Measured on the owner unit, 2026-12-03, with adb-free Termux. The vendor table values 2400x900 and 12 GB RAM were wrong for this unit; the 256 GB value is withdrawn as unverified.
 
 | Item | Measured value |
 |---|---|
 | Model line | Topway TS18-class (from the owner, not re-measured) |
 | Screen | 1920x720 px at 240 dpi, density 1.5, 1280x480 dp (window class S-1280, `design/tokens.md` section 2) |
-| RAM | 5.9 GB total (about 6 GB); only about 340 MB free at idle |
+| RAM | 5.9 GB total (about 6 GB); MemFree only about 340 MB at idle (`/proc/meminfo`) |
 | SoC | Unisoc SC9863A (`ro.board.platform` sp9863a), 8 cores |
 | Android | 10 |
 | Fingerprint | `SPRD/s9863a1h10_Natv/s9863a1h10:10/QP1A.190711.020/14613:user/release-keys` |
 | Storage | not measured |
+| adb | untested (measured with Termux only) |
 
 This is the only real unit. Whether it is also R1 (slowest) stays open until the ADR-0002 prototypes run on it (HD-07).
 
@@ -117,5 +118,5 @@ Resolved by proposed ADRs (accepted only when the owner accepts them): widget an
 Still open:
 - Reference units R1 and R2 (HD-07). One unit is measured (Reference unit above); no budget can pass until R1 is chosen and run.
 - Whether budgets need a second tier for R2: decide after the first R1 and R2 runs, if a second unit exists.
-- Memory budgets (NFR-PERF-005, NFR-PERF-011) against about 340 MB free at idle on the measured unit: owner decision needed.
+- Memory budgets (NFR-PERF-005, NFR-PERF-011) against MemFree about 340 MB at idle on the measured unit: owner decision needed.
 - Every "proposed, unmeasured" number above, until a recorded device run supports or replaces it.
