@@ -194,10 +194,53 @@ class UnitSummaryTest {
     fun pluginTextOfCombiningMarksOrWithoutALetterGivesNoLabel() {
         assertEquals(null, pluginLabel(u(0x0300, 0x0301)))
         assertEquals(null, pluginLabel("a " + u(0x0301)))
-        assertEquals(null, pluginLabel("a" + u(0x0300, 0x0301, 0x0302, 0x0303)))
+        assertEquals(null, pluginLabel("a" + u(0x0300).repeat(FeatureLabel.Plugin.MAX_MARK_RUN + 1)))
+        assertEquals("a" + u(0x0300).repeat(FeatureLabel.Plugin.MAX_MARK_RUN), (pluginLabel("a" + u(0x0300).repeat(FeatureLabel.Plugin.MAX_MARK_RUN)) as FeatureLabel.Plugin).text)
+        assertEquals(null, pluginLabel("a" + u(0x1D167).repeat(19)))
+        assertEquals(null, pluginLabel(u(0x1D167) + "a"))
+        assertEquals(null, pluginLabel("a" + u(0xE0100).repeat(19)))
         assertEquals(null, pluginLabel("...."))
         val decomposed = "Cafe" + u(0x0301)
         assertEquals(decomposed, (pluginLabel(decomposed) as FeatureLabel.Plugin).text)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun legitimateTextInMarkHeavyAndSupplementaryScriptsIsAccepted() {
+        val burmese = u(0x1019, 0x103C, 0x102D, 0x102F, 0x1037)
+        val tibetan = u(0x0F40, 0x0FB1, 0x0F72, 0x0F7A, 0x0F7C, 0x0F83)
+        val cjk = u(0x97F3, 0x697D)
+        val extB = u(0x20000, 0x20001)
+        val adlam = u(0x1E900, 0x1E901)
+        for (t in listOf(burmese, tibetan, cjk, extB, adlam, u(0x2764, 0xFE0F) + " Music", "1" + u(0xFE0F, 0x20E3), "A" + u(0x1D167))) {
+            assertEquals(t, (pluginLabel(t) as FeatureLabel.Plugin).text)
+        }
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun invisibleMarksDoNotDefeatTheLauncherNameChecks() {
+        assertEquals(null, pluginLabel(media.id.take(3) + u(0x034F) + media.id.drop(3)))
+        assertEquals(null, pluginLabel(media.id + u(0xFE0F)))
+        assertEquals(null, pluginLabel(media.id.take(3) + u(0x180B) + media.id.drop(3)))
+        assertEquals(null, pluginLabel(pluginFeature.id + u(0xE0100)))
+        assertEquals(null, pluginLabel("feature_media_pnow__pl" + u(0x034F) + "aying"))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun labelerThatThrowsAnErrorGivesNoLabelButOutOfMemoryPropagates() {
+        for (t in listOf<Throwable>(NoClassDefFoundError("x"), AbstractMethodError("x"), StackOverflowError())) {
+            val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), registry, true, FeatureLabeler { throw t })
+            assertEquals(null, s.features.single { it.source == FeatureSource.PLUGIN }.label)
+        }
+        var propagated = false
+        try {
+            UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), registry, true, FeatureLabeler { throw OutOfMemoryError() })
+        } catch (e: OutOfMemoryError) {
+            propagated = true
+        }
+        assertTrue(propagated)
     }
 
     // REQ-CORE-046

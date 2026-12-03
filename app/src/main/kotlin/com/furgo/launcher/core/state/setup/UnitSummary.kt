@@ -74,43 +74,65 @@ sealed interface FeatureLabel {
             /** Characters that render as nothing; a text made of them looks blank. */
             private val FILLERS = setOf('\u2800', '\u3164', '\u115F', '\u1160', '\uFFA0')
 
-            private const val MAX_MARK_RUN = 3
+            /** Longest run of combining marks after one base; Burmese and Tibetan stacks reach 5, stream-safe text 30. */
+            const val MAX_MARK_RUN = 8
 
-            private fun isMark(c: Char) = Character.getType(c).let {
-                it == Character.NON_SPACING_MARK.toInt() || it == Character.ENCLOSING_MARK.toInt() ||
-                    it == Character.COMBINING_SPACING_MARK.toInt()
+            private fun isMark(cp: Int) = Character.getType(cp).toByte().let {
+                it == Character.NON_SPACING_MARK || it == Character.ENCLOSING_MARK || it == Character.COMBINING_SPACING_MARK
             }
+
+            /**
+             * Code points that render as nothing yet are marks, not format characters, so the format check misses
+             * them: combining grapheme joiner, variation selectors and Mongolian free variation selectors.
+             */
+            private fun isInvisibleMark(cp: Int) =
+                cp == 0x034F || cp in 0xFE00..0xFE0F || cp in 0x180B..0x180F || cp in 0xE0100..0xE01EF
+
+            /** The text with [isInvisibleMark] code points removed, for comparison only; the label keeps them. */
+            private fun comparisonKey(t: String): String = buildString {
+                var i = 0
+                while (i < t.length) {
+                    val cp = t.codePointAt(i)
+                    if (!isInvisibleMark(cp)) appendCodePoint(cp)
+                    i += Character.charCount(cp)
+                }
+            }.lowercase()
 
             /**
              * True when the text has a letter or digit, no mark stands without a base (start of text or after
              * whitespace), and no mark run exceeds [MAX_MARK_RUN], so marks cannot make text look blank or stacked.
+             * Walks by code point.
              */
             private fun hasBaseText(t: String): Boolean {
                 var run = 0
-                var prev = ' '
+                var prevSpace = true
                 var visible = false
-                for (c in t) {
-                    if (isMark(c)) {
-                        if (prev.isWhitespace() || ++run > MAX_MARK_RUN) return false
+                var i = 0
+                while (i < t.length) {
+                    val cp = t.codePointAt(i)
+                    if (isMark(cp)) {
+                        if (prevSpace || ++run > MAX_MARK_RUN) return false
                     } else {
                         run = 0
-                        if (c.isLetterOrDigit()) visible = true
+                        if (Character.isLetterOrDigit(cp)) visible = true
                     }
-                    prev = c
+                    prevSpace = Character.isWhitespace(cp) || Character.isSpaceChar(cp)
+                    i += Character.charCount(cp)
                 }
                 return visible
             }
 
             /**
              * Rejects blank, over-long text, text with control, format, line or paragraph separator, private use or unassigned
-             * code points (same rule as feature reasons, by code point) or invisible filler characters, text with no letter or digit or with combining marks that lack a base or stack past a short run, and text that equals the raw id, a launcher
+             * code points (same rule as feature reasons, by code point) or invisible filler characters, text with no letter or digit or with combining marks that lack a base or stack past [MAX_MARK_RUN], and text that equals (ignoring invisible marks such as variation selectors and U+034F) the raw id, a launcher
              * feature id, a launcher label name or a launcher-owned string name, so it cannot imitate launcher wording.
              */
             fun accepts(text: String, featureId: String, launcherIds: Set<String>, launcherLabelNames: Set<String>): Boolean {
                 val t = text.trim()
                 if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || hasForbiddenCharacter(t) || t.any { it in FILLERS } || !hasBaseText(t)) return false
-                val key = t.lowercase()
-                return key != featureId.lowercase() &&
+                val key = comparisonKey(t)
+                val idKey = comparisonKey(featureId)
+                return key != idKey &&
                     key !in launcherIds &&
                     key !in launcherLabelNames &&
                     UnitReasonId.entries.none { it.stringName == key }
@@ -223,11 +245,20 @@ data class UnitSummary(
             }
         }
 
-        /** A labeler that throws gives no label; it must not break the unit summary. */
+        /**
+         * A labeler that throws gives no label; it must not break the unit summary. Catches Exception, LinkageError
+         * (missing or changed plugin class) and StackOverflowError; OutOfMemoryError and other VM errors propagate.
+         * Homoglyphs (a Cyrillic look-alike of a launcher word) are not detected: T-068 must show the plugin name
+         * next to the label.
+         */
         private fun safeLabel(labeler: FeatureLabeler, featureId: String): String? =
             try {
                 labeler.labelFor(featureId)
             } catch (e: Exception) {
+                null
+            } catch (e: LinkageError) {
+                null
+            } catch (e: StackOverflowError) {
                 null
             }
 
