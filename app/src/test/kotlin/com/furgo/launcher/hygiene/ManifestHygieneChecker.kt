@@ -42,7 +42,13 @@ enum class Rule {
     ACCESSIBILITY_OR_DEVICE_ADMIN,
     NETWORK_CONFIG_DEBUG_RESOURCE,
     CERTIFICATE_TRANSPARENCY_DISABLED,
+    BINDING_NOT_LITERAL,
+    SYSTEM_BOUND_COMPONENT_NOT_ALLOWED,
+    SHARED_USER_ID,
 }
+
+/** A reviewed component: `tag:android:name` plus the `android:permission` it must carry, or null for none. */
+data class AllowedComponent(val id: String, val permission: String?)
 
 data class Violation(val rule: Rule, val detail: String)
 
@@ -54,7 +60,11 @@ data class Violation(val rule: Rule, val detail: String)
  * any `src/SET/res/values*` item of type xml with a referenced name. The `test` and `androidTest`
  * source sets are not shipped and are skipped.
  */
-class ManifestHygieneChecker(private val resources: XmlResources, private val srcRoot: File? = null) {
+class ManifestHygieneChecker(
+    private val resources: XmlResources,
+    private val srcRoot: File? = null,
+    private val allowedComponents: Set<AllowedComponent> = ALLOWED_COMPONENTS,
+) {
     constructor(xmlDirs: List<File>, srcRoot: File? = null) : this(DirResources(xmlDirs), srcRoot)
 
     /** Checks a merged manifest given as text, then scans the source sets. */
@@ -82,6 +92,9 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
     private fun checkRoot(root: Element, release: Boolean, out: MutableList<Violation>, packaged: Boolean): Set<String>? {
         checkManifestNamespaces(root, packaged, out)
         if (packaged) checkAttributeIds(root, out)
+        for (name in listOf("sharedUserId", "sharedUserMaxSdkVersion")) {
+            if (root.hasAttributeNS(ANDROID_NS, name)) out += Violation(Rule.SHARED_USER_ID, "<manifest> android:$name")
+        }
         checkPermissions(root, packaged, out)
         val app = children(root, "application").singleOrNull()
         if (app == null) {
@@ -100,7 +113,7 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
         if (release && app.hasAttributeNS(ANDROID_NS, "debuggable") && flag(app, ANDROID_NS, "debuggable") != "false") {
             out += Violation(Rule.DEBUGGABLE_RELEASE, "release manifest sets android:debuggable=${flag(app, ANDROID_NS, "debuggable")}")
         }
-        checkComponents(app, out)
+        checkComponents(app, packaged, out)
         val names = mutableSetOf<String>()
         resolve(app, "networkSecurityConfig", Rule.NETWORK_CONFIG_MISSING, names, out)
             .forEach { expectRoot(it, "network-security-config", out); checkNetwork(it, out) }
@@ -149,6 +162,14 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
             }
             for (i in 0 until el.attributes.length) {
                 val a = el.attributes.item(i)
+                val carried = a.getUserData(RES_ID) as? Long
+                val owner = EXPECTED_IDS.entries.firstOrNull { it.value == carried }?.key
+                if (owner != null && !(a.namespaceURI == ANDROID_NS && a.localName == owner)) {
+                    out += Violation(
+                        Rule.MANIFEST_ATTRIBUTE_ID_MISMATCH,
+                        "attribute ${a.nodeName} on <${local(el)}> carries resource id 0x%08x reserved for android:$owner".format(carried),
+                    )
+                }
                 val expected = EXPECTED_IDS[a.localName ?: continue]
                 if (a.namespaceURI == ANDROID_NS && expected != null && a.getUserData(RES_ID) != expected) {
                     out += Violation(
@@ -194,25 +215,51 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
     /**
      * A component is exported when `android:exported` is true, when it is absent on a component
      * with an intent filter, or when its value cannot be read as a boolean (fail closed). Each
-     * exported component must be in [ALLOWED_EXPORTED] (architecture section 13). Accessibility and
-     * device admin bindings are rejected even when not exported.
+     * exported component, and each one bound by the system (a `BIND_` permission or a known
+     * system-binding action), must match an entry of [allowedComponents] (architecture section 13).
+     * Accessibility and device admin are rejected even when not exported. A permission, action or
+     * meta-data name that is a reference (or, packaged, not a literal string) fails closed.
      */
-    private fun checkComponents(app: Element, out: MutableList<Violation>) {
+    private fun checkComponents(app: Element, packaged: Boolean, out: MutableList<Violation>) {
         for (tag in COMPONENT_TAGS) {
             for (el in children(app, tag)) {
                 val name = attr(el, "name")
                 val id = "$tag:${name ?: "(no android:name)"}"
-                if (attr(el, "permission") in PRIVILEGED_BINDINGS ||
-                    descendants(el).any { local(it) == "action" && attr(it, "name") in PRIVILEGED_ACTIONS }
-                ) {
-                    out += Violation(Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, id)
+                var perm: String? = null
+                el.getAttributeNodeNS(ANDROID_NS, "permission")?.let { node ->
+                    if (isLiteral(node, packaged)) perm = node.value.takeIf { it.isNotEmpty() }
+                    else out += Violation(Rule.BINDING_NOT_LITERAL, "$id android:permission is not a literal (${node.value})")
                 }
-                if (isExported(el, tag) && (name == null || id !in ALLOWED_EXPORTED)) {
+                val actions = mutableSetOf<String>()
+                for (action in descendants(el).filter { local(it) == "action" }) {
+                    val node = action.getAttributeNodeNS(ANDROID_NS, "name") ?: continue
+                    if (isLiteral(node, packaged)) actions += node.value
+                    else out += Violation(Rule.BINDING_NOT_LITERAL, "$id action name is not a literal (${node.value})")
+                }
+                val privileged = perm in PRIVILEGED_BINDINGS || actions.any { it in PRIVILEGED_ACTIONS }
+                val allowed = name != null && AllowedComponent(id, perm) in allowedComponents
+                if (privileged) {
+                    out += Violation(Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, id)
+                } else if ((perm?.startsWith(BIND_PREFIX) == true || actions.any { it in BOUND_ACTIONS }) && !allowed) {
+                    out += Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, id)
+                }
+                if (isExported(el, tag) && !allowed) {
                     out += Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, id)
                 }
             }
         }
+        for (meta in descendants(app).filter { local(it) == "meta-data" }) {
+            val node = meta.getAttributeNodeNS(ANDROID_NS, "name") ?: continue
+            if (!isLiteral(node, packaged)) {
+                out += Violation(Rule.BINDING_NOT_LITERAL, "meta-data android:name is not a literal (${node.value})")
+            } else if (node.value in PRIVILEGED_META) {
+                out += Violation(Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, "meta-data:${node.value}")
+            }
+        }
     }
+
+    private fun isLiteral(node: Node, packaged: Boolean): Boolean =
+        !node.nodeValue.startsWith("@") && (!packaged || node.getUserData(STRING_ONLY) == true)
 
     private fun isExported(el: Element, tag: String): Boolean {
         val raw = flag(el, ANDROID_NS, "exported")
@@ -417,6 +464,9 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
 
         /** Framework resource ids of the manifest attributes the checker reads; read from real aapt2 output. */
         val EXPECTED_IDS: Map<String, Long> = mapOf(
+            "name" to 0x01010003L,
+            "permission" to 0x01010006L,
+            "exported" to 0x01010010L,
             "debuggable" to 0x0101000fL,
             "allowBackup" to 0x01010280L,
             "usesCleartextTraffic" to 0x010104ecL,
@@ -432,7 +482,11 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
         )
         val PERMISSION_TAGS = listOf("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m")
 
-        /** Architecture section 13. INTERNET and REQUEST_INSTALL_PACKAGES wait for ADR-0014 to be accepted. */
+        /**
+         * Architecture section 13. The location and WRITE_SETTINGS entries are justified by that
+         * section only; an ADR or tracking task is needed before any of them lands in
+         * `src/main/AndroidManifest.xml`. INTERNET and REQUEST_INSTALL_PACKAGES wait for ADR-0014.
+         */
         val ALLOWED_PERMISSIONS = setOf(
             "android.permission.ACCESS_FINE_LOCATION",
             "android.permission.ACCESS_COARSE_LOCATION",
@@ -441,10 +495,31 @@ class ManifestHygieneChecker(private val resources: XmlResources, private val sr
         )
         val COMPONENT_TAGS = listOf("activity", "activity-alias", "service", "receiver", "provider")
 
-        /** `tag:android:name` of each component architecture section 13 lets be exported; none exists yet. */
-        val ALLOWED_EXPORTED: Set<String> = emptySet()
+        /**
+         * Components architecture section 13 lets be exported or system-bound; none exists yet.
+         * Add the home activity and, when ADR-0006 lands, the notification listener, each with the
+         * permission it must carry.
+         */
+        val ALLOWED_COMPONENTS: Set<AllowedComponent> = emptySet()
+        const val BIND_PREFIX = "android.permission.BIND_"
         val PRIVILEGED_BINDINGS = setOf("android.permission.BIND_ACCESSIBILITY_SERVICE", "android.permission.BIND_DEVICE_ADMIN")
         val PRIVILEGED_ACTIONS = setOf("android.accessibilityservice.AccessibilityService", "android.app.action.DEVICE_ADMIN_ENABLED")
+        val PRIVILEGED_META = setOf("android.accessibilityservice", "android.app.device_admin")
+        val BOUND_ACTIONS = setOf(
+            "android.service.notification.NotificationListenerService",
+            "android.view.InputMethod",
+            "android.service.dreams.DreamService",
+            "android.service.wallpaper.WallpaperService",
+            "android.service.quicksettings.action.QS_TILE",
+            "android.telecom.InCallService",
+            "android.telecom.ConnectionService",
+            "android.service.autofill.AutofillService",
+            "android.service.voice.VoiceInteractionService",
+            "android.speech.RecognitionService",
+            "android.service.media.MediaBrowserService",
+            "android.printservice.PrintService",
+            "android.service.carrier.CarrierService",
+        )
         val NOT_SHIPPED = setOf("test", "androidTest")
     }
 }
