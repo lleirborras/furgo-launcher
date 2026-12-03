@@ -40,7 +40,8 @@ data class CrashLoopConfig(
  * A third-party widget provider or plugin, named by package and class. First-party code cannot be
  * built here, so no [SafeModeDecision] can suspend the driving-state gate or the reverse camera path.
  * Use [of]; it throws [IllegalArgumentException] for anything malformed. The caller passes the
- * launcher's own application id, taken from the build or the system, never a literal.
+ * launcher's own application id, taken from the build or the system, never a literal. A package equal
+ * to or under the launcher's own, ignoring case, is rejected.
  */
 @JvmInline
 value class ThirdPartyComponent private constructor(val flattened: String) {
@@ -148,8 +149,8 @@ sealed interface SafeModeDecision {
  *
  * Safe mode persists: once decided it stays, and every start returns it, until [reenable] or
  * [reenableAll] clears it. A crash during a safe-mode start does not end it. If a start that is
- * already suspending components reaches the crash threshold again, the decision escalates to
- * [SafeModeDecision.SuspendAll].
+ * already suspending components reaches the crash threshold again, the decision may escalate to
+ * [SafeModeDecision.SuspendAll] (see below).
  *
  * A crash is counted when it comes at most the window after the start. A crash later than that,
  * or with no known start, is not counted and clears the count: the run before it was stable.
@@ -159,7 +160,8 @@ sealed interface SafeModeDecision {
  *
  * While components are suspended, a new loop adds the newly named components (within the package and
  * component caps of [CrashLoopConfig]), and escalates when a counted crash is unattributed or names a
- * package that already has a suspended component.
+ * component that is already suspended. A second provider of an already-suspended package is added, not
+ * escalated.
  * Per-item re-enable under [SafeModeDecision.SuspendAll] belongs to T-072.
  *
  * Attribution rule: when every counted crash names a component the decision suspends those
@@ -227,6 +229,20 @@ class CrashLoopDetector(
         return true
     }
 
+    /**
+     * Lifts the suspension of every component of [packageName] in one save (REQ-SYS-050 banner, the
+     * package is the unit the banner shows). Returns false when none of its components is suspended.
+     */
+    fun reenablePackage(packageName: String): Boolean {
+        val state = store.load()
+        val current = state.suspension as? SafeModeDecision.SuspendComponents ?: return false
+        val rest = current.components.filterNot { it.packageName == packageName }.toSet()
+        if (rest.size == current.components.size) return false
+        val next = if (rest.isEmpty()) SafeModeDecision.Normal else SafeModeDecision.SuspendComponents(rest)
+        store.save(state.copy(suspension = next, crashes = emptyList()))
+        return true
+    }
+
     /** Ends safe mode and clears the count. */
     fun reenableAll() {
         store.save(store.load().copy(suspension = SafeModeDecision.Normal, crashes = emptyList()))
@@ -241,14 +257,13 @@ class CrashLoopDetector(
 
     /**
      * Another loop while components are suspended. Escalates when a counted crash is unattributed
-     * or names a package that already has a suspended component (the suspension did not help, and a
-     * package that keeps naming new classes must not grow the set), or when the set would pass the
-     * package or component cap. Otherwise adds the newly named components.
+     * or names a component that is already suspended (the suspension did not help), or when the set
+     * would pass the package or component cap; the caps also bound a package that names a new class
+     * every loop. Otherwise adds the newly named components, including other providers of a suspended package.
      */
     private fun extend(current: SafeModeDecision.SuspendComponents, crashes: List<CrashRecord>): SafeModeDecision {
         val named = crashes.map { it.component }
-        val suspendedPackages = current.components.map { it.packageName }.toSet()
-        if (named.any { it == null || it.packageName in suspendedPackages }) return SafeModeDecision.SuspendAll
+        if (named.any { it == null || it in current.components }) return SafeModeDecision.SuspendAll
         return capped(current.components + named.filterNotNull())
     }
 
