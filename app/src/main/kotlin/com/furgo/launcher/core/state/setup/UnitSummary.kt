@@ -83,12 +83,13 @@ sealed interface FeatureLabel {
 
             /**
              * Code points that render as nothing yet are marks, not format characters, so the format check misses
-             * them: combining grapheme joiner, variation selectors and Mongolian free variation selectors.
+             * them: combining grapheme joiner, Khmer inherent vowels, variation selectors and Mongolian free variation selectors.
+             * Every other default-ignorable code point is a format character or one of [FILLERS], already rejected.
              */
             private fun isInvisibleMark(cp: Int) =
-                cp == 0x034F || cp in 0xFE00..0xFE0F || cp in 0x180B..0x180F || cp in 0xE0100..0xE01EF
+                cp == 0x034F || cp == 0x17B4 || cp == 0x17B5 || cp in 0xFE00..0xFE0F || cp in 0x180B..0x180F || cp in 0xE0100..0xE01EF
 
-            /** The text with [isInvisibleMark] code points removed, for comparison only; the label keeps them. */
+            /** The text with [isInvisibleMark] code points removed, then NFKC and lower case, for comparison only; the label keeps them. */
             private fun comparisonKey(t: String): String = buildString {
                 var i = 0
                 while (i < t.length) {
@@ -96,7 +97,7 @@ sealed interface FeatureLabel {
                     if (!isInvisibleMark(cp)) appendCodePoint(cp)
                     i += Character.charCount(cp)
                 }
-            }.lowercase()
+            }.let { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT) }
 
             /**
              * True when the text has a letter or digit, no mark stands without a base (start of text or after
@@ -246,19 +247,18 @@ data class UnitSummary(
         }
 
         /**
-         * A labeler that throws gives no label; it must not break the unit summary. Catches Exception, LinkageError
-         * (missing or changed plugin class) and StackOverflowError; OutOfMemoryError and other VM errors propagate.
+         * A labeler that throws gives no label; it must not break the unit summary. Catches every Throwable (Exception,
+         * LinkageError, AssertionError, NotImplementedError) except a VirtualMachineError other than StackOverflowError,
+         * which propagates (OutOfMemoryError). An InterruptedException sets the interrupt flag again.
          * Homoglyphs (a Cyrillic look-alike of a launcher word) are not detected: T-068 must show the plugin name
          * next to the label.
          */
         private fun safeLabel(labeler: FeatureLabeler, featureId: String): String? =
             try {
                 labeler.labelFor(featureId)
-            } catch (e: Exception) {
-                null
-            } catch (e: LinkageError) {
-                null
-            } catch (e: StackOverflowError) {
+            } catch (e: Throwable) {
+                if (e is InterruptedException) Thread.currentThread().interrupt()
+                if (e is VirtualMachineError && e !is StackOverflowError) throw e
                 null
             }
 
