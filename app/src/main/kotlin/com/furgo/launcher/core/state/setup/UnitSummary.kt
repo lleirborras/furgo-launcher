@@ -74,16 +74,66 @@ sealed interface FeatureLabel {
             /** Characters that render as nothing; a text made of them looks blank. */
             private val FILLERS = setOf('\u2800', '\u3164', '\u115F', '\u1160', '\uFFA0')
 
+            /** Longest run of combining marks after one base; Burmese and Tibetan stacks reach 5, stream-safe text 30. */
+            const val MAX_MARK_RUN = 8
+
+            private fun isMark(cp: Int) = Character.getType(cp).toByte().let {
+                it == Character.NON_SPACING_MARK || it == Character.ENCLOSING_MARK || it == Character.COMBINING_SPACING_MARK
+            }
+
+            /**
+             * Code points that render as nothing yet are marks, not format characters, so the format check misses
+             * them: combining grapheme joiner, Khmer inherent vowels, variation selectors and Mongolian free variation selectors.
+             * Every other default-ignorable code point is a format character or one of [FILLERS], already rejected.
+             */
+            private fun isInvisibleMark(cp: Int) =
+                cp == 0x034F || cp == 0x17B4 || cp == 0x17B5 || cp in 0xFE00..0xFE0F || cp in 0x180B..0x180F || cp in 0xE0100..0xE01EF
+
+            /** The text with [isInvisibleMark] code points removed, then NFKC and lower case, for comparison only; the label keeps them. */
+            private fun comparisonKey(t: String): String = buildString {
+                var i = 0
+                while (i < t.length) {
+                    val cp = t.codePointAt(i)
+                    if (!isInvisibleMark(cp)) appendCodePoint(cp)
+                    i += Character.charCount(cp)
+                }
+            }.let { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT) }
+
+            /**
+             * True when the text has a letter or digit, no mark stands without a base (start of text or after
+             * whitespace), and no mark run exceeds [MAX_MARK_RUN], so marks cannot make text look blank or stacked.
+             * Walks by code point.
+             */
+            private fun hasBaseText(t: String): Boolean {
+                var run = 0
+                var prevSpace = true
+                var visible = false
+                var i = 0
+                while (i < t.length) {
+                    val cp = t.codePointAt(i)
+                    if (isMark(cp)) {
+                        if (prevSpace || ++run > MAX_MARK_RUN) return false
+                    } else {
+                        run = 0
+                        if (Character.isLetterOrDigit(cp)) visible = true
+                    }
+                    prevSpace = Character.isWhitespace(cp) || Character.isSpaceChar(cp)
+                    i += Character.charCount(cp)
+                }
+                return visible
+            }
+
             /**
              * Rejects blank, over-long text, text with control, format, line or paragraph separator, private use or unassigned
-             * code points (same rule as feature reasons, by code point) or invisible filler characters, and text that equals the raw id, a launcher
+             * code points (same rule as feature reasons, by code point) or invisible filler characters, text with no letter or digit or with combining marks that lack a base or stack past [MAX_MARK_RUN], and text that equals (ignoring invisible marks such as variation selectors and U+034F) the raw id, a launcher
              * feature id, a launcher label name or a launcher-owned string name, so it cannot imitate launcher wording.
              */
             fun accepts(text: String, featureId: String, launcherIds: Set<String>, launcherLabelNames: Set<String>): Boolean {
                 val t = text.trim()
-                if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || hasForbiddenCharacter(t) || t.any { it in FILLERS }) return false
-                val key = t.lowercase()
-                return key != featureId.lowercase() &&
+                if (t.isEmpty() || t.length > MAX_TEXT_LENGTH || hasForbiddenCharacter(t) || t.any { it in FILLERS } || !hasBaseText(t)) return false
+                val key = comparisonKey(t)
+                val idKey = comparisonKey(featureId)
+                return key != idKey &&
                     key !in launcherIds &&
                     key !in launcherLabelNames &&
                     UnitReasonId.entries.none { it.stringName == key }
@@ -196,11 +246,27 @@ data class UnitSummary(
             }
         }
 
+        /**
+         * A labeler that throws gives no label; it must not break the unit summary. Catches every Throwable (Exception,
+         * LinkageError, AssertionError, NotImplementedError) except a VirtualMachineError other than StackOverflowError,
+         * which propagates (OutOfMemoryError). An InterruptedException sets the interrupt flag again.
+         * Homoglyphs (a Cyrillic look-alike of a launcher word) are not detected: T-068 must show the plugin name
+         * next to the label.
+         */
+        private fun safeLabel(labeler: FeatureLabeler, featureId: String): String? =
+            try {
+                labeler.labelFor(featureId)
+            } catch (e: Throwable) {
+                if (e is InterruptedException) Thread.currentThread().interrupt()
+                if (e is VirtualMachineError && e !is StackOverflowError) throw e
+                null
+            }
+
         private fun labelOf(feature: FeatureDeclaration, launcherIds: Set<String>, labeler: FeatureLabeler): FeatureLabel? =
             if (feature.source == FeatureSource.LAUNCHER) {
                 FeatureLabel.Launcher("feature_" + launcherStringSuffix(feature.id))
             } else {
-                labeler.labelFor(feature.id)?.takeIf { FeatureLabel.Plugin.accepts(it, feature.id, launcherIds, launcherIds.map { id -> "feature_" + launcherStringSuffix(id) }.toSet()) }
+                safeLabel(labeler, feature.id)?.takeIf { FeatureLabel.Plugin.accepts(it, feature.id, launcherIds, launcherIds.map { id -> "feature_" + launcherStringSuffix(id) }.toSet()) }
                     ?.let { FeatureLabel.Plugin(it.trim(), feature.id) }
             }
 

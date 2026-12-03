@@ -191,6 +191,87 @@ class UnitSummaryTest {
 
     // REQ-CORE-046
     @Test
+    fun pluginTextOfCombiningMarksOrWithoutALetterGivesNoLabel() {
+        assertEquals(null, pluginLabel(u(0x0300, 0x0301)))
+        assertEquals(null, pluginLabel("a " + u(0x0301)))
+        assertEquals(null, pluginLabel("a" + u(0x0300).repeat(FeatureLabel.Plugin.MAX_MARK_RUN + 1)))
+        assertEquals("a" + u(0x0300).repeat(FeatureLabel.Plugin.MAX_MARK_RUN), (pluginLabel("a" + u(0x0300).repeat(FeatureLabel.Plugin.MAX_MARK_RUN)) as FeatureLabel.Plugin).text)
+        assertEquals(null, pluginLabel("a" + u(0x1D167).repeat(19)))
+        assertEquals(null, pluginLabel(u(0x1D167) + "a"))
+        assertEquals(null, pluginLabel("a" + u(0xE0100).repeat(19)))
+        assertEquals(null, pluginLabel("...."))
+        val decomposed = "Cafe" + u(0x0301)
+        assertEquals(decomposed, (pluginLabel(decomposed) as FeatureLabel.Plugin).text)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun legitimateTextInMarkHeavyAndSupplementaryScriptsIsAccepted() {
+        val burmese = u(0x1019, 0x103C, 0x102D, 0x102F, 0x1037)
+        val tibetan = u(0x0F40, 0x0FB1, 0x0F72, 0x0F7A, 0x0F7C, 0x0F83)
+        val cjk = u(0x97F3, 0x697D)
+        val extB = u(0x20000, 0x20001)
+        val adlam = u(0x1E900, 0x1E901)
+        val thai = u(0x0E19, 0x0E49, 0x0E33, 0x0E40, 0x0E1E, 0x0E25, 0x0E07)
+        val devanagari = u(0x0939, 0x093F, 0x0928, 0x094D, 0x0926, 0x0940)
+        val arabic = u(0x0628, 0x0651, 0x064E, 0x064B)
+        for (t in listOf(thai, devanagari, arabic, burmese, tibetan, cjk, extB, adlam, u(0x2764, 0xFE0F) + " Music", "1" + u(0xFE0F, 0x20E3), "A" + u(0x1D167))) {
+            assertEquals(t, (pluginLabel(t) as FeatureLabel.Plugin).text)
+        }
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun invisibleMarksDoNotDefeatTheLauncherNameChecks() {
+        assertEquals(null, pluginLabel(media.id.take(3) + u(0x034F) + media.id.drop(3)))
+        assertEquals(null, pluginLabel(media.id + u(0xFE0F)))
+        assertEquals(null, pluginLabel(media.id.take(3) + u(0x180B) + media.id.drop(3)))
+        assertEquals(null, pluginLabel(pluginFeature.id + u(0xE0100)))
+        assertEquals(null, pluginLabel("feature_media_pnow__pl" + u(0x034F) + "aying"))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun everyInvisibleMarkIsIgnoredWhenComparingNames() {
+        val invisible = listOf(0x034F, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0xFE00, 0xFE0F, 0xE0100, 0xE01EF)
+        for (cp in invisible) {
+            assertEquals("U+" + cp.toString(16), null, pluginLabel(media.id + u(cp)))
+            assertEquals("U+" + cp.toString(16), null, pluginLabel(media.id.take(2) + u(cp) + media.id.drop(2)))
+        }
+        assertEquals(null, pluginLabel(u(0xFF4D, 0xFF45, 0xFF44, 0xFF49, 0xFF41, 0xFF0E) + media.id.substringAfter('.')))
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun labelerThatThrowsAnErrorGivesNoLabelButOutOfMemoryPropagates() {
+        for (t in listOf<Throwable>(NoClassDefFoundError("x"), AbstractMethodError("x"), AssertionError("x"), NotImplementedError(), InterruptedException(), StackOverflowError())) {
+            val s = UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), registry, true, FeatureLabeler { throw t })
+            assertEquals(null, s.features.single { it.source == FeatureSource.PLUGIN }.label)
+        }
+        assertTrue(Thread.interrupted())
+        var propagated = false
+        try {
+            UnitSummary.of(report(UnitProbeFixture().apiLevel(33).lowRam(false)), registry, true, FeatureLabeler { throw OutOfMemoryError() })
+        } catch (e: OutOfMemoryError) {
+            propagated = true
+        }
+        assertTrue(propagated)
+    }
+
+    // REQ-CORE-046
+    @Test
+    fun labelerThatThrowsGivesNoLabelAndKeepsTheSummary() {
+        val s = UnitSummary.of(
+            report(UnitProbeFixture().apiLevel(33).lowRam(false)),
+            registry,
+            true,
+            FeatureLabeler { error("boom") },
+        )
+        assertEquals(null, s.features.single { it.source == FeatureSource.PLUGIN }.label)
+    }
+
+    // REQ-CORE-046
+    @Test
     fun pluginTextEqualToALauncherLabelNameGivesNoLabel() {
         assertEquals(null, pluginLabel("feature_media_pnow__playing"))
     }
