@@ -215,18 +215,25 @@ class ManifestHygieneChecker(
     /**
      * A component is exported when `android:exported` is true, when it is absent on a component
      * with an intent filter, or when its value cannot be read as a boolean (fail closed). Each
-     * exported component, and each one bound by the system (a `BIND_` permission or a known
-     * system-binding action), must match an entry of [allowedComponents] (architecture section 13).
+     * exported component, and each one that carries a permission or a known system-binding action,
+     * must match an entry of [allowedComponents] (architecture section 13). The permission is the
+     * component's own, else the one on `<application>`, as the platform resolves it.
      * Accessibility and device admin are rejected even when not exported. A permission, action or
      * meta-data name that is a reference (or, packaged, not a literal string) fails closed.
      */
     private fun checkComponents(app: Element, packaged: Boolean, out: MutableList<Violation>) {
+        var appPermission: String? = null
+        app.getAttributeNodeNS(ANDROID_NS, "permission")?.let { node ->
+            if (isLiteral(node, packaged)) appPermission = node.value.takeIf { it.isNotEmpty() }
+            else out += Violation(Rule.BINDING_NOT_LITERAL, "application android:permission is not a literal (${node.value})")
+        }
         for (tag in COMPONENT_TAGS) {
             for (el in children(app, tag)) {
                 val name = attr(el, "name")
                 val id = "$tag:${name ?: "(no android:name)"}"
-                var perm: String? = null
+                var perm: String? = appPermission
                 el.getAttributeNodeNS(ANDROID_NS, "permission")?.let { node ->
+                    perm = null
                     if (isLiteral(node, packaged)) perm = node.value.takeIf { it.isNotEmpty() }
                     else out += Violation(Rule.BINDING_NOT_LITERAL, "$id android:permission is not a literal (${node.value})")
                 }
@@ -240,7 +247,7 @@ class ManifestHygieneChecker(
                 val allowed = name != null && AllowedComponent(id, perm) in allowedComponents
                 if (privileged) {
                     out += Violation(Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, id)
-                } else if ((perm?.startsWith(BIND_PREFIX) == true || actions.any { it in BOUND_ACTIONS }) && !allowed) {
+                } else if ((perm != null || actions.any { it in BOUND_ACTIONS }) && !allowed) {
                     out += Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, id)
                 }
                 if (isExported(el, tag) && !allowed) {
@@ -467,6 +474,8 @@ class ManifestHygieneChecker(
             "name" to 0x01010003L,
             "permission" to 0x01010006L,
             "exported" to 0x01010010L,
+            "sharedUserId" to 0x0101000bL,
+            "sharedUserMaxSdkVersion" to 0x0101064dL,
             "debuggable" to 0x0101000fL,
             "allowBackup" to 0x01010280L,
             "usesCleartextTraffic" to 0x010104ecL,
@@ -501,7 +510,6 @@ class ManifestHygieneChecker(
          * permission it must carry.
          */
         val ALLOWED_COMPONENTS: Set<AllowedComponent> = emptySet()
-        const val BIND_PREFIX = "android.permission.BIND_"
         val PRIVILEGED_BINDINGS = setOf("android.permission.BIND_ACCESSIBILITY_SERVICE", "android.permission.BIND_DEVICE_ADMIN")
         val PRIVILEGED_ACTIONS = setOf("android.accessibilityservice.AccessibilityService", "android.app.action.DEVICE_ADMIN_ENABLED")
         val PRIVILEGED_META = setOf("android.accessibilityservice", "android.app.device_admin")
@@ -516,7 +524,7 @@ class ManifestHygieneChecker(
             "android.service.autofill.AutofillService",
             "android.service.voice.VoiceInteractionService",
             "android.speech.RecognitionService",
-            "android.service.media.MediaBrowserService",
+            "android.media.browse.MediaBrowserService",
             "android.printservice.PrintService",
             "android.service.carrier.CarrierService",
         )

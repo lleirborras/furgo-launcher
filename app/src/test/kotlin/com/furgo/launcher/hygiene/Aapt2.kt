@@ -215,7 +215,7 @@ object XmlProto {
             ref.str(3)?.let { return "@$it" to false }
         }
         item.msg(2)?.str(1)?.let { return it to true }
-        "<compiled>" to true
+        "<compiled>" to false
     }
 }
 
