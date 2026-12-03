@@ -319,7 +319,7 @@ class CrashLoopTest {
     }
 
     // REQ-SYS-051
-    @Test fun suspendingMoreThanEightComponentsEscalates() {
+    @Test fun suspendingMoreThanEightPackagesEscalates() {
         fun c(n: Int) = comp("org.example.p$n", "C")
         repeat(3) { startAndCrash(1_000, c(0)) }
         assertTrue(detector.onStart() is SafeModeDecision.SuspendComponents)
@@ -332,14 +332,77 @@ class CrashLoopTest {
     }
 
     // REQ-SYS-051
-    @Test fun capCountsPackagesNotClasses() {
+    @Test fun packageNamingNewClassEveryLoopEscalatesAndSetStaysBounded() {
         repeat(3) { startAndCrash(1_000, comp("org.example.big", "C0")) }
-        detector.onStart()
-        for (n in 1..20) {
-            repeat(3) { startAndCrash(1_000, comp("org.example.big", "C$n")) }
-            assertTrue(detector.onStart() is SafeModeDecision.SuspendComponents)
+        assertTrue(detector.onStart() is SafeModeDecision.SuspendComponents)
+        repeat(3) { startAndCrash(1_000, comp("org.example.big", "C1")) }
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun componentCapBoundsTheFirstDecision() {
+        val d = CrashLoopDetector(store, clock, CrashLoopConfig(maxCrashes = 17, windowMillis = 60_000L))
+        repeat(17) {
+            d.onStart()
+            clock.advanceMillis(1_000)
+            d.recordCrash(comp("org.example.one", "C$it"))
         }
-        assertEquals(21, (store.state.suspension as SafeModeDecision.SuspendComponents).components.size)
+        assertEquals(SafeModeDecision.SuspendAll, d.onStart())
+    }
+
+    // REQ-SYS-051
+    @Test fun exactlyEightPackagesOnFirstDecisionStaysAttributed() {
+        val d = CrashLoopDetector(store, clock, CrashLoopConfig(maxCrashes = 8, windowMillis = 60_000L))
+        repeat(8) {
+            d.onStart()
+            clock.advanceMillis(1_000)
+            d.recordCrash(comp("org.example.p$it", "C"))
+        }
+        assertEquals(8, (d.onStart() as SafeModeDecision.SuspendComponents).components.size)
+    }
+
+    // REQ-SYS-051
+    @Test fun capsAreInjectable() {
+        val d = CrashLoopDetector(store, clock, CrashLoopConfig(maxCrashes = 2, maxSuspendedPackages = 1, maxSuspendedComponents = 2))
+        repeat(2) {
+            d.onStart()
+            clock.advanceMillis(1_000)
+            d.recordCrash(comp("org.example.p$it", "C"))
+        }
+        assertEquals(SafeModeDecision.SuspendAll, d.onStart())
+        assertTrue(runCatching { CrashLoopConfig(maxSuspendedPackages = 0) }.isFailure)
+        assertTrue(runCatching { CrashLoopConfig(maxSuspendedPackages = 4, maxSuspendedComponents = 3) }.isFailure)
+    }
+
+    // REQ-SYS-051
+    @Test fun invalidFirstPartyPackageIsRejected() {
+        for (own in listOf(" com.furgo.launcher", "com.furgo.launcher ", "com.furgo.launcher\n", "com.furgo.launcher.", "", "nodot", ".com.x")) {
+            assertTrue("[$own]", runCatching { ThirdPartyComponent.of("org.example.p", "X", own) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertEquals("org.example.p/X", ThirdPartyComponent.of("org.example.p", "X", "com.furgo.launcher").flattened)
+    }
+
+    // REQ-SYS-051
+    @Test fun firstPartyCheckIgnoresCase() {
+        for (pkg in listOf("COM.FURGO.LAUNCHER", "Com.Furgo.Launcher.Sub")) {
+            assertTrue(pkg, runCatching { comp(pkg, "X") }.isFailure)
+        }
+    }
+
+    // REQ-SYS-051
+    @Test fun ofOrNullReturnsNullForHostileNamesAndNeverThrows() {
+        assertEquals(null, ThirdPartyComponent.ofOrNull("org.example.p", "a".repeat(300), OWN_PACKAGE))
+        assertEquals(null, ThirdPartyComponent.ofOrNull("org.example.p", "Kl\u00e4ss", OWN_PACKAGE))
+        assertEquals(null, ThirdPartyComponent.ofOrNull("com.furgo.launcher.x", "X", OWN_PACKAGE))
+        assertEquals(null, ThirdPartyComponent.ofOrNull("", "", OWN_PACKAGE))
+        assertEquals("org.example.p/X", ThirdPartyComponent.ofOrNull("org.example.p", "X", OWN_PACKAGE)?.flattened)
+        assertTrue(runCatching { ThirdPartyComponent.ofOrNull("org.example.p", "X", " ") }.isFailure)
+    }
+
+    // REQ-SYS-051
+    @Test fun failedNameIsRecordedAsUnattributedAndSuspendsAll() {
+        repeat(3) { startAndCrash(1_000, ThirdPartyComponent.ofOrNull("com.furgo.launcher.x", "X", OWN_PACKAGE)) }
+        assertEquals(SafeModeDecision.SuspendAll, detector.onStart())
     }
 
     // REQ-SYS-051

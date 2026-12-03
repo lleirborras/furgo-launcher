@@ -34,7 +34,8 @@ In safe mode the driver sees a working home, a banner naming what was suspended,
 - Component ids come from the system-resolved `ComponentName` (REQ-PLUG-112), never from plugin-supplied strings. The platform layer builds `ThirdPartyComponent` with the launcher's own application id taken from the system, not a literal.
 - The production `CrashLoopStore` never throws from `load()` (missing or corrupt file gives an empty state) and keeps the suspension across reboot; it may drop only the start stamp and the counted crashes.
 - `CrashLoopDetector.onStart` is the first call in `Application.onCreate`, before any crash handler or third-party work.
-- The suspended-item cap counts packages, not classes.
+- Safe mode never throws out of the crash handler. Component names can be attacker-chosen (over 255 chars, non-ASCII class name, a package under the launcher's own). The platform layer builds them with `ThirdPartyComponent.ofOrNull`; a null is recorded with `recordCrash(null)`, an unattributed crash that leads to `SuspendAll`.
+- The unit of re-enable in the banner is the package. The detector's attributed suspension caps at 8 packages and 16 components (`CrashLoopConfig`); one package that keeps naming new classes escalates to `SuspendAll` instead of growing the set. The banner lists packages and lifts every component of a package together, so the banner and the detector agree.
 
 ## Out of scope
 Crash-loop logic (T-018). Plugin crash attribution (follows T-142).

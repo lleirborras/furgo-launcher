@@ -1,6 +1,7 @@
 package com.furgo.launcher.core.system.safemode
 
 import com.furgo.launcher.core.common.Clock
+import java.util.Locale
 
 /** Proposal (architecture.md section 15): crashes that make a loop. Field use may change it. */
 const val CRASH_LOOP_MAX_CRASHES_PROPOSAL: Int = 3
@@ -8,14 +9,30 @@ const val CRASH_LOOP_MAX_CRASHES_PROPOSAL: Int = 3
 /** Proposal (architecture.md section 15): a crash counts when it comes this soon after a start. */
 const val CRASH_LOOP_WINDOW_MILLIS_PROPOSAL: Long = 60_000L
 
-/** [maxCrashes] counted crashes trigger safe mode; a crash counts when it is at most [windowMillis] after the start. */
+/** Proposal (architecture.md section 15): most packages one attributed suspension may name. */
+const val SAFE_MODE_MAX_PACKAGES_PROPOSAL: Int = 8
+
+/** Proposal (architecture.md section 15): most components one attributed suspension may name. */
+const val SAFE_MODE_MAX_COMPONENTS_PROPOSAL: Int = 16
+
+/**
+ * [maxCrashes] counted crashes trigger safe mode; a crash counts when it is at most [windowMillis] after the start.
+ * An attributed suspension that would name more than [maxSuspendedPackages] packages or
+ * [maxSuspendedComponents] components escalates to [SafeModeDecision.SuspendAll].
+ */
 data class CrashLoopConfig(
     val maxCrashes: Int = CRASH_LOOP_MAX_CRASHES_PROPOSAL,
     val windowMillis: Long = CRASH_LOOP_WINDOW_MILLIS_PROPOSAL,
+    val maxSuspendedPackages: Int = SAFE_MODE_MAX_PACKAGES_PROPOSAL,
+    val maxSuspendedComponents: Int = SAFE_MODE_MAX_COMPONENTS_PROPOSAL,
 ) {
     init {
         require(maxCrashes >= 1) { "maxCrashes must be at least 1" }
         require(windowMillis >= 0) { "window cannot be negative" }
+        require(maxSuspendedPackages >= 1) { "maxSuspendedPackages must be at least 1" }
+        require(maxSuspendedComponents >= maxSuspendedPackages) {
+            "maxSuspendedComponents must be at least maxSuspendedPackages"
+        }
     }
 }
 
@@ -35,15 +52,35 @@ value class ThirdPartyComponent private constructor(val flattened: String) {
         private val CLASS_NAME = Regex("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*")
 
         fun of(packageName: String, className: String, firstPartyPackage: String): ThirdPartyComponent {
-            require(firstPartyPackage.isNotBlank()) { "first-party package must not be blank" }
+            require(PACKAGE.matches(firstPartyPackage)) {
+                "first-party package must be a plain dotted package name with no padding"
+            }
             require(packageName.isNotBlank() && className.isNotBlank()) { "package and class must not be blank" }
             require(packageName.length + className.length + 1 <= MAX_LENGTH) { "component name too long" }
             require(PACKAGE.matches(packageName)) { "invalid package name" }
             require(CLASS_NAME.matches(className)) { "invalid class name" }
-            require(packageName != firstPartyPackage && !packageName.startsWith("$firstPartyPackage.")) {
+            val own = firstPartyPackage.lowercase(Locale.ROOT)
+            val candidate = packageName.lowercase(Locale.ROOT)
+            require(candidate != own && !candidate.startsWith("$own.")) {
                 "first-party code cannot be suspended"
             }
             return ThirdPartyComponent("$packageName/$className")
+        }
+
+        /**
+         * Like [of] for names a crash handler reads from outside: returns null instead of throwing for
+         * a malformed or first-party name. A null is recorded as an unattributed crash. A bad
+         * [firstPartyPackage] is a programming error and still throws.
+         */
+        fun ofOrNull(packageName: String, className: String, firstPartyPackage: String): ThirdPartyComponent? {
+            require(PACKAGE.matches(firstPartyPackage)) {
+                "first-party package must be a plain dotted package name with no padding"
+            }
+            return try {
+                of(packageName, className, firstPartyPackage)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
         }
     }
 }
@@ -120,8 +157,9 @@ sealed interface SafeModeDecision {
  * more after each start never trigger safe mode. A crash recorded before [onStart] ran in this
  * process is counted. Only the first crash of a process counts.
  *
- * While components are suspended, a new loop adds the newly named components (at most 8 packages), and
- * escalates only when a counted crash is unattributed or names an already-suspended component.
+ * While components are suspended, a new loop adds the newly named components (within the package and
+ * component caps of [CrashLoopConfig]), and escalates when a counted crash is unattributed or names a
+ * package that already has a suspended component.
  * Per-item re-enable under [SafeModeDecision.SuspendAll] belongs to T-072.
  *
  * Attribution rule: when every counted crash names a component the decision suspends those
@@ -203,12 +241,14 @@ class CrashLoopDetector(
 
     /**
      * Another loop while components are suspended. Escalates when a counted crash is unattributed
-     * or names a component that is already suspended (the suspension did not help), or when the
-     * set would pass [MAX_SUSPENDED_PACKAGES] packages. Otherwise adds the newly named components.
+     * or names a package that already has a suspended component (the suspension did not help, and a
+     * package that keeps naming new classes must not grow the set), or when the set would pass the
+     * package or component cap. Otherwise adds the newly named components.
      */
     private fun extend(current: SafeModeDecision.SuspendComponents, crashes: List<CrashRecord>): SafeModeDecision {
         val named = crashes.map { it.component }
-        if (named.any { it == null || it in current.components }) return SafeModeDecision.SuspendAll
+        val suspendedPackages = current.components.map { it.packageName }.toSet()
+        if (named.any { it == null || it.packageName in suspendedPackages }) return SafeModeDecision.SuspendAll
         return capped(current.components + named.filterNotNull())
     }
 
@@ -221,9 +261,11 @@ class CrashLoopDetector(
         }
     }
 
-    /** The cap counts packages, not classes: many classes of one package are one item to the user. */
+    /** Two caps: packages are the user's unit, components bound the stored set. */
     private fun capped(components: Set<ThirdPartyComponent>): SafeModeDecision =
-        if (components.map { it.packageName }.toSet().size > MAX_SUSPENDED_PACKAGES) {
+        if (components.size > config.maxSuspendedComponents ||
+            components.map { it.packageName }.toSet().size > config.maxSuspendedPackages
+        ) {
             SafeModeDecision.SuspendAll
         } else {
             SafeModeDecision.SuspendComponents(components)
@@ -231,6 +273,5 @@ class CrashLoopDetector(
 
     private companion object {
         const val NANOS_PER_MILLI = 1_000_000L
-        const val MAX_SUSPENDED_PACKAGES = 8
     }
 }
