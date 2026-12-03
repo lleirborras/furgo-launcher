@@ -117,7 +117,7 @@ class UnitCheckPerfTest {
         val l = section.lines.associate { it.label to it.value }
         assertEquals(UnitCheckPerf.NOT_LISTED, l["CPU 32-63 max frequency"])
         assertTrue(section.lines.size < UnitCheckExport.MAX_LINES)
-        assertEquals(UnitCheckPerf.NOT_LISTED, lines(values(cpus = 33))["CPU 32-32 max frequency"])
+        assertEquals(UnitCheckPerf.NOT_LISTED, lines(values(cpus = 33))["CPU 32 max frequency"])
         assertFalse(lines(values(cpus = 32)).keys.any { it.startsWith("CPU 32") })
     }
 

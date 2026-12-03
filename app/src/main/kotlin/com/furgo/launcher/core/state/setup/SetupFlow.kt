@@ -6,6 +6,7 @@ import com.furgo.launcher.core.driving.policy.SetupAction
 import com.furgo.launcher.core.state.features.FeaturePermission
 import com.furgo.launcher.core.state.features.FeatureRegistry
 import com.furgo.launcher.core.state.features.FeatureSource
+import java.util.concurrent.CancellationException
 
 /**
  * The first-run steps in the order the user sees them (REQ-CORE-040). The order is a hypothesis for the designer.
@@ -34,7 +35,7 @@ data class SetupProgress(val version: Int = SetupFlow.VERSION, val records: List
 /**
  * Persistence seam. Production must survive process death, must bound the bytes it reads before parsing, and must
  * do its I/O off the main thread. [load] returns null when nothing is stored; the flow also treats a throw as
- * "nothing stored". This slice ships no production implementation.
+ * "nothing stored". Interruption and cancellation are rethrown, not swallowed. This slice ships no production implementation.
  */
 interface SetupStore {
     fun load(): SetupProgress?
@@ -137,7 +138,10 @@ class SetupFlow(
         SetupStep.entries.map { SetupStepStatus(it, outcomes[it]) }
     }
 
-    /** Re-entry for one step the user wants to do again. Returns the step now current. */
+    /**
+     * Re-entry for one step the user wants to do again. Returns the step now current. Like [reenter] it records
+     * nothing new, but it clears a stored outcome: the caller must gate it with [mayOpen] before it shows the step.
+     */
     fun redo(step: SetupStep): SetupStep? = synchronized(lock) {
         generation++
         if (outcomes.remove(step) != null) persist()
@@ -145,11 +149,14 @@ class SetupFlow(
     }
 
     private fun advance(ticket: SetupTicket, outcome: StepOutcome): SetupAdvance {
-        val decision = mayOpen()
         return synchronized(lock) {
+            val decision = mayOpen()
             when {
                 ticket.generation != generation || currentLocked() != ticket.step -> SetupAdvance.NotCurrent
-                !decision.isAllowed -> SetupAdvance.Blocked(decision)
+                !decision.isAllowed -> {
+                    generation++
+                    SetupAdvance.Blocked(decision)
+                }
                 else -> {
                     outcomes[ticket.step] = outcome
                     generation++
@@ -167,6 +174,10 @@ class SetupFlow(
         try {
             store.save(SetupProgress(VERSION, records))
         } catch (e: VirtualMachineError) {
+            throw e
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
             // Setup goes on in memory; the worst case after a restart is one repeated step.
@@ -188,6 +199,10 @@ class SetupFlow(
             }
             return result
         } catch (e: VirtualMachineError) {
+            throw e
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
             return emptyMap()

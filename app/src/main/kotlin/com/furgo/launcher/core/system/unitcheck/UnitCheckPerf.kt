@@ -79,7 +79,8 @@ object UnitCheckPerf {
                 lines += UnitCheckLine("CPU $core max frequency", maxFrequency(sysfs, core))
             }
             if (processors > MAX_CORE_LINES) {
-                lines += UnitCheckLine("CPU $MAX_CORE_LINES-${processors - 1} max frequency", NOT_LISTED)
+                val range = if (processors - 1 == MAX_CORE_LINES) "$MAX_CORE_LINES" else "$MAX_CORE_LINES-${processors - 1}"
+                lines += UnitCheckLine("CPU $range max frequency", NOT_LISTED)
             }
         }
         lines += UnitCheckLine("Thermal status", thermalStatus(v.apiLevel, v.thermalStatus))
