@@ -344,14 +344,93 @@ class ManifestHygieneTest {
         assertEquals(emptyList<Violation>(), withAllowlist("alias_with_app_permission", setOf(AllowedComponent(alias, null))))
     }
 
+    private val prov = "provider:com.example.lib.Prov"
+
+    private fun provider(fixture: String, vararg allowed: AllowedComponent) = withAllowlist(fixture, allowed.toSet())
+
     @Test
     fun providerReadAndWritePermissionsNeedAReviewedEntry() {
-        val prov = "provider:com.example.lib.Prov"
-        val failure = listOf(bound(prov, "permission=com.example.R,com.example.W (own)"))
+        val failure = listOf(bound(prov, "read=com.example.R (own), write=com.example.W (own)"))
         assertEquals(failure, fixture("provider_permissions"))
-        assertEquals(failure, withAllowlist("provider_permissions", setOf(AllowedComponent(prov, null))))
-        assertEquals(failure, withAllowlist("provider_permissions", setOf(AllowedComponent(prov, "com.example.R"))))
-        assertEquals(emptyList<Violation>(), withAllowlist("provider_permissions", setOf(AllowedComponent(prov, "com.example.R,com.example.W"))))
+        assertEquals(failure, provider("provider_permissions", AllowedComponent(prov, null)))
+        assertEquals(failure, provider("provider_permissions", AllowedComponent(prov, "com.example.R")))
+        assertEquals(failure, provider("provider_permissions", AllowedComponent(prov, "com.example.R,com.example.W")))
+        assertEquals(emptyList<Violation>(), provider("provider_permissions", AllowedComponent(prov, "com.example.R", "com.example.W")))
+    }
+
+    @Test
+    fun providerPermissionAloneGuardsReadAndWrite() {
+        val failure = listOf(bound(prov, "permission=com.example.P (own)"))
+        assertEquals(failure, fixture("provider_permission_only"))
+        assertEquals(failure, provider("provider_permission_only", AllowedComponent(prov, "com.example.P", null)))
+        assertEquals(failure, provider("provider_permission_only", AllowedComponent(prov, null, "com.example.P")))
+        assertEquals(emptyList<Violation>(), provider("provider_permission_only", AllowedComponent(prov, "com.example.P")))
+    }
+
+    @Test
+    fun providerReadPermissionAloneLeavesWriteUnguardedAndIsAnotherKey() {
+        val failure = listOf(bound(prov, "read=com.example.P (own), write=none"))
+        assertEquals(failure, fixture("provider_read_only"))
+        assertEquals(failure, provider("provider_read_only", AllowedComponent(prov, "com.example.P")))
+        assertEquals(failure, provider("provider_read_only", AllowedComponent(prov, null, "com.example.P")))
+        assertEquals(emptyList<Violation>(), provider("provider_read_only", AllowedComponent(prov, "com.example.P", null)))
+    }
+
+    @Test
+    fun providerReadAndWriteSwapIsAnotherKey() {
+        val failure = listOf(bound(prov, "read=com.example.W (own), write=com.example.R (own)"))
+        assertEquals(failure, fixture("provider_swapped"))
+        assertEquals(failure, provider("provider_swapped", AllowedComponent(prov, "com.example.R", "com.example.W")))
+        assertEquals(emptyList<Violation>(), provider("provider_swapped", AllowedComponent(prov, "com.example.W", "com.example.R")))
+    }
+
+    @Test
+    fun providerSpecificPermissionsWinOverPermissionWhenAllThreeAreSet() {
+        val failure = listOf(bound(prov, "read=com.example.R (own), write=com.example.W (own)"))
+        assertEquals(failure, fixture("provider_all_three"))
+        assertEquals(failure, provider("provider_all_three", AllowedComponent(prov, "com.example.P")))
+        assertEquals(failure, provider("provider_all_three", AllowedComponent(prov, "com.example.R", "com.example.P")))
+        assertEquals(emptyList<Violation>(), provider("provider_all_three", AllowedComponent(prov, "com.example.R", "com.example.W")))
+    }
+
+    @Test
+    fun providerWriteInheritsTheApplicationPermissionAndTheLabelSaysSo() {
+        val failure = listOf(bound(prov, "read=com.example.R (own), write=com.example.A (inherited from <application>)"))
+        assertEquals(failure, fixture("provider_inherited_write"))
+        assertEquals(failure, provider("provider_inherited_write", AllowedComponent(prov, "com.example.R", null)))
+        assertEquals(emptyList<Violation>(), provider("provider_inherited_write", AllowedComponent(prov, "com.example.R", "com.example.A")))
+    }
+
+    @Test
+    fun aCommaInAPermissionNameCannotMergeTwoPermissions() {
+        val failure = listOf(bound(prov, "read=com.example.A,com.example.B (own), write=none"))
+        assertEquals(failure, fixture("provider_comma_name"))
+        assertEquals(failure, provider("provider_comma_name", AllowedComponent(prov, "com.example.A", "com.example.B")))
+        assertEquals(failure, provider("provider_comma_name", AllowedComponent(prov, "com.example.A,com.example.B")))
+        assertEquals(emptyList<Violation>(), provider("provider_comma_name", AllowedComponent(prov, "com.example.A,com.example.B", null)))
+    }
+
+    @Test
+    fun permissionWithALeadingSpaceIsNotALiteral() = assertOnly(
+        fixture("permission_leading_space"),
+        Rule.BINDING_NOT_LITERAL,
+        "service:com.example.lib.Svc android:permission is not a literal ( @string/p)",
+    )
+
+    @Test
+    fun permissionThatIsAThemeAttributeReferenceIsNotALiteral() = assertOnly(
+        fixture("permission_attr_reference"),
+        Rule.BINDING_NOT_LITERAL,
+        "service:com.example.lib.Svc android:permission is not a literal (?attr/p)",
+    )
+
+    @Test
+    fun packagedSharedUserMaxSdkVersionAloneFails() {
+        val max = PbW.attr("sharedUserMaxSdkVersion", ns = ManifestHygieneChecker.ANDROID_NS, value = "32", id = 0x0101064d)
+        assertEquals(
+            listOf(Violation(Rule.SHARED_USER_ID, "<manifest> android:sharedUserMaxSdkVersion")),
+            packaged(manifestApk { appWithAttrs(listOf(max), emptyList()) }, true),
+        )
     }
 
     @Test

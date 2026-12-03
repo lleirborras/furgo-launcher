@@ -47,8 +47,19 @@ enum class Rule {
     SHARED_USER_ID,
 }
 
-/** A reviewed component: `tag:android:name` plus the `android:permission` it must carry, or null for none. */
-data class AllowedComponent(val id: String, val permission: String?)
+/**
+ * A reviewed component: `tag:android:name` plus the effective permission that guards reads and the
+ * one that guards writes, each null for none. For every tag but `provider`, and for a provider with
+ * only `android:permission`, read and write are the same permission: use the two-argument form. A
+ * provider's effective read is `readPermission`, else `permission`, else the `<application>`
+ * permission, and its effective write is `writePermission`, else `permission`, else the
+ * `<application>` one (as the platform resolves them). The key is the ordered pair, so
+ * `permission=P` (read and write guarded) is not `readPermission=P` alone (write unguarded), a
+ * read/write swap is a different entry, and a ',' in a name cannot merge two permissions.
+ */
+data class AllowedComponent(val id: String, val read: String?, val write: String?) {
+    constructor(id: String, permission: String?) : this(id, permission, permission)
+}
 
 data class Violation(val rule: Rule, val detail: String)
 
@@ -218,8 +229,8 @@ class ManifestHygieneChecker(
      * exported component, and each one that carries a permission or a known system-binding action,
      * must match an entry of [allowedComponents] (architecture section 13). The permission is the
      * component's own, else the one on `<application>`, as the platform resolves it; an
-     * `activity-alias` never inherits it. A provider's `readPermission` and `writePermission`
-     * count too: its entry carries the distinct non-null permissions, sorted and joined by `,`.
+     * `activity-alias` never inherits it. A provider has an effective read and an effective
+     * write permission (see [AllowedComponent]); its entry carries both, as an ordered pair.
      * Not checked (a known gap, see docs/dev-setup.md): `grantUriPermissions`, `<path-permission>`
      * and `<grant-uri-permission>` on a provider.
      * Accessibility and device admin are rejected even when not exported. A permission, action or
@@ -235,26 +246,19 @@ class ManifestHygieneChecker(
             for (el in children(app, tag)) {
                 val name = attr(el, "name")
                 val id = "$tag:${name ?: "(no android:name)"}"
-                var perm: String? = if (tag == "activity-alias") null else appPermission
-                var source = if (perm != null) "inherited from <application>" else "own"
-                el.getAttributeNodeNS(ANDROID_NS, "permission")?.let { node ->
-                    perm = null
-                    source = "own"
-                    if (isLiteral(node, packaged)) perm = node.value.takeIf { it.isNotEmpty() }
-                    else out += Violation(Rule.BINDING_NOT_LITERAL, "$id android:permission is not a literal (${node.value})")
+                // A permission attribute that is present replaces the inherited value, even when empty (unguarded).
+                fun effective(attrName: String): Pair<String?, String>? {
+                    val node = el.getAttributeNodeNS(ANDROID_NS, attrName) ?: return null
+                    if (isLiteral(node, packaged)) return node.value.takeIf { it.isNotEmpty() } to "own"
+                    out += Violation(Rule.BINDING_NOT_LITERAL, "$id android:$attrName is not a literal (${node.value})")
+                    return null to "own"
                 }
-                val providerPerms = if (tag != "provider") emptyList() else listOf("readPermission", "writePermission").mapNotNull { n ->
-                    el.getAttributeNodeNS(ANDROID_NS, n)?.let { node ->
-                        if (isLiteral(node, packaged)) node.value.takeIf { it.isNotEmpty() }
-                        else {
-                            out += Violation(Rule.BINDING_NOT_LITERAL, "$id android:$n is not a literal (${node.value})")
-                            null
-                        }
-                    }
-                }
-                if (providerPerms.isNotEmpty()) source = "own"
-                val perms = (listOfNotNull(perm) + providerPerms).distinct().sorted()
-                val key = perms.takeIf { it.isNotEmpty() }?.joinToString(",")
+                val inherited = (if (tag == "activity-alias") null else appPermission) to "inherited from <application>"
+                val own = effective("permission")
+                val read = (if (tag == "provider") effective("readPermission") else null) ?: own ?: inherited
+                val write = (if (tag == "provider") effective("writePermission") else null) ?: own ?: inherited
+                val perms = listOfNotNull(read.first, write.first).distinct()
+                val key = perms.takeIf { it.isNotEmpty() }
                 val actions = mutableSetOf<String>()
                 for (action in descendants(el).filter { local(it) == "action" }) {
                     val node = action.getAttributeNodeNS(ANDROID_NS, "name") ?: continue
@@ -262,12 +266,12 @@ class ManifestHygieneChecker(
                     else out += Violation(Rule.BINDING_NOT_LITERAL, "$id action name is not a literal (${node.value})")
                 }
                 val privileged = perms.any { it in PRIVILEGED_BINDINGS } || actions.any { it in PRIVILEGED_ACTIONS }
-                val allowed = name != null && AllowedComponent(id, key) in allowedComponents
+                val allowed = name != null && AllowedComponent(id, read.first, write.first) in allowedComponents
                 val boundAction = actions.firstOrNull { it in BOUND_ACTIONS }
                 if (privileged) {
                     out += Violation(Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, id)
                 } else if ((key != null || boundAction != null) && !allowed) {
-                    val what = if (key != null) "permission=$key ($source)" else "permission=none (system-binding action $boundAction)"
+                    val what = if (key != null) describe(read, write) else "permission=none (system-binding action $boundAction)"
                     out += Violation(
                         Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED,
                         "$id $what; add a reviewed AllowedComponent(id, permission) to ALLOWED_COMPONENTS",
@@ -288,8 +292,14 @@ class ManifestHygieneChecker(
         }
     }
 
+    private fun describe(read: Pair<String?, String>, write: Pair<String?, String>): String {
+        fun part(p: Pair<String?, String>) = p.first?.let { "$it (${p.second})" } ?: "none"
+        return if (read == write) "permission=${part(read)}" else "read=${part(read)}, write=${part(write)}"
+    }
+
+    /** A leading '@', '?' or whitespace may be a reference the platform trims and resolves: fail closed. */
     private fun isLiteral(node: Node, packaged: Boolean): Boolean =
-        !node.nodeValue.startsWith("@") && (!packaged || node.getUserData(STRING_ONLY) == true)
+        node.nodeValue.firstOrNull()?.let { it == '@' || it == '?' || it.isWhitespace() } != true && (!packaged || node.getUserData(STRING_ONLY) == true)
 
     private fun isExported(el: Element, tag: String): Boolean {
         val raw = flag(el, ANDROID_NS, "exported")
