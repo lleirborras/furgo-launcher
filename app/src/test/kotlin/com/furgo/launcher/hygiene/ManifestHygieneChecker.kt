@@ -217,7 +217,11 @@ class ManifestHygieneChecker(
      * with an intent filter, or when its value cannot be read as a boolean (fail closed). Each
      * exported component, and each one that carries a permission or a known system-binding action,
      * must match an entry of [allowedComponents] (architecture section 13). The permission is the
-     * component's own, else the one on `<application>`, as the platform resolves it.
+     * component's own, else the one on `<application>`, as the platform resolves it; an
+     * `activity-alias` never inherits it. A provider's `readPermission` and `writePermission`
+     * count too: its entry carries the distinct non-null permissions, sorted and joined by `,`.
+     * Not checked (a known gap, see docs/dev-setup.md): `grantUriPermissions`, `<path-permission>`
+     * and `<grant-uri-permission>` on a provider.
      * Accessibility and device admin are rejected even when not exported. A permission, action or
      * meta-data name that is a reference (or, packaged, not a literal string) fails closed.
      */
@@ -231,24 +235,43 @@ class ManifestHygieneChecker(
             for (el in children(app, tag)) {
                 val name = attr(el, "name")
                 val id = "$tag:${name ?: "(no android:name)"}"
-                var perm: String? = appPermission
+                var perm: String? = if (tag == "activity-alias") null else appPermission
+                var source = if (perm != null) "inherited from <application>" else "own"
                 el.getAttributeNodeNS(ANDROID_NS, "permission")?.let { node ->
                     perm = null
+                    source = "own"
                     if (isLiteral(node, packaged)) perm = node.value.takeIf { it.isNotEmpty() }
                     else out += Violation(Rule.BINDING_NOT_LITERAL, "$id android:permission is not a literal (${node.value})")
                 }
+                val providerPerms = if (tag != "provider") emptyList() else listOf("readPermission", "writePermission").mapNotNull { n ->
+                    el.getAttributeNodeNS(ANDROID_NS, n)?.let { node ->
+                        if (isLiteral(node, packaged)) node.value.takeIf { it.isNotEmpty() }
+                        else {
+                            out += Violation(Rule.BINDING_NOT_LITERAL, "$id android:$n is not a literal (${node.value})")
+                            null
+                        }
+                    }
+                }
+                if (providerPerms.isNotEmpty()) source = "own"
+                val perms = (listOfNotNull(perm) + providerPerms).distinct().sorted()
+                val key = perms.takeIf { it.isNotEmpty() }?.joinToString(",")
                 val actions = mutableSetOf<String>()
                 for (action in descendants(el).filter { local(it) == "action" }) {
                     val node = action.getAttributeNodeNS(ANDROID_NS, "name") ?: continue
                     if (isLiteral(node, packaged)) actions += node.value
                     else out += Violation(Rule.BINDING_NOT_LITERAL, "$id action name is not a literal (${node.value})")
                 }
-                val privileged = perm in PRIVILEGED_BINDINGS || actions.any { it in PRIVILEGED_ACTIONS }
-                val allowed = name != null && AllowedComponent(id, perm) in allowedComponents
+                val privileged = perms.any { it in PRIVILEGED_BINDINGS } || actions.any { it in PRIVILEGED_ACTIONS }
+                val allowed = name != null && AllowedComponent(id, key) in allowedComponents
+                val boundAction = actions.firstOrNull { it in BOUND_ACTIONS }
                 if (privileged) {
                     out += Violation(Rule.ACCESSIBILITY_OR_DEVICE_ADMIN, id)
-                } else if ((perm != null || actions.any { it in BOUND_ACTIONS }) && !allowed) {
-                    out += Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, id)
+                } else if ((key != null || boundAction != null) && !allowed) {
+                    val what = if (key != null) "permission=$key ($source)" else "permission=none (system-binding action $boundAction)"
+                    out += Violation(
+                        Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED,
+                        "$id $what; add a reviewed AllowedComponent(id, permission) to ALLOWED_COMPONENTS",
+                    )
                 }
                 if (isExported(el, tag) && !allowed) {
                     out += Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, id)

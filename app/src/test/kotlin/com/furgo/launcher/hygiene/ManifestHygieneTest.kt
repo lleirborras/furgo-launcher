@@ -178,6 +178,9 @@ class ManifestHygieneTest {
     @Test
     fun prefixedAttributeIsForeign() = assertFails("foreign_ns_attribute", Rule.XML_FOREIGN_NAMESPACE)
 
+    private fun bound(id: String, what: String) =
+        Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, "$id $what; add a reviewed AllowedComponent(id, permission) to ALLOWED_COMPONENTS")
+
     private fun assertOnly(violations: List<Violation>, rule: Rule, detail: String) =
         assertEquals(listOf(Violation(rule, detail)), violations)
 
@@ -256,11 +259,14 @@ class ManifestHygieneTest {
 
     @Test
     fun nonExportedSystemBoundServiceFails() =
-        assertOnly(fixture("bind_input_method"), Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, "service:com.example.lib.Ime")
+        assertEquals(listOf(bound("service:com.example.lib.Ime", "permission=android.permission.BIND_INPUT_METHOD (own)")), fixture("bind_input_method"))
 
     @Test
     fun systemBindingActionWithoutPermissionFails() =
-        assertOnly(fixture("bound_action_without_permission"), Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, "service:com.example.lib.Dream")
+        assertEquals(
+            listOf(bound("service:com.example.lib.Dream", "permission=none (system-binding action android.service.dreams.DreamService)")),
+            fixture("bound_action_without_permission"),
+        )
 
     private fun listenerViolations(allowed: Set<AllowedComponent>): List<Violation> {
         val dir = File(fixtures, "exported_listener")
@@ -275,14 +281,14 @@ class ManifestHygieneTest {
     fun reviewedComponentMustMatchNameAndPermissionTogether() {
         assertEquals(
             listOf(
-                Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, listener),
+                bound(listener, "permission=$listenerPermission (own)"),
                 Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, listener),
             ),
             listenerViolations(emptySet()),
         )
         assertEquals(emptyList<Violation>(), listenerViolations(setOf(AllowedComponent(listener, listenerPermission))))
         val both = listOf(
-            Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, listener),
+            bound(listener, "permission=$listenerPermission (own)"),
             Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, listener),
         )
         assertEquals(both, listenerViolations(setOf(AllowedComponent(listener, "android.permission.BIND_INPUT_METHOD"))))
@@ -290,10 +296,9 @@ class ManifestHygieneTest {
     }
 
     @Test
-    fun applicationPermissionIsTheEffectivePermissionOfEveryComponent() = assertOnly(
+    fun applicationPermissionIsTheEffectivePermissionOfEveryComponent() = assertEquals(
+        listOf(bound("service:com.example.lib.Ime", "permission=android.permission.BIND_INPUT_METHOD (inherited from <application>)")),
         fixture("app_permission_bind"),
-        Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED,
-        "service:com.example.lib.Ime",
     )
 
     @Test
@@ -319,14 +324,49 @@ class ManifestHygieneTest {
         val ime = "service:com.example.lib.Ime"
         assertEquals(emptyList<Violation>(), run(setOf(AllowedComponent(ime, "android.permission.BIND_INPUT_METHOD"))))
         assertEquals(
-            listOf(Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, ime)),
+            listOf(bound(ime, "permission=android.permission.BIND_INPUT_METHOD (inherited from <application>)")),
             run(setOf(AllowedComponent(ime, null))),
         )
     }
 
+    private fun withAllowlist(name: String, allowed: Set<AllowedComponent>): List<Violation> {
+        val dir = File(fixtures, name)
+        return ManifestHygieneChecker(DirResources(listOf(File(fixtures, "clean/res/xml"))), File(dir, "src"), allowed)
+            .check(File(dir, FIXTURE_MANIFEST), release = false)
+    }
+
+    @Test
+    fun activityAliasDoesNotInheritTheApplicationPermission() {
+        val alias = "activity-alias:com.example.lib.Alias"
+        val exported = listOf(Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, alias))
+        assertEquals(exported, fixture("alias_with_app_permission"))
+        assertEquals(exported, withAllowlist("alias_with_app_permission", setOf(AllowedComponent(alias, "com.example.lib.P"))))
+        assertEquals(emptyList<Violation>(), withAllowlist("alias_with_app_permission", setOf(AllowedComponent(alias, null))))
+    }
+
+    @Test
+    fun providerReadAndWritePermissionsNeedAReviewedEntry() {
+        val prov = "provider:com.example.lib.Prov"
+        val failure = listOf(bound(prov, "permission=com.example.R,com.example.W (own)"))
+        assertEquals(failure, fixture("provider_permissions"))
+        assertEquals(failure, withAllowlist("provider_permissions", setOf(AllowedComponent(prov, null))))
+        assertEquals(failure, withAllowlist("provider_permissions", setOf(AllowedComponent(prov, "com.example.R"))))
+        assertEquals(emptyList<Violation>(), withAllowlist("provider_permissions", setOf(AllowedComponent(prov, "com.example.R,com.example.W"))))
+    }
+
+    @Test
+    fun providerPermissionThatIsAReferenceFails() = assertOnly(
+        fixture("provider_permission_reference"),
+        Rule.BINDING_NOT_LITERAL,
+        "provider:com.example.lib.Prov android:readPermission is not a literal (@string/r)",
+    )
+
     @Test
     fun mediaBrowserActionIsSystemBound() =
-        assertOnly(fixture("media_browser_action"), Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, "service:com.example.lib.Media")
+        assertEquals(
+            listOf(bound("service:com.example.lib.Media", "permission=none (system-binding action android.media.browse.MediaBrowserService)")),
+            fixture("media_browser_action"),
+        )
 
     @Test
     fun metaDataNameThatIsAReferenceFails() =
@@ -334,7 +374,10 @@ class ManifestHygieneTest {
 
     @Test
     fun anyComponentPermissionOutsideTheReviewedListFails() =
-        assertOnly(fixture("component_custom_permission"), Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, "service:com.example.lib.Svc")
+        assertEquals(
+            listOf(bound("service:com.example.lib.Svc", "permission=com.example.lib.CUSTOM (own)")),
+            fixture("component_custom_permission"),
+        )
 
     @Test
     fun packagedComponentPermissionThatIsAReferenceFails() {
@@ -417,7 +460,7 @@ class ManifestHygieneTest {
         val appPermission = PbW.attr("permission", ns = ManifestHygieneChecker.ANDROID_NS, value = "android.permission.BIND_INPUT_METHOD", id = 0x01010006)
         val m = manifestApk { appWithAttrs(emptyList(), listOf(appPermission), serviceWith(notExported)) }
         assertEquals(
-            listOf(Violation(Rule.SYSTEM_BOUND_COMPONENT_NOT_ALLOWED, "service:com.example.lib.Svc")),
+            listOf(bound("service:com.example.lib.Svc", "permission=android.permission.BIND_INPUT_METHOD (inherited from <application>)")),
             packaged(m, true),
         )
         val reference = PbW.attr("permission", ns = ManifestHygieneChecker.ANDROID_NS, ref = 0x7f0b0004, id = 0x01010006)
