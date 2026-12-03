@@ -7,6 +7,8 @@ import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
@@ -186,12 +188,40 @@ class DependencyDenylistTest {
         val root = sdkAtFilesystemRootRun.message("exempt_sdk_platforms")
         assertTrue(root, root.contains("is a filesystem root"))
         val inside = sdkInsideProjectRun.message("exempt_sdk_platforms")
-        assertTrue(inside, inside.contains("is inside the project"))
+        assertTrue(inside, inside.contains("overlaps the project"))
+        assumeFalse(windows)
+        listOf(platformsSymlinkIntoProjectRun, projectUnderPlatformsRun).forEach {
+            assertTrue(it.output, it.message("exempt_sdk_platforms").contains("overlaps the project"))
+        }
     }
 
     @Test fun trackedLocalPropertiesIsRejected() {
         val m = trackedLocalPropertiesRun.message("exempt_sdk_platforms")
         assertTrue(m, m.contains("local.properties is tracked by git"))
+    }
+
+    @Test fun trackedLocalPropertiesWithOtherCaseIsRejected() {
+        val dir = Files.createTempDirectory("denylist-case").toFile()
+        try {
+            val root = writeBuild(dir, sdkProbes, withLibDenied = false)
+            assumeTrue("filesystem is case-sensitive", File(root, "LOCAL.PROPERTIES").isFile)
+            // Rename so the index records the other case; adding a differently cased name of the existing file is a no-op.
+            File(root, "local.properties").renameTo(File(root, "tmp.properties"))
+            File(root, "tmp.properties").renameTo(File(root, "Local.properties"))
+            val m = trackLocalProperties(dir, root, "Local.properties").message("exempt_sdk_platforms")
+            assertTrue(m, m.contains("local.properties is tracked by git"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun missingGitSkipsTheTrackedCheckWithAWarningUnlessCi() {
+        assumeFalse(windows)
+        val ok = noGitRun(emptyMap())
+        assertTrue(ok.output, ok.passed("exempt_sdk_platforms"))
+        assertTrue(ok.output, ok.output.contains("tracked-local.properties check skipped (git is not available)"))
+        val ci = noGitRun(mapOf("CI" to "true"))
+        assertTrue(ci.output, ci.message("exempt_sdk_platforms").contains("cannot tell whether local.properties is tracked by git (git is not available)"))
     }
 
     @Test fun flatDirectoryModulesFail() = assertDenied("flat_dir", "without a group")
@@ -618,21 +648,27 @@ class DependencyDenylistTest {
             pb.environment()["JAVA_HOME"] = System.getProperty("java.home")
             pb.environment().putAll(env)
             // Gradle on Windows needs these; TEMP/TMP point at the scratch folder so nothing lands in the user's profile temp.
-            listOf("PATH", "SystemRoot", "USERPROFILE").forEach { n -> System.getenv(n)?.let { pb.environment()[n] = it } }
+            listOf("PATH", "SystemRoot", "USERPROFILE").forEach { n -> System.getenv(n)?.let { pb.environment().putIfAbsent(n, it) } }
             pb.environment()["TEMP"] = tmp.path
             pb.environment()["TMP"] = tmp.path
             val log = File(scratch, "nested.log")
             pb.redirectOutput(log)
             val p = pb.start()
+            var timeout: IllegalStateException? = null
             try {
-                if (!p.waitFor(10, TimeUnit.MINUTES)) error("nested Gradle timed out:\n${log.readText()}")
+                if (!p.waitFor(10, TimeUnit.MINUTES)) timeout = IllegalStateException("nested Gradle timed out:\n${log.readText()}")
             } finally {
                 try {
                     killDescendants(p)
+                } catch (e: Exception) {
+                    // A cleanup failure must not hide the timeout.
+                    if (timeout == null) throw e
+                    timeout.addSuppressed(e)
                 } finally {
                     p.destroyForcibly()
                 }
             }
+            timeout?.let { throw it }
             return Run(log.readText())
         }
 
@@ -703,10 +739,11 @@ class DependencyDenylistTest {
             P("exempt_sdk_extras", """"androidApis"(files("SDKDIR/extras/google/m2repository/play.jar"))""", """configurations.create("androidApis")"""),
         )
 
-        private fun sdkRun(prefix: String, localProperties: String?, env: (File) -> Map<String, String>): Run {
+        private fun sdkRun(prefix: String, localProperties: String?, prepare: (File, File) -> Unit = { _, _ -> }, env: (File) -> Map<String, String>): Run {
             val dir = Files.createTempDirectory(prefix).toFile()
             try {
                 val root = writeBuild(dir, sdkProbes, withLibDenied = false, localProperties = localProperties)
+                prepare(dir, root)
                 return runGradle(dir, root, env(File(dir, "sdk")))
             } finally {
                 dir.deleteRecursively()
@@ -718,19 +755,66 @@ class DependencyDenylistTest {
         val sdkAndroidHomeRun: Run by lazy { sdkRun("denylist-sdk-home", null) { mapOf("ANDROID_HOME" to path(it)) } }
         val sdkAndroidSdkRootRun: Run by lazy { sdkRun("denylist-sdk-root", null) { mapOf("ANDROID_SDK_ROOT" to path(it)) } }
 
+        val windows = System.getProperty("os.name").lowercase().startsWith("windows")
+
+        private fun git(dir: File, root: File, vararg args: String) {
+            val pb = ProcessBuilder(listOf("git", "-c", "core.hooksPath=/dev/null") + args).directory(root).redirectErrorStream(true)
+            pb.environment().clear()
+            System.getenv("PATH")?.let { pb.environment()["PATH"] = it }
+            pb.environment()["HOME"] = dir.path
+            val log = File(dir, "git.log")
+            pb.redirectOutput(log)
+            val g = pb.start()
+            if (!g.waitFor(60, TimeUnit.SECONDS)) {
+                g.destroyForcibly()
+                error("git ${args.joinToString(" ")} timed out")
+            }
+            check(g.exitValue() == 0) { "git ${args.joinToString(" ")} failed: ${log.readText()}" }
+        }
+
+        private fun trackLocalProperties(dir: File, root: File, name: String): Run {
+            git(dir, root, "init", "-q")
+            git(dir, root, "add", "-f", name)
+            return runGradle(dir, root)
+        }
+
+        /** PATH made of links to every tool on the current PATH except git. */
+        private fun noGitRun(env: Map<String, String>): Run {
+            val dir = Files.createTempDirectory("denylist-nogit").toFile()
+            try {
+                val root = writeBuild(dir, sdkProbes, withLibDenied = false)
+                val bin = File(dir, "bin").also { it.mkdirs() }
+                System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotEmpty() }.forEach { d ->
+                    File(d).listFiles()?.filter { it.name != "git" && it.canExecute() && !it.isDirectory }?.forEach {
+                        try { Files.createSymbolicLink(File(bin, it.name).toPath(), it.toPath()) } catch (e: java.io.IOException) { /* first entry on PATH wins */ }
+                    }
+                }
+                return runGradle(dir, root, env + ("PATH" to bin.path))
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+
+        val platformsSymlinkIntoProjectRun: Run by lazy {
+            sdkRun("denylist-sdk-link-in", "sdk.dir=../sdk", prepare = { dir, root ->
+                File(root, "inner").mkdirs()
+                File(dir, "sdk/platforms").deleteRecursively()
+                Files.createSymbolicLink(File(dir, "sdk/platforms").toPath(), File(root, "inner").toPath())
+            }) { emptyMap() }
+        }
+        val projectUnderPlatformsRun: Run by lazy {
+            sdkRun("denylist-sdk-link-out", "sdk.dir=../sdk", prepare = { dir, _ ->
+                File(dir, "sdk/platforms").deleteRecursively()
+                Files.createSymbolicLink(File(dir, "sdk/platforms").toPath(), dir.toPath())
+            }) { emptyMap() }
+        }
         val androidDirRun: Run by lazy { sdkRun("denylist-android-dir", "sdk.dir=SDKDIR\nandroid.dir=elsewhere") { emptyMap() } }
-        val sdkAtFilesystemRootRun: Run by lazy { sdkRun("denylist-sdk-fsroot", "sdk.dir=/") { emptyMap() } }
+        val sdkAtFilesystemRootRun: Run by lazy { sdkRun("denylist-sdk-fsroot", "sdk.dir=${path(File.listRoots().first())}") { emptyMap() } }
         val sdkInsideProjectRun: Run by lazy { sdkRun("denylist-sdk-inside", "sdk.dir=.") { emptyMap() } }
         val trackedLocalPropertiesRun: Run by lazy {
             val dir = Files.createTempDirectory("denylist-tracked").toFile()
             try {
-                val root = writeBuild(dir, sdkProbes, withLibDenied = false)
-                listOf(listOf("git", "init", "-q"), listOf("git", "add", "-f", "local.properties")).forEach {
-                    val g = ProcessBuilder(it).directory(root).redirectErrorStream(true).start()
-                    g.inputStream.readBytes()
-                    check(g.waitFor() == 0) { "${it.joinToString(" ")} failed" }
-                }
-                runGradle(dir, root)
+                trackLocalProperties(dir, writeBuild(dir, sdkProbes, withLibDenied = false), "local.properties")
             } finally {
                 dir.deleteRecursively()
             }
