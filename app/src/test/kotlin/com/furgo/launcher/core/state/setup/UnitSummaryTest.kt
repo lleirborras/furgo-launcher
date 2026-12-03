@@ -244,6 +244,10 @@ class UnitSummaryTest {
     // REQ-CORE-046
     @Test
     fun spaceSeparatorsInsideALauncherIdDoNotDefeatTheNameChecks() {
+        val protectedNames = registry.features.filter { it.source == FeatureSource.LAUNCHER }.flatMap {
+            listOf(it.id, "feature_" + UnitSummary.launcherStringSuffix(it.id))
+        } + UnitReasonId.entries.map { it.stringName }
+        for (name in protectedNames) assertTrue(name, name.none { c -> c == ' ' || Character.isSpaceChar(c) || Character.isWhitespace(c) })
         for (cp in listOf(0x200A, 0x2009, 0x00A0, 0x205F, 0x3000)) {
             assertEquals("U+" + cp.toString(16), null, pluginLabel(media.id.take(5) + u(cp) + media.id.drop(5)))
             assertEquals("U+" + cp.toString(16), null, pluginLabel(media.id + u(cp)))

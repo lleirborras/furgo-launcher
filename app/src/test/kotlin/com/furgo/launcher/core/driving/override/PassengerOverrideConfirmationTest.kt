@@ -397,7 +397,7 @@ class PassengerOverrideConfirmationTest {
     }
 
     @Test
-    fun reentrantSourceThatLetsTheExceptionPropagateNeverLifts() { // REQ-UX-032
+    fun polledReentrantFirstReadFailureDropsTheConfirmation() { // REQ-UX-032
         val s = PropagatingSource().build()
         s.nested = { s.f.onInput(NOT_DRIVING, TAP) }
         s.armed = true
@@ -407,10 +407,25 @@ class PassengerOverrideConfirmationTest {
         // The first read failed (epoch -1), so the next poll sees a changed epoch and drops the confirmation.
         assertEquals(OverrideUiState.Idle, s.f.state())
         val second = s.f.onInput(UNLOCK, TAP)
-        assertTrue(second.toString(), second == OverrideOutcome.Ignored || second is OverrideOutcome.Rejected)
-        if (second is OverrideOutcome.Rejected) assertEquals(OverrideRejection.SOURCE_UNAVAILABLE, second.reason)
+        assertEquals(OverrideOutcome.Ignored, second)
         s.f.leave()
         assertEquals(OverrideUiState.Idle, s.f.state())
+    }
+
+    /**
+     * Documents current behaviour, not a wanted guarantee: the wrapper's failed first read (epoch -1) is only acted on
+     * by a [OverrideConfirmation.state] poll. With no poll, [PassengerOverride]'s own two reads both succeed and the
+     * grant equals a normal one. A follow-up may reject it.
+     */
+    @Test
+    fun unpolledNestedFirstReadFailureStillLiftsOnTwoGoodReads() { // REQ-UX-032
+        val s = PropagatingSource().build()
+        s.nested = { s.f.onInput(NOT_DRIVING, TAP) }
+        s.armed = true
+        assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
+        assertTrue(s.thrown is IllegalStateException)
+        clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
+        assertEquals(OverrideOutcome.Lifted, s.f.onInput(UNLOCK, TAP))
     }
 
     @Test
@@ -430,7 +445,7 @@ class PassengerOverrideConfirmationTest {
                 val result = outerCall(s.f)
                 val label = "$outer then nested $name -> $result"
                 assertFalse(label, result == OverrideOutcome.Lifted)
-                if (s.thrown != null) assertTrue(label, s.thrown is IllegalStateException)
+                assertTrue(label, s.thrown is IllegalStateException)
                 s.f.leave()
                 assertEquals(label, OverrideUiState.Idle, s.f.state())
                 assertEquals(label, null, s.f.remainingMillis())

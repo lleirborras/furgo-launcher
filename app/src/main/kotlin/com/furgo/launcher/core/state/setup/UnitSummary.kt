@@ -94,6 +94,8 @@ sealed interface FeatureLabel {
              * The text with [isInvisibleMark] code points and space separators other than U+0020 removed, then NFKC and
              * lower case, for comparison only; the label keeps them. Spaces go first because NFKC would turn U+00A0,
              * U+2009, U+200A, U+205F and U+3000 into a plain space and a near-identical label would pass.
+             * Every protected comparand is space-free (launcher ids [a-z0-9._-], feature_ names, unit_reason_ names), so
+             * dropping these spaces never hides a real match; keep it so (UnitSummaryTest checks it).
              */
             private fun comparisonKey(t: String): String = buildString {
                 var i = 0
