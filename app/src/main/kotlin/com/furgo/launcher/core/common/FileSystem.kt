@@ -6,7 +6,9 @@ import java.io.IOException
  * Whole-file store under one app-private directory (production: `filesDir`).
  *
  * Path contract: relative, `/`-separated, every segment matches `[A-Za-z0-9._-]+` and is not `.` or `..`.
- * No empty segment, no leading `/`, no NUL. Anything else throws [IllegalArgumentException].
+ * No empty segment, no leading `/`, no NUL. A segment has at most 200 characters and a path at most 8
+ * segments. Anything else throws [IllegalArgumentException]. Parent directories are created on demand. A path
+ * that needs a file to act as a directory, or names a directory, fails with [IOException].
  * Absolute system paths (for example sysfs reads) are not part of this seam; they get their own seam.
  *
  * ADR-0011 atomic write sequence, built by the caller from these primitives:
@@ -41,5 +43,6 @@ interface FileSystem {
     @Throws(IOException::class)
     fun delete(path: String): Boolean
 
+    @Throws(IOException::class)
     fun exists(path: String): Boolean
 }

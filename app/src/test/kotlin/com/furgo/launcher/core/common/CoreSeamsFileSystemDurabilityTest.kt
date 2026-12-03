@@ -1,0 +1,195 @@
+package com.furgo.launcher.core.common
+
+import java.io.IOException
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CoreSeamsFileSystemDurabilityTest {
+    private val old = ByteArray(16) { 1 }
+    private val new = ByteArray(16) { (it + 100).toByte() }
+
+    private fun strictWithOld(): InMemoryFileSystem {
+        val fs = InMemoryFileSystem(strictDurability = true)
+        fs.write(path = "f", bytes = old)
+        fs.sync(path = "f")
+        fs.syncDirectory()
+        return fs
+    }
+
+    private fun store(fs: FileSystem, syncFile: Boolean = true, syncDir: Boolean = true) {
+        fs.write(path = "f.tmp", bytes = new)
+        if (syncFile) fs.sync(path = "f.tmp")
+        if (fs.exists("f")) fs.rename(from = "f", to = "f.bak")
+        fs.rename(from = "f.tmp", to = "f")
+        if (syncDir) fs.syncDirectory()
+    }
+
+    @Test
+    fun completeSequenceSurvivesPowerCut() {
+        val fs = strictWithOld()
+        store(fs)
+        fs.powerCut()
+        fs.reboot()
+        assertArrayEquals(new, fs.read(path = "f"))
+        assertArrayEquals(old, fs.read(path = "f.bak"))
+        assertFalse(fs.exists(path = "f.tmp"))
+    }
+
+    @Test
+    fun storeThatSkipsFileSyncLeavesEmptyPrimaryAfterPowerCut() {
+        val fs = strictWithOld()
+        store(fs, syncFile = false)
+        fs.powerCut()
+        fs.reboot()
+        assertArrayEquals(ByteArray(0), fs.read(path = "f"))
+    }
+
+    @Test
+    fun storeThatSkipsDirectorySyncRevertsRenamesAfterPowerCut() {
+        val fs = strictWithOld()
+        store(fs, syncDir = false)
+        fs.powerCut()
+        fs.reboot()
+        assertArrayEquals(old, fs.read(path = "f"))
+        assertFalse(fs.exists(path = "f.bak"))
+        assertFalse(fs.exists(path = "f.tmp"))
+    }
+
+    @Test
+    fun unsyncedInPlaceWriteRevertsToSyncedContent() {
+        val fs = strictWithOld()
+        fs.write(path = "f", bytes = new)
+        assertArrayEquals(new, fs.read(path = "f"))
+        fs.powerCut()
+        fs.reboot()
+        assertArrayEquals(old, fs.read(path = "f"))
+    }
+
+    @Test
+    fun deleteIsDurableOnlyAfterDirectorySync() {
+        val fs = strictWithOld()
+        assertTrue(fs.delete(path = "f"))
+        fs.powerCut()
+        fs.reboot()
+        assertArrayEquals(old, fs.read(path = "f"))
+        assertTrue(fs.delete(path = "f"))
+        fs.syncDirectory()
+        fs.powerCut()
+        fs.reboot()
+        assertNull(fs.read(path = "f"))
+    }
+
+    @Test
+    fun powerCutLeavesTheFileSystemDeadUntilReboot() {
+        val fs = strictWithOld()
+        fs.powerCut()
+        assertThrows(IOException::class.java) { fs.read(path = "f") }
+        assertThrows(IOException::class.java) { fs.exists(path = "f") }
+        fs.reboot()
+        assertTrue(fs.exists(path = "f"))
+    }
+
+    @Test
+    fun defaultModeIsDurableAtOnce() {
+        val fs = InMemoryFileSystem()
+        fs.write(path = "f", bytes = old)
+        fs.write(path = "g", bytes = new)
+        fs.rename(from = "g", to = "h")
+        fs.powerCut()
+        fs.reboot()
+        assertArrayEquals(old, fs.read(path = "f"))
+        assertArrayEquals(new, fs.read(path = "h"))
+        assertFalse(fs.exists(path = "g"))
+    }
+
+    @Test
+    fun crashBeforeEachOpOfTheSequenceNeverLosesBothCopies() {
+        val opsInSequence = 4
+        for (op in 0 until opsInSequence) {
+            val fs = strictWithOld()
+            fs.crashBeforeOp(fs.nextOpIndex + op)
+            val e = assertThrows(InMemoryFileSystem.CrashException::class.java) { store(fs) }
+            assertEquals(fs.nextOpIndex - 1, e.opIndex)
+            assertThrows(IOException::class.java) { fs.read(path = "f") }
+            fs.reboot()
+            assertArrayEquals("op $op", old, fs.read(path = "f"))
+        }
+    }
+
+    @Test
+    fun crashDoesNotApplyTheCrashedOp() {
+        val fs = strictWithOld()
+        fs.write(path = "g", bytes = new)
+        val index = fs.nextOpIndex
+        fs.crashBeforeOp(index)
+        assertThrows(InMemoryFileSystem.CrashException::class.java) { fs.sync(path = "g") }
+        fs.reboot()
+        assertNull(fs.read(path = "g"))
+        assertEquals(index + 1, fs.nextOpIndex)
+    }
+
+    @Test
+    fun crashBeforeDirectorySyncRevertsBothRenames() {
+        val fs = strictWithOld()
+        fs.crashBeforeOp(fs.nextOpIndex + 3)
+        assertThrows(InMemoryFileSystem.CrashException::class.java) { store(fs) }
+        fs.reboot()
+        assertArrayEquals(old, fs.read(path = "f"))
+        assertFalse(fs.exists(path = "f.bak"))
+    }
+
+    @Test
+    fun crashBeforeOpIndexIsRejectedWhenNegative() {
+        assertThrows(IllegalArgumentException::class.java) { InMemoryFileSystem().crashBeforeOp(opIndex = -1) }
+    }
+
+    @Test
+    fun nestedPathsCreateParentsOnDemand() {
+        val fs = InMemoryFileSystem()
+        fs.write(path = "a/b/c.json", bytes = old)
+        fs.rename(from = "a/b/c.json", to = "x/y/z.json")
+        assertArrayEquals(old, fs.read(path = "x/y/z.json"))
+        assertFalse(fs.exists(path = "a/b/c.json"))
+    }
+
+    @Test
+    fun fileAndDirectoryNameClashesFailWithIoException() {
+        val fs = InMemoryFileSystem()
+        fs.write(path = "a", bytes = old)
+        fs.write(path = "d/x", bytes = old)
+        assertThrows(IOException::class.java) { fs.write(path = "a/b", bytes = new) }
+        assertThrows(IOException::class.java) { fs.write(path = "d", bytes = new) }
+        assertThrows(IOException::class.java) { fs.rename(from = "a", to = "d") }
+        assertThrows(IOException::class.java) { fs.rename(from = "d/x", to = "a/y") }
+        assertThrows(IOException::class.java) { fs.read(path = "d") }
+        assertThrows(IOException::class.java) { fs.delete(path = "d") }
+        assertArrayEquals(old, fs.read(path = "a"))
+        assertArrayEquals(old, fs.read(path = "d/x"))
+    }
+
+    @Test
+    fun segmentLengthAndDepthAreCapped() {
+        val fs = InMemoryFileSystem()
+        fs.write(path = "a".repeat(InMemoryFileSystem.MAX_SEGMENT_LENGTH), bytes = old)
+        assertThrows(IllegalArgumentException::class.java) {
+            fs.write(path = "a".repeat(InMemoryFileSystem.MAX_SEGMENT_LENGTH + 1), bytes = old)
+        }
+        val deepest = List(InMemoryFileSystem.MAX_DEPTH) { "d" }.joinToString("/")
+        fs.write(path = deepest, bytes = old)
+        assertThrows(IllegalArgumentException::class.java) { fs.write(path = "$deepest/d", bytes = old) }
+        assertThrows(IllegalArgumentException::class.java) { fs.exists(path = "$deepest/d") }
+    }
+
+    @Test
+    fun existsFailsWhenDead() {
+        val fs = InMemoryFileSystem()
+        fs.cutWriteAt(writeIndex = 0, offset = 0, deadAfterCut = true)
+        assertThrows(InMemoryFileSystem.WriteCutException::class.java) { fs.write(path = "f", bytes = old) }
+        assertThrows(IOException::class.java) { fs.exists(path = "f") }
+    }
+}
