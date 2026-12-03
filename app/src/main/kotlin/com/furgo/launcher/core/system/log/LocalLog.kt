@@ -50,7 +50,9 @@ data class LocalLogConfig(
  * the oldest entries go first. Leaves the unit only through [export] to a stream the caller chose
  * (REQ-SYS-222); [export] also runs the REQ-SYS-223 pass over each message (identifiers and coordinates, the same
  * pass as the unit check export, best effort). Messages come from LogMessages with a strict grammar, so this is
- * defence in depth; package names stay because crash frames carry launcher and platform class names. The module has no network code and no Android code.
+ * defence in depth. Lines of the non-crash types that match the grammar pass unchanged; crash lines and any
+ * line that does not match go through the pass, and package names stay there because crash frames carry launcher
+ * and platform class names. The module has no network code and no Android code.
  *
  * Privacy (REQ-SYS-221): the recorders take typed values only. A crash entry holds the exception class
  * and stack frames only when they belong to the launcher or the platform; the exception message and
@@ -141,10 +143,15 @@ class LocalLog(
         return LocationRedactor.dottedTwoDecimalsForm(cleaned)
     }
 
-    /** A crash message is redacted before [sanitize] turns non-ASCII into '?', which would hide a marked identifier. */
+    /**
+     * A crash message is redacted before [sanitize] turns non-ASCII into '?', which would hide a marked identifier.
+     * If that pass changes the message, the redacted text would fail the log grammar and be dropped on the next
+     * load, so a grammar-valid degraded line (`type=other`, no frames) is stored instead.
+     */
     internal fun add(type: LogEntryType, message: String) {
         val text = if (type == LogEntryType.CRASH) {
-            UnitCheckExport.redactFreeText(message, allowPackageNames = true, maxChars = config.maxEntryChars)
+            val redacted = UnitCheckExport.redactFreeText(message, allowPackageNames = true, maxChars = config.maxEntryChars)
+            if (redacted == message) message else degradedCrash(message)
         } else {
             message
         }
@@ -155,6 +162,11 @@ class LocalLog(
             val trimmed = trim()
             if (trimmed || needsRewrite) rewrite() else append(entry)
         }
+    }
+
+    private fun degradedCrash(message: String): String {
+        val attributed = ATTRIBUTED.find(message)?.groupValues?.get(1) ?: "false"
+        return "type=other attributed=$attributed frames=none"
     }
 
     /** Over a cap, drops oldest entries down to three quarters of both caps; the newest entry always stays. */
@@ -278,5 +290,6 @@ class LocalLog(
 
     companion object {
         const val EXPORT_HEADER = "furgo launcher local log v1"
+        private val ATTRIBUTED = Regex("attributed=(true|false)")
     }
 }

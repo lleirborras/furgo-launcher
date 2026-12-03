@@ -136,13 +136,43 @@ class ExportRedactionSamplesTest {
 
     // REQ-SYS-223: no recorder can carry a marked identifier, so this goes through add(), the seam that runs before the ASCII sanitiser.
     @Test fun aMarkedIdentifierInACrashMessageIsRedactedBeforeTheSanitiser() {
-        val log = LocalLog(File(folder.root, "marked.log"), FakeClock(1, 2))
-        log.add(LogEntryType.CRASH, "type=java.x jan" + u(0x0301) + "e@example.com attributed=true frames=none")
-        log.add(LogEntryType.CRASH, "type=java.x 1HGCM82633A00" + u(0x0301) + "4352 attributed=true frames=none")
-        log.add(LogEntryType.CRASH, "type=java.x 1HGCM82633A00" + u(0x200B) + "4352 attributed=true frames=none")
+        val file = File(folder.root, "marked.log")
+        val log = LocalLog(file, FakeClock(1, 2))
+        val samples = listOf(
+            "jane" + u(0xFF20) + "example.com",
+            "1HGCM82633A00" + u(0x0301) + "4352",
+            "1HGCM82633A00" + u(0x200B) + "4352",
+        )
+        for (sample in samples) {
+            // Without the add() pass the sanitiser would leave this readable and the export pass would miss it.
+            val sanitised = sample.map { if (it in ' '..'~') it else '?' }.joinToString("")
+            assertEquals(sample, sanitised, log.exportMessage(LogEntryType.CRASH, sanitised))
+            log.add(LogEntryType.CRASH, "type=java.x $sample attributed=true frames=none")
+        }
         val out = exportOf(log)
         assertFalse(out, out.contains("example") || out.contains("1HGCM") || out.contains("4352"))
-        assertEquals(3, log.entries().size)
+        val degraded = "type=other attributed=true frames=none"
+        assertEquals(List(3) { degraded }, log.entries().map { it.message })
+        assertEquals(log.entries(), LocalLog(file, FakeClock(1, 2)).entries())
+    }
+
+    // REQ-SYS-223: a clean crash line is stored as is, and the launcher frames survive the export.
+    @Test fun aRecordedCrashKeepsItsLauncherFramesInTheExport() {
+        val log = LocalLog(File(folder.root, "crash.log"), FakeClock(1, 2))
+        val error = RuntimeException()
+        error.stackTrace = arrayOf(StackTraceElement("com.furgo.launcher.core.system.Boot", "start", "Boot.kt", 42))
+        log.recordCrash(error, attributed = true)
+        val out = exportOf(log)
+        assertTrue(out, out.contains("frames=com.furgo.launcher."))
+        assertFalse(out, out.contains(removed))
+    }
+
+    // REQ-SYS-223: a message of a non-crash type that does not match its grammar is not trusted.
+    @Test fun aFreezeLineOutsideTheGrammarFailsClosed() {
+        val log = LocalLog(File(folder.root, "closed.log"), FakeClock(1, 2))
+        val out = log.exportMessage(LogEntryType.FREEZE, "stalledMs=1 +34 600 123 456")
+        assertTrue(out, out.contains(removed))
+        assertFalse(out, out.contains("600"))
     }
 
     // REQ-SYS-223
