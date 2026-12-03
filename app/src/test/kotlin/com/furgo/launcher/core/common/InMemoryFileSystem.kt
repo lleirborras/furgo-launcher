@@ -9,14 +9,16 @@ import java.io.IOException
  * Durability: with `strictDurability = false` (default) every successful call is durable at once (sync is
  * checked but loses nothing). With `strictDurability = true` the fake models power loss:
  * - file content is durable only after [sync] of that file;
- * - a file name (create, rename, delete) is durable only after [syncDirectory], which flushes every
- *   directory at once (more lenient than a real per-directory sync);
- * - [powerCut] drops everything not durable. A file whose name is durable but whose content never synced
- *   comes back with the last synced content, or empty when it never synced.
+ * - a file name or directory (create, rename, delete) is durable only after [syncDirectory], which flushes
+ *   every directory at once (more lenient than a real per-directory sync);
+ * - [powerCut] drops everything not durable. A file written since its last sync (even in place over synced
+ *   content, as a real truncate and rewrite can) whose name is durable comes back empty, or with the torn
+ *   prefix a [cutWriteAt] left. Only a synced, unwritten file keeps its content.
  *
- * Directories: parents are created on demand and exist only while a file lies under them. A path that
- * needs a file as a directory, or names a directory, fails with [IOException]. Segments are at most
- * [MAX_SEGMENT_LENGTH] characters, paths at most [MAX_DEPTH] segments.
+ * Directories: parents are created on demand and stay when their files go (a later write to that name
+ * fails). A path with a file as a parent, or naming a directory where a file is needed, fails with
+ * [IOException]; [exists] is true for a directory. Segment and depth caps are [FileSystem.MAX_SEGMENT_LENGTH]
+ * and [FileSystem.MAX_DEPTH].
  *
  * Fault injection:
  * - [cutWriteAt]: the write with the given index (0-based count of write calls) lands only its first `offset`
@@ -27,10 +29,15 @@ import java.io.IOException
  * - [failReads]: read of that path throws [IOException].
  */
 class InMemoryFileSystem(private val strictDurability: Boolean = false) : FileSystem {
-    private class Inode(var data: ByteArray, var durableData: ByteArray?)
+    private class Inode(var data: ByteArray, var durableData: ByteArray?) {
+        var dirty = true
+        var torn: ByteArray? = null
+    }
 
     private var names = mutableMapOf<String, Inode>()
     private var durableNames = mutableMapOf<String, Inode>()
+    private var dirs = mutableSetOf<String>()
+    private var durableDirs = mutableSetOf<String>()
     private val cuts = mutableMapOf<Int, Pair<Int, Boolean>>()
     private val crashes = mutableSetOf<Int>()
     private val failingReads = mutableSetOf<String>()
@@ -85,8 +92,9 @@ class InMemoryFileSystem(private val strictDurability: Boolean = false) : FileSy
     override fun read(path: String): ByteArray? {
         alive()
         check(path)
+        checkParents(path)
         if (path in failingReads) throw IOException("read fault on $path")
-        if (isDirectory(path)) throw IOException("is a directory: $path")
+        if (path in dirs) throw IOException("is a directory: $path")
         return names[path]?.data?.copyOf()
     }
 
@@ -100,11 +108,17 @@ class InMemoryFileSystem(private val strictDurability: Boolean = false) : FileSy
             require(cut.first <= bytes.size) { "cut offset ${cut.first} beyond write size ${bytes.size}" }
             bytes.copyOf(cut.first)
         }
-        val inode = names[path]
-        if (inode == null) names[path] = Inode(written, null) else inode.data = written
+        val inode = names[path] ?: Inode(written, null).also { names[path] = it }
+        inode.data = written
+        inode.dirty = true
+        inode.torn = if (cut != null) written else null
+        makeParents(path)
         settle()
         if (cut != null) {
-            dead = cut.second
+            if (cut.second) {
+                revert()
+                dead = true
+            }
             throw WriteCutException(cut.first)
         }
     }
@@ -116,6 +130,8 @@ class InMemoryFileSystem(private val strictDurability: Boolean = false) : FileSy
         beginOp()
         val inode = names[path] ?: throw FileNotFoundException(path)
         inode.durableData = inode.data.copyOf()
+        inode.dirty = false
+        inode.torn = null
     }
 
     @Synchronized
@@ -123,6 +139,7 @@ class InMemoryFileSystem(private val strictDurability: Boolean = false) : FileSy
         alive()
         beginOp()
         durableNames = names.toMutableMap()
+        durableDirs = dirs.toMutableSet()
     }
 
     @Synchronized
@@ -136,6 +153,7 @@ class InMemoryFileSystem(private val strictDurability: Boolean = false) : FileSy
             checkNoClash(to)
             names.remove(from)
             names[to] = inode
+            makeParents(to)
         }
         settle()
     }
@@ -144,7 +162,8 @@ class InMemoryFileSystem(private val strictDurability: Boolean = false) : FileSy
     override fun delete(path: String): Boolean {
         alive()
         check(path)
-        if (isDirectory(path)) throw IOException("is a directory: $path")
+        checkParents(path)
+        if (path in dirs) throw IOException("is a directory: $path")
         val existed = names.remove(path) != null
         settle()
         return existed
@@ -154,7 +173,8 @@ class InMemoryFileSystem(private val strictDurability: Boolean = false) : FileSy
     override fun exists(path: String): Boolean {
         alive()
         check(path)
-        return path in names
+        checkParents(path)
+        return path in names || path in dirs
     }
 
     private fun alive() {
@@ -174,38 +194,51 @@ class InMemoryFileSystem(private val strictDurability: Boolean = false) : FileSy
     private fun revert() {
         if (!strictDurability) return
         names = durableNames.toMutableMap()
-        for (inode in names.values) inode.data = inode.durableData?.copyOf() ?: ByteArray(0)
+        dirs = durableDirs.toMutableSet()
+        for (inode in names.values) {
+            inode.data = if (inode.dirty) inode.torn?.copyOf() ?: ByteArray(0) else inode.durableData!!.copyOf()
+            inode.durableData = inode.data.copyOf()
+            inode.dirty = false
+            inode.torn = null
+        }
     }
 
     /** In the default mode every change is durable at once. */
     private fun settle() {
         if (strictDurability) return
-        for (inode in names.values) inode.durableData = inode.data.copyOf()
+        for (inode in names.values) {
+            inode.durableData = inode.data.copyOf()
+            inode.dirty = false
+            inode.torn = null
+        }
         durableNames = names.toMutableMap()
+        durableDirs = dirs.toMutableSet()
     }
 
-    private fun isDirectory(path: String): Boolean = names.keys.any { it.startsWith("$path/") }
+    private fun parentsOf(path: String): List<String> =
+        path.indices.filter { path[it] == '/' }.map { path.substring(0, it) }
+
+    private fun checkParents(path: String) {
+        for (parent in parentsOf(path)) if (parent in names) throw IOException("not a directory: $parent")
+    }
+
+    private fun makeParents(path: String) {
+        dirs += parentsOf(path)
+    }
 
     private fun checkNoClash(path: String) {
-        if (isDirectory(path)) throw IOException("is a directory: $path")
-        var i = path.indexOf('/')
-        while (i >= 0) {
-            val parent = path.substring(0, i)
-            if (parent in names) throw IOException("not a directory: $parent")
-            i = path.indexOf('/', i + 1)
-        }
+        if (path in dirs) throw IOException("is a directory: $path")
+        checkParents(path)
     }
 
     private fun check(path: String) {
         val segments = path.split('/')
-        val ok = path.isNotEmpty() && segments.size <= MAX_DEPTH &&
-            segments.all { it.length <= MAX_SEGMENT_LENGTH && it.matches(SEGMENT) && it != "." && it != ".." }
-        require(ok) { "invalid path: ${path.take(MAX_SEGMENT_LENGTH).replace('\u0000', '?')}" }
+        val ok = path.isNotEmpty() && segments.size <= FileSystem.MAX_DEPTH &&
+            segments.all { it.length <= FileSystem.MAX_SEGMENT_LENGTH && it.matches(SEGMENT) && it != "." && it != ".." }
+        require(ok) { "invalid path: ${path.take(FileSystem.MAX_SEGMENT_LENGTH).replace('\u0000', '?')}" }
     }
 
     companion object {
-        const val MAX_SEGMENT_LENGTH = 200
-        const val MAX_DEPTH = 8
         private val SEGMENT = Regex("[A-Za-z0-9._-]+")
     }
 }
