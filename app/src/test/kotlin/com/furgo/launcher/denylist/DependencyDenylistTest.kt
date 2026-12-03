@@ -166,13 +166,32 @@ class DependencyDenylistTest {
         val r = sdkRelativeRun
         assertTrue(r.output, r.passed("exempt_sdk_platforms"))
         assertTrue(r.output, r.failed("exempt_sdk_extras"))
+        assertTrue(r.message("exempt_sdk_extras"), r.message("exempt_sdk_extras").contains("outside <sdk>/platforms"))
     }
 
     @Test fun sdkFromAndroidHomeAndAndroidSdkRootIsTrustedWhenThereIsNoSdkDir() {
         listOf(sdkAndroidHomeRun, sdkAndroidSdkRootRun).forEach { r ->
             assertTrue(r.output, r.passed("exempt_sdk_platforms"))
             assertTrue(r.output, r.failed("exempt_sdk_extras"))
+            assertTrue(r.message("exempt_sdk_extras"), r.message("exempt_sdk_extras").contains("outside <sdk>/platforms"))
         }
+    }
+
+    @Test fun androidDirIsAnUntrustedSdkSource() {
+        val m = androidDirRun.message("exempt_sdk_platforms")
+        assertTrue(m, m.contains("local.properties sets android.dir"))
+    }
+
+    @Test fun sdkRootOrFolderInsideTheProjectIsRejected() {
+        val root = sdkAtFilesystemRootRun.message("exempt_sdk_platforms")
+        assertTrue(root, root.contains("is a filesystem root"))
+        val inside = sdkInsideProjectRun.message("exempt_sdk_platforms")
+        assertTrue(inside, inside.contains("is inside the project"))
+    }
+
+    @Test fun trackedLocalPropertiesIsRejected() {
+        val m = trackedLocalPropertiesRun.message("exempt_sdk_platforms")
+        assertTrue(m, m.contains("local.properties is tracked by git"))
     }
 
     @Test fun flatDirectoryModulesFail() = assertDenied("flat_dir", "without a group")
@@ -605,10 +624,14 @@ class DependencyDenylistTest {
             val log = File(scratch, "nested.log")
             pb.redirectOutput(log)
             val p = pb.start()
-            if (!p.waitFor(10, TimeUnit.MINUTES)) {
-                killDescendants(p)
-                p.destroyForcibly()
-                error("nested Gradle timed out:\n${log.readText()}")
+            try {
+                if (!p.waitFor(10, TimeUnit.MINUTES)) error("nested Gradle timed out:\n${log.readText()}")
+            } finally {
+                try {
+                    killDescendants(p)
+                } finally {
+                    p.destroyForcibly()
+                }
             }
             return Run(log.readText())
         }
@@ -694,6 +717,24 @@ class DependencyDenylistTest {
         val sdkRelativeRun: Run by lazy { sdkRun("denylist-sdk-rel", "sdk.dir=../sdk") { emptyMap() } }
         val sdkAndroidHomeRun: Run by lazy { sdkRun("denylist-sdk-home", null) { mapOf("ANDROID_HOME" to path(it)) } }
         val sdkAndroidSdkRootRun: Run by lazy { sdkRun("denylist-sdk-root", null) { mapOf("ANDROID_SDK_ROOT" to path(it)) } }
+
+        val androidDirRun: Run by lazy { sdkRun("denylist-android-dir", "sdk.dir=SDKDIR\nandroid.dir=elsewhere") { emptyMap() } }
+        val sdkAtFilesystemRootRun: Run by lazy { sdkRun("denylist-sdk-fsroot", "sdk.dir=/") { emptyMap() } }
+        val sdkInsideProjectRun: Run by lazy { sdkRun("denylist-sdk-inside", "sdk.dir=.") { emptyMap() } }
+        val trackedLocalPropertiesRun: Run by lazy {
+            val dir = Files.createTempDirectory("denylist-tracked").toFile()
+            try {
+                val root = writeBuild(dir, sdkProbes, withLibDenied = false)
+                listOf(listOf("git", "init", "-q"), listOf("git", "add", "-f", "local.properties")).forEach {
+                    val g = ProcessBuilder(it).directory(root).redirectErrorStream(true).start()
+                    g.inputStream.readBytes()
+                    check(g.waitFor() == 0) { "${it.joinToString(" ")} failed" }
+                }
+                runGradle(dir, root)
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
 
         val noSettingsRun: Run by lazy { settingsRun("denylist-nosettings", "no_settings_user", register = false) }
 
