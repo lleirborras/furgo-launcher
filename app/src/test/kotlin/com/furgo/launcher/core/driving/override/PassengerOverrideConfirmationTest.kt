@@ -9,6 +9,8 @@ import com.furgo.launcher.core.driving.override.TapKind.TAP
 import com.furgo.launcher.core.driving.policy.DrivingInputs
 import com.furgo.launcher.core.driving.policy.DrivingPolicy
 import com.furgo.launcher.core.driving.policy.DrivingStateSource
+import com.furgo.launcher.core.driving.policy.OverrideChallenge
+import com.furgo.launcher.core.driving.policy.OverrideConfirmResult
 import com.furgo.launcher.core.driving.policy.OverrideRejection
 import com.furgo.launcher.core.driving.policy.PassengerOverride
 import com.furgo.launcher.core.driving.policy.PolicyDecision
@@ -368,14 +370,21 @@ class PassengerOverrideConfirmationTest {
     }
 
     /** A source that, when armed, calls [nested] once from inside a read and lets any exception propagate. */
-    private inner class PropagatingSource {
+    private inner class PropagatingSource(private val epoch: Long = 1L) {
         lateinit var f: OverrideConfirmation
+        lateinit var override: PassengerOverride
+        lateinit var policy: DrivingPolicy
         var armed = false
+
+        /** Healthy reads to let through before the armed failure. */
+        var skip = 0
         var nested: (() -> Unit)? = null
         var thrown: Throwable? = null
         val inputs = DrivingInputs(object : DrivingStateSource {
             override fun state(): DrivingState {
-                if (armed) {
+                if (armed && skip > 0) {
+                    skip--
+                } else if (armed) {
                     armed = false
                     try {
                         nested?.invoke()
@@ -387,11 +396,15 @@ class PassengerOverrideConfirmationTest {
                 return MOVING
             }
 
-            override fun parkedEpoch(): Long = 1L
+            override fun parkedEpoch(): Long = epoch
         })
 
+        fun lifted() = policy.decide(SetupActions.LAYOUT_EDIT) == PolicyDecision.AllowedByOverride
+
         fun build(): PropagatingSource {
-            f = OverrideConfirmation(clock, inputs, PassengerOverride(clock, inputs))
+            override = PassengerOverride(clock, inputs)
+            policy = DrivingPolicy(inputs, override.status)
+            f = OverrideConfirmation(clock, inputs, override)
             return this
         }
     }
@@ -412,20 +425,62 @@ class PassengerOverrideConfirmationTest {
         assertEquals(OverrideUiState.Idle, s.f.state())
     }
 
+    private fun PropagatingSource.firstTapWithFailingRead(skipReads: Int) {
+        nested = { f.onInput(NOT_DRIVING, TAP) }
+        skip = skipReads
+        armed = true
+        assertEquals(OverrideOutcome.ConfirmationRequested, f.onInput(NOT_DRIVING, TAP))
+        assertTrue(thrown is IllegalStateException)
+        clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
+    }
+
     /**
-     * Documents current behaviour, not a wanted guarantee: the wrapper's failed first read (epoch -1) is only acted on
-     * by a [OverrideConfirmation.state] poll. With no poll, [PassengerOverride]'s own two reads both succeed and the
-     * grant equals a normal one. A follow-up may reject it.
+     * The failed first read (epoch -1) is acted on by the second tap itself, with no poll in between. The override
+     * grants nothing and its pending step is dropped (cancel reached it: a direct confirm finds NO_PENDING, not STALE).
      */
     @Test
-    fun unpolledNestedFirstReadFailureStillLiftsOnTwoGoodReads() { // REQ-UX-032
+    fun unpolledNestedFirstReadFailureRejectsSourceUnavailable() { // REQ-UX-032
         val s = PropagatingSource().build()
-        s.nested = { s.f.onInput(NOT_DRIVING, TAP) }
-        s.armed = true
+        s.firstTapWithFailingRead(skipReads = 0)
+        assertEquals(OverrideOutcome.Rejected(OverrideRejection.SOURCE_UNAVAILABLE), s.f.onInput(UNLOCK, TAP))
+        assertFalse(s.lifted())
+        assertFalse(s.override.status.activeFor(s.inputs.read()))
+        assertEquals(OverrideUiState.Idle, s.f.state())
+        assertEquals(
+            OverrideConfirmResult.Rejected(OverrideRejection.NO_PENDING),
+            s.override.confirm(OverrideChallenge.issue()),
+        )
+    }
+
+    @Test
+    fun liftsThroughTheFlowAtEpochZero() { // REQ-UX-032
+        val s = PropagatingSource(epoch = 0L).build()
         assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
-        assertTrue(s.thrown is IllegalStateException)
         clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
         assertEquals(OverrideOutcome.Lifted, s.f.onInput(UNLOCK, TAP))
+        assertTrue(s.lifted())
+    }
+
+    @Test
+    fun freshTapsLiftAfterTheRejectedUnpolledSecondTap() { // REQ-UX-032
+        val s = PropagatingSource().build()
+        s.firstTapWithFailingRead(skipReads = 0)
+        assertEquals(OverrideOutcome.Rejected(OverrideRejection.SOURCE_UNAVAILABLE), s.f.onInput(UNLOCK, TAP))
+        assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
+        clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
+        assertEquals(OverrideOutcome.Lifted, s.f.onInput(UNLOCK, TAP))
+        assertTrue(s.lifted())
+    }
+
+    /** Only the override's own read inside request() fails: the flow's epoch is good, the override's is not. */
+    @Test
+    fun requestReadFailureRejectsTheSecondTapWithoutAGrant() { // REQ-UX-032
+        val s = PropagatingSource().build()
+        s.firstTapWithFailingRead(skipReads = 1)
+        val second = s.f.onInput(UNLOCK, TAP)
+        assertTrue(second.toString(), second is OverrideOutcome.Rejected)
+        assertFalse(s.lifted())
+        assertEquals(OverrideUiState.Idle, s.f.state())
     }
 
     @Test

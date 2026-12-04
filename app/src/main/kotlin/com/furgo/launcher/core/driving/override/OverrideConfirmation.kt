@@ -43,7 +43,10 @@ sealed interface OverrideOutcome {
     /** The second step reached [PassengerOverride.confirm] and it granted. Blocking is lifted. */
     object Lifted : OverrideOutcome
 
-    /** The second step reached [PassengerOverride.confirm] and it refused. The confirmation is closed. */
+    /**
+     * The second step was refused and the confirmation is closed: by [PassengerOverride.confirm], or by the flow
+     * itself with [OverrideRejection.SOURCE_UNAVAILABLE] because the first step's read failed.
+     */
     data class Rejected(val reason: OverrideRejection) : OverrideOutcome
 }
 
@@ -55,7 +58,9 @@ sealed interface OverrideOutcome {
  * - First target, one tap: requests the confirmation. Blocking stays. A repeat of that tap while the
  *   confirmation shows is ignored and does not restart the timer. The check, the request and the store
  *   of the pending step are one step under the lock, so concurrent taps issue one request.
- * - Second target, one tap, only while the confirmation shows: lifts blocking through the override call.
+ * - Second target, one tap, only while the confirmation shows: lifts blocking through the override call. If the
+ *   first step's read failed (no parked epoch), the flow rejects it with [OverrideRejection.SOURCE_UNAVAILABLE]
+ *   and cancels the override without calling [PassengerOverride.confirm].
  * - Long-press and double-tap on either target do nothing.
  * - [leave], [onStart], a wait of [OverrideConfig.challengeMillis] or more (exactly the limit cancels),
  *   and the end of the restriction (effective PARKED or a changed parked epoch) cancel the confirmation.
@@ -68,10 +73,11 @@ sealed interface OverrideOutcome {
  * A call that re-enters from inside another call (a source calling back into this class) throws
  * [IllegalStateException] instead of running nested. The guard is per thread: another thread waits for the lock
  * instead of failing. [DrivingInputs.read] swallows the exception when it escapes the source, so the outer call
- * reads MOVING with epoch -1 for that call. That failed read does not by itself block a later grant: authority is
- * [PassengerOverride]'s own reads in [PassengerOverride.request] and [PassengerOverride.confirm]; only the next [state]
- * poll drops the confirmation. A nested [leave] or [onStart] is dropped the same way, so cancel and start signals must
- * come from outside any source call.
+ * reads MOVING with epoch -1 for that call, and the pending step keeps that epoch. The next [state] or
+ * [remainingMillis] poll with a successful read drops the confirmation. While the source keeps failing,
+ * [OverrideUiState.Confirming] can persist, but a second tap is rejected with [OverrideRejection.SOURCE_UNAVAILABLE]
+ * (fail closed) and never reaches [PassengerOverride.confirm]. A nested [leave] or [onStart] is dropped the same
+ * way, so cancel and start signals must come from outside any source call.
  *
  * Thread-safe. Lock order: this lock, then [DrivingInputs.read] (every read happens under this lock,
  * so the epoch matches the pending step) or [PassengerOverride]'s own lock; neither calls back into
@@ -168,6 +174,10 @@ class OverrideConfirmation(
         expireLocked()
         val taken = pending ?: return OverrideOutcome.Ignored
         pending = null
+        if (taken.epoch < 0L) {
+            override.cancel()
+            return OverrideOutcome.Rejected(OverrideRejection.SOURCE_UNAVAILABLE)
+        }
         when (val r = override.confirm(taken.challenge)) {
             OverrideConfirmResult.Granted -> OverrideOutcome.Lifted
             is OverrideConfirmResult.Rejected -> OverrideOutcome.Rejected(r.reason)
