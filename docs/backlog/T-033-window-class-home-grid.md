@@ -36,3 +36,5 @@ Rendering; slot data model and templates (T-036).
 
 ## Notes
 Window sizes and density are assumptions; the real density of units is unverified (`docs/research/driver-ux-and-safety.md` 3.7). T-036 and T-057 consume this function. Numbers follow the approved option A mock (2026-12-04, issue #299). The 1500 dp content-width switch (`av >= 1500`, window width 1548 dp) is the single rule for REQ-UX-100 and REQ-UX-149, closed by the owner on 2026-12-04 (open item 12 A); keep it as a named constant.
+
+Blocked in part: the narrow-size cases (683x400, 800x480 and 853x480) wait for open item 12 I of `docs/specs/design-language-screens.md` (dock fit at narrow widths). Do not assert them until the owner decides it.

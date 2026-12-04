@@ -31,3 +31,5 @@ Rendering; search; hidden apps (T-038, T-042).
 
 ## Notes
 The 2-tile page at 683x400 is a known weak case (screens.md section 2).
+
+Blocked: the tile counts wait for open item 12 F (tile counts changed, REQ-UX-110 numbers not updated) and the restricted-state Previous and Next placement waits for open item 12 J, both in `docs/specs/design-language-screens.md`. Do not start until both are decided.
