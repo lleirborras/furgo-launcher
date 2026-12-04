@@ -1,6 +1,6 @@
 # 0007: Signal sources for ACC, reverse, handbrake and illumination on units without a vendor API
 
-Status: proposed (architect, 2026-11-30). Resolves the `_gap-check.md` contradiction "Wheel-key and ACC handling" for the vehicle-state part; wheel keys are in ADR-0010.
+Status: accepted (owner, 2026-12-04). Proposed by the architect, 2026-11-30. Resolves the `_gap-check.md` contradiction "Wheel-key and ACC handling" for the vehicle-state part; wheel keys are in ADR-0010.
 
 Context: No vendor-documented API exists for any head-unit family (`canbus-and-mcu.md` headline, F10). ACC_ON broadcasts do not work on Android 8 and later on FYT units (`android-platform-headunits.md` 3.9, `web`), and no ACC, wake or illumination broadcast is documented for any family (`radio-integrations.md` section 13). `BOOT_COMPLETED` is sent once at first boot (2.1, `official`), while units often wake into a fresh state without a boot (section 3). Several specs consume ignition, reverse, handbrake and illumination (driving state, day/night, OBD low power, trip log). `vehicle-data-obd-can.md` already states the answer for a stock unit is "none" for four of them.
 

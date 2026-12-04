@@ -1,6 +1,6 @@
 # 0005: Signal broker placement, refresh classes and canonical units
 
-Status: proposed (architect, 2026-11-30). Answers the broker-placement part of draft D-PLUG-01 and the architect parameters in REQ-PLUG-211, REQ-PLUG-222 and data-provider open questions 1 and 4.
+Status: accepted (owner, 2026-12-04). Proposed by the architect, 2026-11-30. Answers the broker-placement part of draft D-PLUG-01 and the architect parameters in REQ-PLUG-211, REQ-PLUG-222 and data-provider open questions 1 and 4.
 
 Context: One vehicle connection must feed every widget, with staleness honesty and no invented values (REQ-PLUG-200 to -235). ELM327 clones manage about 10 to 20 requests per second, 5 on older protocols (`obd2.md` 3.6, planning figures). Binder transactions share a 1 MB buffer per process (`plugin-and-widget-architecture.md` F29). A launcher-owned broker process would be a second runtime footprint on 1 to 2 GB units (F31; `_gap-check.md` "OBD provider placement"). How often gauges must update to feel live is unknown (data-provider open question 2).
 

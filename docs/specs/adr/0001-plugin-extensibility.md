@@ -1,6 +1,6 @@
 # 0001: Plugin contracts and transport
 
-Status: proposed (revised by the architect on 2026-11-30; replaces the first draft of this file). Together with ADR-0004 (AppWidget hosting) and ADR-0005 (signal broker) it answers draft D-PLUG-01; the three are accepted together.
+Status: accepted (owner, 2026-12-04). Revised by the architect on 2026-11-30; replaces the first draft of this file. Together with ADR-0004 (AppWidget hosting) and ADR-0005 (signal broker) it answers draft D-PLUG-01; the three are accepted together.
 
 Context: NFR-EXT-001 to -008 and the plugin specs (`widgets-and-plugin-platform-sdk.md` REQ-PLUG-100 to -162, `widgets-and-plugin-platform-data-providers.md` REQ-PLUG-200 to -235) require separate-APK plugins of four types, a versioned contract, crash isolation, deadlines and per-plugin grants. The first draft said AppWidget "rendering happens in the provider's process". That is wrong: RemoteViews are inflated, laid out, drawn and hold their bitmaps in the host (launcher) process; only provider logic runs in the provider's process (`plugin-and-widget-architecture.md` F2, F7, `official`). AppWidgets are therefore handled in ADR-0004, not here.
 
