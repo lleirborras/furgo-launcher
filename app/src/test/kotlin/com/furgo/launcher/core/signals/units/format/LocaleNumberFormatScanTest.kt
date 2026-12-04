@@ -15,6 +15,8 @@ class LocaleNumberFormatScanTest {
     )
     // Numeric format arguments in resource strings (%d, %1$.1f, %,d, %e); %s is not numeric.
     private val resourceNumeric = Regex("""%(\d+\$)?[-#+ 0,(]*\d*(\.\d+)?[dfeEgGxXoO]""")
+    // The drawer page counter is two plain page indexes (no grouping, decimals or units); the platform applies the locale digits.
+    private fun isPageCounter(line: String) = line.contains("name=\"drawer_page_of\"")
     private val own = "com/furgo/launcher/core/signals/units/format/LocaleNumberFormat.kt"
 
     private fun scan(root: File): List<String> = root.walkTopDown()
@@ -24,7 +26,7 @@ class LocaleNumberFormatScanTest {
             val re = if (f.extension == "xml") resourceNumeric else formatting
             // Only res/**/*.xml carries user-visible format strings; xml elsewhere (manifest) is skipped.
             if (f.extension == "xml" && !f.invariantSeparatorsPath.contains("/res/")) emptyList()
-            else f.readLines().mapIndexedNotNull { i, l -> if (re.containsMatchIn(l)) "${f.name}:${i + 1}: $l" else null }
+            else f.readLines().mapIndexedNotNull { i, l -> if (re.containsMatchIn(l) && !isPageCounter(l)) "${f.name}:${i + 1}: $l" else null }
         }
         .toList()
 

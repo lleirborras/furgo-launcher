@@ -185,6 +185,17 @@ class ManifestHygieneTest {
         assertEquals(listOf(Violation(rule, detail)), violations)
 
     @Test
+    fun homeActivityWithItsPinnedFilterPasses() = assertEquals(emptyList<Violation>(), fixture("home_pinned"))
+
+    @Test
+    fun homeActivityWithAnExtraActionIsRejected() = assertOnly(
+        fixture("home_extra_action"),
+        Rule.HOME_FILTER_NOT_PINNED,
+        "${ManifestHygieneChecker.HOME_ID} actions=[android.intent.action.MAIN, com.example.CUSTOM] " +
+            "categories=[android.intent.category.HOME, android.intent.category.DEFAULT, android.intent.category.LAUNCHER] data=false",
+    )
+
+    @Test
     fun allowedPermissionsAndInternalComponentsPass() = assertEquals(emptyList<Violation>(), fixture("permissions_allowed"))
 
     @Test

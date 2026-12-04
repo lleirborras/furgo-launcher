@@ -14,18 +14,17 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.furgo.launcher.core.state.geometry.DpRect
 
-/** Small view factory for Home: flat Solid panels and Tier D buttons from [HomeTokens]. */
+/**
+ * Small view factory for Home: flat Solid panels and Tier D buttons from [HomeTokens].
+ * Positions are absolute left/top in the left-hand-drive coordinates of the layout template; a mirrored
+ * placement (right-hand drive, RTL) comes from the template's own placements, not from view start/end.
+ */
 class HomeViews(private val context: Context) {
     private val density = context.resources.displayMetrics.density
 
     fun px(dp: Int): Int = Math.round(dp * density)
 
-    fun place(view: View, rect: DpRect, parent: FrameLayout) {
-        parent.addView(view, FrameLayout.LayoutParams(px(rect.width), px(rect.height)).apply {
-            leftMargin = px(rect.left)
-            topMargin = px(rect.top)
-        })
-    }
+    fun place(view: View, rect: DpRect, parent: FrameLayout) = place(view, rect.left, rect.top, rect.width, rect.height, parent)
 
     fun place(view: View, x: Int, y: Int, width: Int, height: Int, parent: FrameLayout) {
         parent.addView(view, FrameLayout.LayoutParams(px(width), px(height)).apply {
@@ -39,74 +38,71 @@ class HomeViews(private val context: Context) {
         cornerRadius = px(HomeTokens.RADIUS_2_DP).toFloat()
     }
 
-    fun panelBackground(): Drawable = fill(HomeTokens.SURFACE_1)
-
-    fun pressable(color: Int): Drawable = StateListDrawable().apply {
+    private fun pressable(color: Int): Drawable = StateListDrawable().apply {
         addState(intArrayOf(android.R.attr.state_pressed), fill(HomeTokens.SURFACE_PRESSED))
         addState(intArrayOf(), fill(color))
     }
 
-    fun text(value: CharSequence, sp: Float, color: Int, gravity: Int = Gravity.CENTER): TextView =
+    fun text(value: CharSequence, sp: Float, color: Int, gravity: Int = Gravity.CENTER, lines: Int = 1): TextView =
         TextView(context).apply {
             text = value
             setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
             setTextColor(color)
             this.gravity = gravity
             includeFontPadding = false
-            maxLines = 1
+            maxLines = lines
             ellipsize = TextUtils.TruncateAt.END
         }
 
-    fun panel(): FrameLayout = FrameLayout(context).apply { background = panelBackground() }
+    /** Non-interactive panel on [color]. */
+    fun panel(color: Int): FrameLayout = FrameLayout(context).apply { background = fill(color) }
 
-    /** Text button; pressed state is set by the background selector in the first frame. */
-    fun button(label: CharSequence, description: CharSequence, sp: Float, onClick: () -> Unit): TextView =
-        text(label, sp, HomeTokens.TEXT_PRIMARY).apply {
-            contentDescription = description
-            background = pressable(HomeTokens.SURFACE_2)
-            isClickable = true
-            isFocusable = true
-            minimumWidth = px(HomeTokens.MIN_TARGET_DP)
-            minimumHeight = px(HomeTokens.MIN_TARGET_DP)
-            setOnClickListener { onClick() }
+    private fun makeTarget(view: View, description: CharSequence, color: Int, onClick: () -> Unit) {
+        view.contentDescription = description
+        view.background = pressable(color)
+        view.isClickable = true
+        view.isFocusable = true
+        view.minimumWidth = px(HomeTokens.MIN_TARGET_DP)
+        view.minimumHeight = px(HomeTokens.MIN_TARGET_DP)
+        view.setOnClickListener { onClick() }
+    }
+
+    /** Text button on [color]; the label and the accessible name are set together. */
+    fun button(label: CharSequence, sp: Float, color: Int, lines: Int = 1, onClick: () -> Unit): TextView =
+        text(label, sp, HomeTokens.TEXT_PRIMARY, lines = lines).also { makeTarget(it, label, color, onClick) }
+
+    fun setLabel(button: TextView, label: CharSequence) {
+        button.text = label
+        button.contentDescription = label
+    }
+
+    /** Icon button; [icon] is bound by the caller (placeholder first, real icon when decoded). */
+    fun iconButton(description: CharSequence, onClick: () -> Unit): Pair<FrameLayout, ImageView> {
+        val image = ImageView(context)
+        val frame = FrameLayout(context).apply {
+            addView(image, FrameLayout.LayoutParams(px(HomeTokens.ICON_DP), px(HomeTokens.ICON_DP), Gravity.CENTER))
         }
+        makeTarget(frame, description, HomeTokens.SURFACE_2, onClick)
+        return frame to image
+    }
 
-    fun iconButton(icon: Drawable?, description: CharSequence, onClick: () -> Unit): FrameLayout =
-        FrameLayout(context).apply {
-            contentDescription = description
-            background = pressable(HomeTokens.SURFACE_2)
-            isClickable = true
-            isFocusable = true
-            addView(
-                ImageView(context).apply { setImageDrawable(icon) },
-                FrameLayout.LayoutParams(px(HomeTokens.ICON_DP), px(HomeTokens.ICON_DP), Gravity.CENTER),
-            )
-            setOnClickListener { onClick() }
-        }
-
-    /** Drawer tile: icon over a one-line label; a tap launches. */
-    fun tile(icon: Drawable?, label: String, onClick: () -> Unit): LinearLayout =
-        LinearLayout(context).apply {
+    /** Drawer tile (surface.1 on the surface.2 panel): icon over a one-line label; a tap launches. */
+    fun tile(label: String, onClick: () -> Unit): Pair<LinearLayout, ImageView> {
+        val image = ImageView(context)
+        val tile = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            contentDescription = label
-            background = pressable(HomeTokens.SURFACE_2)
-            isClickable = true
-            isFocusable = true
-            addView(
-                ImageView(context).apply { setImageDrawable(icon) },
-                LinearLayout.LayoutParams(px(HomeTokens.ICON_DP), px(HomeTokens.ICON_DP)),
-            )
+            gravity = Gravity.CENTER
+            addView(image, LinearLayout.LayoutParams(px(HomeTokens.ICON_DP), px(HomeTokens.ICON_DP)))
             addView(
                 text(label, HomeTokens.TYPE_BODY_SP, HomeTokens.TEXT_SECONDARY),
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(DRAWER_LABEL_DP)),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(LABEL_DP)),
             )
-            setOnClickListener { onClick() }
         }
+        makeTarget(tile, label, HomeTokens.SURFACE_1, onClick)
+        return tile to image
+    }
 
-    companion object {
-        const val DRAWER_LABEL_DP = 32
-        const val TILE_WIDTH_DP = 144
-        const val TILE_HEIGHT_DP = 104
+    private companion object {
+        const val LABEL_DP = 32
     }
 }

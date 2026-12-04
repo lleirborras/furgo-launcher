@@ -4,7 +4,10 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
@@ -73,7 +76,32 @@ object HomePlatform {
         )
     }
 
-    fun openSettings(context: Context) = start(context, Intent(Settings.ACTION_SETTINGS))
+    /** Opens the system Settings app: the intent is pinned to the system package that resolves it. */
+    fun openSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_SETTINGS)
+        val resolved = context.packageManager.resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY) ?: return
+        start(context, intent.setPackage(resolved.activityInfo.packageName))
+    }
+
+    /** Calls [onChange] on volume or mute changes until the returned handle is closed. */
+    fun observeAudio(context: Context, onChange: () -> Unit): AutoCloseable {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = onChange()
+        }
+        val filter = IntentFilter().apply {
+            addAction(VOLUME_CHANGED_ACTION)
+            addAction(STREAM_MUTE_CHANGED_ACTION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            context.registerReceiver(receiver, filter)
+        }
+        return AutoCloseable { context.unregisterReceiver(receiver) }
+    }
+
+    private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+    private const val STREAM_MUTE_CHANGED_ACTION = "android.media.STREAM_MUTE_CHANGED_ACTION"
 
     fun icon(context: Context, packageName: String, activity: String) =
         try {

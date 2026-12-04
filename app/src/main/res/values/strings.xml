@@ -9,13 +9,16 @@
     <string name="unit_reason_capability_missing">Not available: this unit lacks something it needs.</string>
     <string name="unit_reason_capability_unknown">Not available: this unit did not say whether it has what it needs.</string>
     <string name="home_unsupported">This window size is not supported</string>
-    <string name="home_choose_app">Choose an app</string>
-    <string name="home_add_widget">Add widget</string>
+    <string name="home_no_app">No app chosen</string>
+    <string name="cell_now_playing">Now playing</string>
+    <string name="cell_vehicle">Vehicle</string>
     <string name="dock_apps">Apps</string>
     <string name="dock_mute">Mute</string>
     <string name="dock_unmute">Unmute</string>
-    <string name="dock_settings">Settings</string>
+    <string name="dock_quick_settings">Quick settings</string>
     <string name="drawer_previous">Previous page</string>
     <string name="drawer_next">Next page</string>
-    <string name="drawer_page_of">of</string>
+    <string name="drawer_page_of">%1$d of %2$d</string>
+    <string name="drawer_previous_glyph">&lt;</string>
+    <string name="drawer_next_glyph">&gt;</string>
 </resources>

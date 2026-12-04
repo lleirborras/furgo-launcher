@@ -14,11 +14,6 @@ class HomeHelpersTest {
         assertEquals(emptyList<String>(), PinnedApps.firstN(list, -1, "me"))
     }
 
-    @Test fun pageSizeFromArea() {
-        assertEquals(12, DrawerPaging.pageSize(992, 248, 144, 104, 24))
-        assertEquals(1, DrawerPaging.pageSize(10, 10, 144, 104, 24))
-    }
-
     @Test fun pageCountAndClamp() {
         assertEquals(1, DrawerPaging.pageCount(0, 12))
         assertEquals(1, DrawerPaging.pageCount(12, 12))
