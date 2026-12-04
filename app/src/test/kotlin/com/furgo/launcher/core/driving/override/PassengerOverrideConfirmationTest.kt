@@ -412,20 +412,17 @@ class PassengerOverrideConfirmationTest {
         assertEquals(OverrideUiState.Idle, s.f.state())
     }
 
-    /**
-     * Documents current behaviour, not a wanted guarantee: the wrapper's failed first read (epoch -1) is only acted on
-     * by a [OverrideConfirmation.state] poll. With no poll, [PassengerOverride]'s own two reads both succeed and the
-     * grant equals a normal one. A follow-up may reject it.
-     */
+    /** The failed first read (epoch -1) is acted on by the second tap itself, with no poll in between. */
     @Test
-    fun unpolledNestedFirstReadFailureStillLiftsOnTwoGoodReads() { // REQ-UX-032
+    fun unpolledNestedFirstReadFailureRejectsSourceUnavailable() { // REQ-UX-032
         val s = PropagatingSource().build()
         s.nested = { s.f.onInput(NOT_DRIVING, TAP) }
         s.armed = true
         assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
         assertTrue(s.thrown is IllegalStateException)
         clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
-        assertEquals(OverrideOutcome.Lifted, s.f.onInput(UNLOCK, TAP))
+        assertEquals(OverrideOutcome.Rejected(OverrideRejection.SOURCE_UNAVAILABLE), s.f.onInput(UNLOCK, TAP))
+        assertEquals(OverrideUiState.Idle, s.f.state())
     }
 
     @Test

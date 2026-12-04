@@ -68,9 +68,10 @@ sealed interface OverrideOutcome {
  * A call that re-enters from inside another call (a source calling back into this class) throws
  * [IllegalStateException] instead of running nested. The guard is per thread: another thread waits for the lock
  * instead of failing. [DrivingInputs.read] swallows the exception when it escapes the source, so the outer call
- * reads MOVING with epoch -1 for that call. That failed read does not by itself block a later grant: authority is
- * [PassengerOverride]'s own reads in [PassengerOverride.request] and [PassengerOverride.confirm]; only the next [state]
- * poll drops the confirmation. A nested [leave] or [onStart] is dropped the same way, so cancel and start signals must
+ * reads MOVING with epoch -1 for that call, and the pending step keeps that epoch. The next [state] or [remainingMillis]
+ * poll drops the confirmation, and the second tap with no poll in between is rejected with
+ * [OverrideRejection.SOURCE_UNAVAILABLE] without reaching [PassengerOverride.confirm]; it cancels the override. A nested
+ * [leave] or [onStart] is dropped the same way, so cancel and start signals must
  * come from outside any source call.
  *
  * Thread-safe. Lock order: this lock, then [DrivingInputs.read] (every read happens under this lock,
@@ -168,6 +169,10 @@ class OverrideConfirmation(
         expireLocked()
         val taken = pending ?: return OverrideOutcome.Ignored
         pending = null
+        if (taken.epoch < 0L) {
+            override.cancel()
+            return OverrideOutcome.Rejected(OverrideRejection.SOURCE_UNAVAILABLE)
+        }
         when (val r = override.confirm(taken.challenge)) {
             OverrideConfirmResult.Granted -> OverrideOutcome.Lifted
             is OverrideConfirmResult.Rejected -> OverrideOutcome.Rejected(r.reason)
