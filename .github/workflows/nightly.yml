@@ -7,29 +7,31 @@ on:
 
 permissions:
   contents: read
-  issues: write
+  issues: write  # zizmor: ignore[excessive-permissions] nightly opens an issue on failure
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Skip when no Gradle project yet
         id: has
         run: |
           if [ -f gradlew ]; then echo "android=true" >> "$GITHUB_OUTPUT"; else echo "android=false" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         if: steps.has.outputs.android == 'true'
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         if: steps.has.outputs.android == 'true'
       - name: Lint, unit tests, debug APK
         if: steps.has.outputs.android == 'true'
         run: ./gradlew lint testDebugUnitTest assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.has.outputs.android == 'true'
         with:
           name: nightly-debug-apk
@@ -41,7 +43,7 @@ jobs:
     if: failure()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@v9
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             await github.rest.issues.create({

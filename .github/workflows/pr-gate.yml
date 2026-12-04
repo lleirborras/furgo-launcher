@@ -8,7 +8,7 @@ name: Agent gate
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  issue_comment:
+  issue_comment:  # zizmor: ignore[dangerous-triggers] by design: verdicts come from the trusted login, and no script from the PR is run
     types: [created, edited, deleted]
 
 permissions:
@@ -25,15 +25,16 @@ jobs:
     steps:
       - name: Resolve PR
         id: pr
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const number = context.payload.pull_request?.number ?? context.payload.issue.number
             const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number })
             core.setOutput('number', String(number))
             core.setOutput('sha', pr.head.sha)
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
           ref: ${{ steps.pr.outputs.sha }}
       - name: Compute patch-id of the PR diff
@@ -46,7 +47,7 @@ jobs:
           pid=$(git diff "$base" HEAD | git patch-id --stable | cut -d' ' -f1)
           echo "patch_id=$pid" >> "$GITHUB_OUTPUT"
       - name: Evaluate verdicts
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           BOT: ${{ vars.AGENT_BOT_LOGIN }}
           PATCH_ID: ${{ steps.pid.outputs.patch_id }}
