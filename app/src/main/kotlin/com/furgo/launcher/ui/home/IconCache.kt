@@ -18,6 +18,7 @@ import java.util.concurrent.Executors
 class IconCache(private val context: Context, private val sizePx: Int) {
     private val cache = LruCache<String, Bitmap>(MAX_ICONS)
     private val main = Handler(Looper.getMainLooper())
+    private val inFlight = HashSet<String>()
     private val loader: ExecutorService = Executors.newSingleThreadExecutor()
     private val placeholder = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
@@ -34,12 +35,16 @@ class IconCache(private val context: Context, private val sizePx: Int) {
             return
         }
         view.setImageDrawable(placeholder.constantState?.newDrawable() ?: placeholder)
-        if (loader.isShutdown) return
+        if (loader.isShutdown || !inFlight.add(key)) return
         loader.execute {
-            val bitmap = decode(packageName, activity) ?: return@execute
-            cache.put(key, bitmap)
+            // A malformed vendor icon must never crash the launcher: keep the placeholder on any failure.
+            val bitmap = runCatching { decode(packageName, activity) }.getOrNull()
             main.post {
-                if (view.tag == key) view.setImageDrawable(BitmapDrawable(context.resources, bitmap))
+                inFlight.remove(key)
+                if (bitmap != null) {
+                    cache.put(key, bitmap)
+                    if (view.tag == key) view.setImageDrawable(BitmapDrawable(context.resources, bitmap))
+                }
             }
         }
     }

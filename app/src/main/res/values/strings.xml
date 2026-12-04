@@ -18,7 +18,7 @@
     <string name="dock_quick_settings">Quick settings</string>
     <string name="drawer_previous">Previous page</string>
     <string name="drawer_next">Next page</string>
-    <string name="drawer_page_of">%1$d of %2$d</string>
+    <string name="drawer_page_of">%1$s of %2$s</string>
     <string name="drawer_previous_glyph">&lt;</string>
     <string name="drawer_next_glyph">&gt;</string>
 </resources>

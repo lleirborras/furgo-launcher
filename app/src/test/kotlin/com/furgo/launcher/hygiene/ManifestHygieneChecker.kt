@@ -225,6 +225,22 @@ class ManifestHygieneChecker(
         }
     }
 
+    /** The home activity has exactly one intent filter (MAIN with HOME, DEFAULT and LAUNCHER, no data) and an empty task affinity. */
+    private fun checkHomeFilters(el: Element, out: MutableList<Violation>) {
+        val filters = children(el, "intent-filter")
+        val actions = filters.flatMap { children(it, "action") }.map { attr(it, "name") }
+        val categories = filters.flatMap { children(it, "category") }.map { attr(it, "name") }
+        val data = filters.any { children(it, "data").isNotEmpty() }
+        // attr() maps an empty value to null, so the attribute node tells "" apart from a missing attribute.
+        val affinityNode = el.getAttributeNodeNS(ANDROID_NS, "taskAffinity")
+        val affinity = affinityNode?.value
+        val pinned = filters.size == 1 && actions == listOf("android.intent.action.MAIN") &&
+            categories.toSet() == HOME_CATEGORIES && categories.size == HOME_CATEGORIES.size && !data && affinity == ""
+        if (!pinned) {
+            out += Violation(Rule.HOME_FILTER_NOT_PINNED, "$HOME_ID actions=$actions categories=$categories data=$data taskAffinity=$affinity")
+        }
+    }
+
     /**
      * A component is exported when `android:exported` is true, when it is absent on a component
      * with an intent filter, or when its value cannot be read as a boolean (fail closed). Each
@@ -238,17 +254,6 @@ class ManifestHygieneChecker(
      * Accessibility and device admin are rejected even when not exported. A permission, action or
      * meta-data name that is a reference (or, packaged, not a literal string) fails closed.
      */
-    /** The home activity has exactly one intent filter: MAIN with HOME, DEFAULT and LAUNCHER, no data. */
-    private fun checkHomeFilters(el: Element, out: MutableList<Violation>) {
-        val filters = children(el, "intent-filter")
-        val actions = filters.flatMap { children(it, "action") }.map { attr(it, "name") }
-        val categories = filters.flatMap { children(it, "category") }.map { attr(it, "name") }
-        val data = filters.any { children(it, "data").isNotEmpty() }
-        val pinned = filters.size == 1 && actions == listOf("android.intent.action.MAIN") &&
-            categories.toSet() == HOME_CATEGORIES && categories.size == HOME_CATEGORIES.size && !data
-        if (!pinned) out += Violation(Rule.HOME_FILTER_NOT_PINNED, "$HOME_ID actions=$actions categories=$categories data=$data")
-    }
-
     private fun checkComponents(app: Element, packaged: Boolean, out: MutableList<Violation>) {
         var appPermission: String? = null
         app.getAttributeNodeNS(ANDROID_NS, "permission")?.let { node ->

@@ -76,11 +76,16 @@ object HomePlatform {
         )
     }
 
-    /** Opens the system Settings app: the intent is pinned to the system package that resolves it. */
+    /** Opens the system Settings app: the first system activity for ACTION_SETTINGS, addressed by component (never the resolver). */
     fun openSettings(context: Context) {
         val intent = Intent(Settings.ACTION_SETTINGS)
-        val resolved = context.packageManager.resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY) ?: return
-        start(context, intent.setPackage(resolved.activityInfo.packageName))
+        val flags = PackageManager.MATCH_SYSTEM_ONLY or PackageManager.MATCH_DEFAULT_ONLY
+        val info = try {
+            context.packageManager.queryIntentActivities(intent, flags).firstOrNull()?.activityInfo
+        } catch (_: RuntimeException) {
+            null
+        } ?: return
+        start(context, intent.setComponent(ComponentName(info.packageName, info.name)))
     }
 
     /** Calls [onChange] on volume or mute changes until the returned handle is closed. */
@@ -92,6 +97,7 @@ object HomePlatform {
             addAction(VOLUME_CHANGED_ACTION)
             addAction(STREAM_MUTE_CHANGED_ACTION)
         }
+        // Before API 33 safety rests on both actions being protected broadcasts and the handler ignoring the intent.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {

@@ -6,9 +6,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.furgo.launcher.R
+import com.furgo.launcher.core.signals.units.format.LocaleNumberFormat
 import com.furgo.launcher.core.state.apps.AppCatalog
 import com.furgo.launcher.core.state.apps.PackageEntry
 import com.furgo.launcher.core.state.dock.DockCompositionRules
@@ -43,6 +45,7 @@ class HomeActivity : Activity() {
     private var drawer: FrameLayout? = null
     private var root: FrameLayout? = null
     private var audioObserver: AutoCloseable? = null
+    private val cellViews = mutableListOf<View>()
     private var apps: List<PackageEntry> = emptyList()
     private var page = 0
 
@@ -105,6 +108,7 @@ class HomeActivity : Activity() {
                     FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
                 )
             }
+            cellViews += panel
             views.place(panel, cell.rect, frame)
         }
 
@@ -232,6 +236,7 @@ class HomeActivity : Activity() {
         // Not clickable and unnamed: it is a container, not a node; the controls inside are the nodes.
         val panel = views.panel(HomeTokens.SURFACE_2)
         drawer = panel
+        cellViews.forEach { it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         views.place(panel, zone, frame)
         page = 0
         renderDrawer()
@@ -241,6 +246,7 @@ class HomeActivity : Activity() {
         val panel = drawer ?: return
         root?.removeView(panel)
         drawer = null
+        cellViews.forEach { it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO }
     }
 
     private fun renderDrawer() {
@@ -278,10 +284,12 @@ class HomeActivity : Activity() {
             }
         }
         views.place(
-            views.text(getString(R.string.drawer_page_of, page + 1, pages), HomeTokens.TYPE_BODY_SP, HomeTokens.TEXT_SECONDARY),
+            views.text(getString(R.string.drawer_page_of, pageNumber(page + 1), pageNumber(pages)), HomeTokens.TYPE_BODY_SP, HomeTokens.TEXT_SECONDARY),
             DrawerPaging.counterRect(zone.width, zone.height), panel,
         )
     }
+
+    private fun pageNumber(n: Int): String = LocaleNumberFormat.format(n.toDouble(), 0, Locale.getDefault())
 
     private fun navButton(
         panel: FrameLayout,
