@@ -17,7 +17,7 @@ Build an Android home-screen launcher for car head units (aftermarket and Androi
 
 1. **Speed**: fast and sharp. Budgets in `docs/specs/non-functional.md` (NFR-PERF). Home never waits on widgets, plugins, or vehicle data.
 2. **Look**: modern, clean, easy to use. Tokens only, dark-first, one accent, glanceable (NFR-UX).
-3. **Extensibility**: widgets and plugins from the start. Versioned, permission-gated plugin host, crash-isolated (NFR-EXT, ADR-0001 proposed).
+3. **Extensibility**: widgets and plugins from the start. Versioned, permission-gated plugin host, crash-isolated (NFR-EXT, ADR-0001 accepted).
 
 ## Team and workflow
 

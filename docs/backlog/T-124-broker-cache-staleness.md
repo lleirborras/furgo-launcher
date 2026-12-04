@@ -31,4 +31,4 @@ Every signal on home has a last value, an age and a quality, so widgets can show
 Subscriptions to providers, threading, IPC.
 
 ## Notes
-Staleness limits are injected; defaults come from ADR-0005 when accepted (3 s, 5 s, 30 s proposed).
+Staleness limits are injected; defaults come from ADR-0005 (accepted; 3 s, 5 s, 30 s).

@@ -209,7 +209,7 @@ The signal and speed widgets themselves are REQ-PLUG-041 to REQ-PLUG-043. This s
 
 - Screen on/off and power connect/disconnect broadcasts reach the launcher on target units. The APIs are platform-documented; behaviour across head-unit sleep is unverified (platform 3).
 - GPS is present on every target unit (unverified per unit; the data-provider spec makes the same assumption).
-- The data-provider contract is as drafted in REQ-PLUG-200 to REQ-PLUG-235, on top of ADR-0001 (proposed, not accepted).
+- The data-provider contract is as drafted in REQ-PLUG-200 to REQ-PLUG-235, on top of ADR-0001 (accepted).
 
 ## Cut or deferred
 

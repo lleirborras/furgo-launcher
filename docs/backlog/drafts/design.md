@@ -602,7 +602,7 @@ In D-CORE-31's edit mode, moving and resizing use tap-to-place with 76 dp action
 Drag and drop; durable commit (D-CORE-04); widget host and the drive-safe declaration (plugins domain).
 
 ## Notes
-Overnight false: toolkit undecided; the widget host choice (ADR-0001) is proposed, not accepted. The session-ends-when-restricted rule is REQ-UX-026 and REQ-CORE-022.
+Overnight false: toolkit undecided; the widget host choice (ADR-0001) is accepted. The session-ends-when-restricted rule is REQ-UX-026 and REQ-CORE-022.
 
 ## D-UX-19 [core] Apply the settings root and row design
 
