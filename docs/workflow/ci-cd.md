@@ -62,8 +62,8 @@ The gh token on the run machine currently lacks the `workflow` scope; pushing an
 
 ## Releases (later)
 
-- Version from a tag `vMAJOR.MINOR.PATCH`; `versionCode` from the workflow run number.
-- Release workflow on tag: build signed release APK/AAB with R8 and baseline profile, attach to a GitHub Release, include the changelog from squash commit titles.
+- Version from a tag `vMAJOR.MINOR.PATCH`; the tag must equal `versionName`. `versionCode` handling is an open decision.
+- `.github/workflows/release.yml` runs on that tag: full verify and release build with every guard asserted, APK size check, then (job `publish`, environment `release`) zipalign, apksigner with the owner key, SHA-256 and certificate-fingerprint files, and a **draft** GitHub Release with generated notes. The owner publishes the draft after checking the fingerprint. Secrets and the optional variable `RELEASE_CERT_SHA256` (expected certificate digest; the run fails on mismatch) are listed above.
 - Plugin SDK published as a separate artifact with its own semver (NFR-EXT-001).
 
 ## Cost and limits
