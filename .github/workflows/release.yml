@@ -1,7 +1,8 @@
 name: Release
 
 # Runs only for a version tag (vX.Y.Z) that points at a commit already on master.
-# The signing secrets live in the `release` environment (owner: required reviewer, v* tags only).
+# Precondition: environment `release` must exist (required reviewer, deployment rule limited to v* tags, a tag ruleset
+# restricting v* to the owner) and hold the four signing secrets. Do not push a v* tag before that.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -104,7 +105,8 @@ jobs:
           "$bt/apksigner" verify --print-certs "$out" | grep 'SHA-256 digest' > "$out.cert-sha256.txt"
           cat "$out.cert-sha256.txt"
           if [ -n "$EXPECTED_CERT_SHA256" ]; then
-            grep -qi "$EXPECTED_CERT_SHA256" "$out.cert-sha256.txt" || { echo "signing certificate does not match RELEASE_CERT_SHA256"; exit 1; }
+            printf '%s' "$EXPECTED_CERT_SHA256" | grep -qE '^[0-9a-fA-F]{64}$' || { echo "RELEASE_CERT_SHA256 is not 64 hex characters"; exit 1; }
+            grep -qixF "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT_SHA256" "$out.cert-sha256.txt" || { echo "signing certificate does not match RELEASE_CERT_SHA256"; exit 1; }
           else
             echo "::warning::repository variable RELEASE_CERT_SHA256 is not set; the certificate was not checked"
           fi

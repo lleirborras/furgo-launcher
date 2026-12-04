@@ -50,7 +50,7 @@ If the API refuses (private repository on a plan without branch protection), the
 | `AGENT_BOT_LOGIN` | repository variable | Login the driver's token acts as; the gate trusts only its comments |
 | (none else yet) | | CI needs no secrets for debug builds and unit tests |
 
-Later, when releases are signed: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` as repository secrets, used only by a release workflow that runs on tags and never on pull requests. Agents must never touch signing files (protected path).
+Release signing: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` as secrets of the environment `release` only, never at repository or organisation level (a repo-level secret is readable by every workflow and bypasses the environment). Also the repository variable `RELEASE_CERT_SHA256` (64 hex characters). Create the environment first (owner as required reviewer, deployment rule limited to `v*` tags) and a tag ruleset restricting `v*` to the owner; only then add secrets or push a tag. Used only by `release.yml`, which runs on tags and never on pull requests. Agents must never touch signing files (protected path).
 
 The gh token on the run machine currently lacks the `workflow` scope; pushing anything under `.github/workflows/` will be rejected until `gh auth refresh -s workflow` is run.
 
