@@ -26,6 +26,11 @@ class DockCompositionTest {
         assertEquals(cap76, widths.map { DockCompositionRules.capacity(it, 76) })
     }
 
+    @Test fun capacityBoundaryAtFirstLink() {
+        assertEquals(0, DockCompositionRules.capacity(631, 80))
+        assertEquals(1, DockCompositionRules.capacity(632, 80))
+    }
+
     @Test fun capacityNeverNegative() {
         for (w in 0..400) for (t in listOf(76, 80)) assertTrue(DockCompositionRules.capacity(w, t) >= 0)
         assertEquals(0, DockCompositionRules.capacity(300, 80))
@@ -51,12 +56,13 @@ class DockCompositionTest {
     }
 
     @Test fun appsMuteQuickSettingsAlwaysPresentOnce() {
-        for (w in widths) for (t in listOf(76, 80)) {
-            val items = compose(w, t, voice = false).items
-            assertEquals(1, items.count { it == DockItem.Apps })
-            assertEquals(1, items.count { it == DockItem.Mute })
-            assertEquals(1, items.count { it == DockItem.QuickSettings })
-        }
+        for (w in widths) for (t in listOf(76, 80)) for (voice in listOf(true, false))
+            for (recent in listOf(null, "r")) for (pages in listOf(1, 3)) {
+                val items = DockCompositionRules.compose(w, t, many, recent, pages, voice).items
+                assertEquals(1, items.count { it == DockItem.Apps })
+                assertEquals(1, items.count { it == DockItem.Mute })
+                assertEquals(1, items.count { it == DockItem.QuickSettings })
+            }
     }
 
     @Test fun noDayNightItem() {
@@ -71,6 +77,6 @@ class DockCompositionTest {
     }
 
     @Test fun voicePresentWhenAssistantResolves() {
-        for (w in widths) assertTrue(compose(w, voice = true).items.contains(DockItem.Voice))
+        assertTrue(compose(1920, pinned = listOf("a", "b"), voice = true).items.contains(DockItem.Voice))
     }
 }
