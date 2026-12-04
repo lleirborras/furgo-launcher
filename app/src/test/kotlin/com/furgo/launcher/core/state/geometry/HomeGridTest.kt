@@ -159,6 +159,9 @@ class HomeGridTest {
 
     @Test
     fun inputGuardRejectsOutOfRangeWidths() {
+        assertEquals(99, HomeGrid.MIN_WINDOW_WIDTH)
+        assertEquals(HomeGridResult.Unsupported(DpSize(98, 600)), HomeGrid.compute(98, 600))
+        assertTrue(HomeGrid.compute(99, 600) is HomeGridResult.Supported)
         val min = HomeGrid.MIN_WINDOW_WIDTH
         for (w in listOf(0, 1, min - 1, HomeGrid.MAX_WINDOW_DP + 1)) {
             assertEquals("w=$w", HomeGridResult.Unsupported(DpSize(w, 600)), HomeGrid.compute(w, 600))
@@ -174,6 +177,6 @@ class HomeGridTest {
             assertTrue("w=$w", l.columnWidth > 0 && l.centreSlot.width > 0)
             assertTrue("w=$w", l.regions.mainZone.width > 0 && l.regions.dockBar.width > 0)
         }
-        assertEquals(0, layout(HomeGrid.MIN_WINDOW_WIDTH, 600).columnWidth - 8)
+        assertEquals(8, layout(99, 600).columnWidth)
     }
 }
