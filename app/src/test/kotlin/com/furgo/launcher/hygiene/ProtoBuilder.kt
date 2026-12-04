@@ -53,6 +53,9 @@ object PbW {
     private val androidIds = mapOf(
         "name" to 0x01010003L,
         "permission" to 0x01010006L,
+        "readPermission" to 0x01010007L,
+        "writePermission" to 0x01010008L,
+        "grantUriPermissions" to 0x0101001bL,
         "sharedUserId" to 0x0101000bL,
         "debuggable" to 0x0101000fL,
         "exported" to 0x01010010L,
