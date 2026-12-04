@@ -118,29 +118,56 @@ tasks.register("checkDependencyDenylist") {
         val props = java.util.Properties()
         File(denylistRootDir, "local.properties").takeIf { it.isFile }?.inputStream()?.use { props.load(it) }
         // A committed local.properties could widen the SDK exemption for everyone who checks it out. Bare `git` is resolved from PATH.
-        // The icase pathspec also catches Local.properties, which a case-insensitive filesystem (macOS, NTFS) lets AGP read.
+        // Tracked names are compared as files, not as strings: a case-insensitive or normalising filesystem (APFS, NTFS, trailing dot or space)
+        // lets another spelling reach the same file. A tracked top-level entry whose name equals local.properties ignoring case (including U+017F and U+0131) is refused too,
+        // as a separate file it matters once the checkout moves to such a filesystem. The guarantee holds in a git checkout or under CI; a source
+        // copy outside git without CI only gets a warning.
         val localPropertiesFile = File(denylistRootDir, "local.properties")
         if (localPropertiesFile.isFile) {
-            val ci = System.getenv("CI").equals("true", ignoreCase = true)
+            val ciValue = System.getenv("CI")?.trim().orEmpty()
+            val ci = ciValue.isNotEmpty() && !ciValue.equals("false", ignoreCase = true) && ciValue != "0"
             val insideGit = generateSequence(denylistRootDir.canonicalFile) { it.parentFile }.any { File(it, ".git").exists() }
             // Unknown answer: a violation when a repository is there or CI runs; otherwise the check is skipped with a warning.
             fun unknown(why: String) {
                 if (ci || insideGit) violations += "cannot tell whether local.properties is tracked by git ($why)"
                 else logger.warn("checkDependencyDenylist: tracked-local.properties check skipped ($why)")
             }
+            // Invariant: an alias can only select the SDK if it exists on disk and resolves to local.properties, so an entry that is
+            // missing from the working tree (NoSuchFileException) is no alias. Any other failure to compare is an unknown answer.
+            fun aliasesLocalProperties(entry: String): Boolean {
+                // equals(ignoreCase) also folds U+017F and U+0131, which lowercase(Locale.ROOT) leaves alone.
+                if (entry.lowercase(Locale.ROOT) == "local.properties" || entry.equals("local.properties", ignoreCase = true)) return true
+                return try {
+                    java.nio.file.Files.isSameFile(File(denylistRootDir, entry).toPath(), localPropertiesFile.toPath())
+                } catch (e: java.nio.file.NoSuchFileException) {
+                    false
+                } catch (e: java.io.IOException) {
+                    unknown("cannot compare $entry")
+                    false
+                } catch (e: java.nio.file.InvalidPathException) {
+                    unknown("cannot compare $entry")
+                    false
+                }
+            }
+            // Test-only knob: a lower value can only cause more failures (floor 1 s, ceiling 30 s).
+            val gitTimeoutSeconds = System.getProperty("denylist.gitTimeoutSeconds")?.toLongOrNull()?.coerceIn(1L, 30L) ?: 30L
             try {
-                val out = File.createTempFile("denylist-git", ".log")
+                val out = File.createTempFile("denylist-git", ".out")
                 try {
-                    val pb = ProcessBuilder("git", "ls-files", "--error-unmatch", ":(icase)local.properties")
-                        .directory(denylistRootDir).redirectErrorStream(true).redirectOutput(out)
+                    val pb = ProcessBuilder("git", "-c", "safe.bareRepository=explicit", "ls-files", "-z")
+                        .directory(denylistRootDir).redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(out)
                     pb.environment().keys.removeIf { it.startsWith("GIT_", ignoreCase = true) }
                     val p = pb.start()
-                    if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                    if (!p.waitFor(gitTimeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
                         p.destroyForcibly()
                         unknown("git timed out")
                     } else when (val code = p.exitValue()) {
-                        0 -> violations += "local.properties is tracked by git; it must stay untracked because it selects the trusted SDK"
-                        1 -> Unit
+                        0 -> {
+                            val entries = out.readBytes().toString(Charsets.UTF_8).split('\u0000').filter { it.isNotEmpty() && !it.contains('/') }
+                            if (entries.any(::aliasesLocalProperties)) {
+                                violations += "local.properties is tracked by git; it must stay untracked because it selects the trusted SDK"
+                            }
+                        }
                         else -> unknown("git exited with $code")
                     }
                 } finally {
@@ -159,11 +186,12 @@ tasks.register("checkDependencyDenylist") {
             val sdk = listOf(props.getProperty("sdk.dir"), System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT")).firstOrNull { !it.isNullOrBlank() }
             val sdkDir = sdk?.let { File(it.trim()).let { f -> if (f.isAbsolute) f else File(denylistRootDir, it.trim()) } }?.canonicalFile
             if (sdkDir != null) {
-                // A filesystem root or a folder inside (or equal to) the project would trust files the project itself controls.
+                // A filesystem root would trust every file on the machine. A folder inside the project is refused below, through the platforms overlap check.
                 if (sdkDir.parentFile == null) violations += "trusted SDK directory $sdkDir is a filesystem root"
             }
             listOfNotNull(sdkDir?.let { File(it, "platforms") }).map { it.canonicalFile.toPath() }.onEach { platforms ->
                 // Either containing the other is refused: a platforms folder inside the project, or the project inside platforms (also through symlinks).
+                if (platforms.parent == null) violations += "trusted SDK folder $platforms has no parent directory"
                 val project = denylistRootDir.canonicalFile.toPath()
                 if (platforms.startsWith(project) || project.startsWith(platforms)) violations += "trusted SDK folder $platforms overlaps the project $project"
             }
