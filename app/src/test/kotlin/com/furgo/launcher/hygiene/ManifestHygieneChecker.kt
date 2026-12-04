@@ -46,6 +46,7 @@ enum class Rule {
     SYSTEM_BOUND_COMPONENT_NOT_ALLOWED,
     SHARED_USER_ID,
     PROVIDER_URI_GRANT,
+    HOME_FILTER_NOT_PINNED,
 }
 
 /**
@@ -224,6 +225,22 @@ class ManifestHygieneChecker(
         }
     }
 
+    /** The home activity has exactly one intent filter (MAIN with HOME, DEFAULT and LAUNCHER, no data) and an empty task affinity. */
+    private fun checkHomeFilters(el: Element, out: MutableList<Violation>) {
+        val filters = children(el, "intent-filter")
+        val actions = filters.flatMap { children(it, "action") }.map { attr(it, "name") }
+        val categories = filters.flatMap { children(it, "category") }.map { attr(it, "name") }
+        val data = filters.any { children(it, "data").isNotEmpty() }
+        // attr() maps an empty value to null, so the attribute node tells "" apart from a missing attribute.
+        val affinityNode = el.getAttributeNodeNS(ANDROID_NS, "taskAffinity")
+        val affinity = affinityNode?.value
+        val pinned = filters.size == 1 && actions == listOf("android.intent.action.MAIN") &&
+            categories.toSet() == HOME_CATEGORIES && categories.size == HOME_CATEGORIES.size && !data && affinity == ""
+        if (!pinned) {
+            out += Violation(Rule.HOME_FILTER_NOT_PINNED, "$HOME_ID actions=$actions categories=$categories data=$data taskAffinity=$affinity")
+        }
+    }
+
     /**
      * A component is exported when `android:exported` is true, when it is absent on a component
      * with an intent filter, or when its value cannot be read as a boolean (fail closed). Each
@@ -294,6 +311,7 @@ class ManifestHygieneChecker(
                 if (isExported(el, tag) && !allowed) {
                     out += Violation(Rule.EXPORTED_COMPONENT_NOT_ALLOWED, id)
                 }
+                if (id == HOME_ID) checkHomeFilters(el, out)
             }
         }
         for (meta in descendants(app).filter { local(it) == "meta-data" }) {
@@ -559,11 +577,17 @@ class ManifestHygieneChecker(
         val COMPONENT_TAGS = listOf("activity", "activity-alias", "service", "receiver", "provider")
 
         /**
-         * Components architecture section 13 lets be exported or system-bound; none exists yet.
-         * Add the home activity and, when ADR-0006 lands, the notification listener, each with the
+         * Components architecture section 13 lets be exported or system-bound: the home activity.
+         * Add, when ADR-0006 lands, the notification listener, each with the
          * permission it must carry.
          */
-        val ALLOWED_COMPONENTS: Set<AllowedComponent> = emptySet()
+        const val HOME_ID = "activity:com.furgo.launcher.ui.home.HomeActivity"
+        val HOME_CATEGORIES = setOf(
+            "android.intent.category.HOME",
+            "android.intent.category.DEFAULT",
+            "android.intent.category.LAUNCHER",
+        )
+        val ALLOWED_COMPONENTS: Set<AllowedComponent> = setOf(AllowedComponent(HOME_ID, null))
         val PRIVILEGED_BINDINGS = setOf("android.permission.BIND_ACCESSIBILITY_SERVICE", "android.permission.BIND_DEVICE_ADMIN")
         val PRIVILEGED_ACTIONS = setOf("android.accessibilityservice.AccessibilityService", "android.app.action.DEVICE_ADMIN_ENABLED")
         val PRIVILEGED_META = setOf("android.accessibilityservice", "android.app.device_admin")
