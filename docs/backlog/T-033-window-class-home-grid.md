@@ -5,7 +5,7 @@ Labels: type:feature, area:core, size:S, risk:low, overnight
 ```agent-meta
 id: T-033
 spec: docs/specs/design-language-screens.md
-requirements: [REQ-UX-100, REQ-UX-101]
+requirements: [REQ-UX-100, REQ-UX-101, REQ-UX-145]
 depends_on: [T-001, T-002]
 area: core
 size: S

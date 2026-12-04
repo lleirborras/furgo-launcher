@@ -74,7 +74,7 @@ Grid unit 8 dp (REQ-UX-002). Exceptions, the complete list: the 76 dp hit area, 
 | `size.strip` | 56 dp | Status strip height |
 | `size.dock` | 96 dp | Bottom dock bar height at every window size: 80 dp component + 16 dp inner padding (the 24 dp bottom margin lies below the bar) |
 | `size.pitch` | 104 dp | Component 80 dp + gap 24 dp |
-| `size.cell.min` | 200 x 136 dp | Smallest Home cell (REQ-UX-100) |
+| `size.cell.min` | 136 dp tall; width open (item 12 E) | Smallest Home cell (REQ-UX-100) |
 | `size.tile.drawer` | 160 x 120 dp | Drawer tile (REQ-UX-110) |
 
 Icons (driver-ux 3.3 for the first three): primary 44 dp, secondary 36 dp, tertiary 24 dp; app icon 64 dp (hypothesis, derived from the tile); status icons in the strip 24 dp. An icon sits centred in its target. App icons are decoded and cached at their display size only (performance 3.4).

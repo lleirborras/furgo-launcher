@@ -79,7 +79,7 @@ Drawer rows are limited by height: drawers at 250 to 280 dp zone height show one
 ### Findings
 
 - Every widget cell is at least 136 dp tall; the smallest is 184 dp (R-1024, S-1600 first cell). Cell width is not set by the mock beyond the formulas: S-683 gives 176 dp, under the old 200 dp floor of REQ-UX-100 (open item E).
-- On the measured reference unit (S-1280) option A as drawn by the mock gives one widget column with one visible cell (Now playing, 360 x 280), a centre slot of 848 x 280 (3.0:1, a 16:9 video is 498 dp wide with side bars of 175 each), 6 quick links and a one-row drawer. The three-zone composition appears only from 1548 dp window width, which the reference unit (1280 dp) does not reach. The owner confirmed this on 2026-12-04 (open item A, closed).
+- On the measured reference unit (S-1280) option A as drawn by the mock gives one widget column with one visible cell (Now playing, 360 x 280), a centre slot of 848 x 280 (3.0:1; a 16:9 video would be 498 dp wide with side bars of 175 each, hypothetical until spike #296 reports), 6 quick links and a one-row drawer. The three-zone composition appears only from 1548 dp window width, which the reference unit (1280 dp) does not reach. The owner confirmed this on 2026-12-04 (open item A, closed).
 - The mock's own flags: slot under 300 dp tall at S-683, S-853, S-1280, S-1200 and 800x480; drawer under 2 rows at the same five sizes. No slot is flatter than 3.2:1 and every size has capacity for at least 1 quick link.
 - One threshold decides the regime: `av >= 1500` (window width 1548 dp), in REQ-UX-100 and REQ-UX-149. The earlier 1000 dp collapse is dropped (owner decision 2026-12-04, open item A, closed).
 - Windows under 400 dp tall are not supported (tokens.md section 2). With the bottom bar the main zone is 200 dp tall at 400 dp window height, one row of widgets and a 200 dp slot. This is a stated limit, not a tested one.
@@ -119,7 +119,7 @@ Glass home option A (owner decision 2026-12-04, issue #299; composition REQ-UX-1
 | +-----------------+ (24) +----------------------------------------------------------+|
 | | NOW PLAYING     |      | CENTRE SLOT  848 x 280                                   ||
 | | 360 x 280       |      | the app the user picked (map, video, player)             ||
-| | title    (32 sp)|      | [App name]                          [Change] [Expand]    || 280
+| | title    (32 sp)|      | [App name]                                               || 280
 | | artist   (24 sp)|      |                                                          ||
 | | [|<] [> / ||] [>|]|    |                                                          ||
 | +-----------------+      +----------------------------------------------------------+|
@@ -160,7 +160,7 @@ The drawings are schematic; sizes are in section 2. The dock item set and order 
 |---|---|---|
 | Status strip | 56 dp, clock `type.headline`, 24 dp icons, non-interactive | all sizes |
 | Widget column(s) | section 2 rules 4 to 6; cell at least 136 tall | glass panel per glass level; one column below 1548 dp window width, two from it (REQ-UX-149) |
-| Centre slot | section 2 rules 4, 5, 7; four sizes | slot frame carries the app name and Change and Expand targets, each at least 76 dp |
+| Centre slot | section 2 rules 4, 5, 7; four sizes (two in the one-column regime: normal and full width) | slot frame carries the app name; the Change and Expand targets (each at least 76 dp) appear only in edit mode (parked), never in normal Home |
 | Dock bar | 96 dp, bottom, all sizes; 80 dp targets, 24 dp gaps | quick-link capacity by width (section 2 rule 8); Apps is the only control that opens the drawer (REQ-UX-144) |
 | Drawer | covers the main zone; tiles 160 x 120, pitch 184 x 144 | counts per size in section 2; the dock stays and its Apps button closes it |
 
@@ -173,11 +173,11 @@ The drawings are schematic; sizes are in section 2. The dock item set and order 
 | Over right | centre and right column | left column only (three zones) |
 | Full width | the whole main zone | none; reachable through the Widgets control (REQ-UX-146) |
 
-Slot size is set in edit mode, parked only (REQ-UX-145). In the one-column regime the slot is normal or full width. The compact transport of REQ-UX-145 shows when a wide slot hides the media widget; it sits in the dock bar and its position there is open (open item C). The mock draws "drag / resize" hints in edit mode; they are not adopted, REQ-UX-121 (no drag) stands.
+Slot size is set in edit mode, parked only (REQ-UX-145). In the one-column regime the slot is normal or full width. The compact transport of REQ-UX-145 shows when a wide slot hides the media widget; it sits in the dock bar where there is room (S-683 and 800x480 have none: open item I) and its position there is open (open item C). The mock draws "drag / resize" hints in edit mode; they are not adopted, REQ-UX-121 (no drag) stands.
 
 ### Media card
 
-Fields in drop-out order (REQ-UX-104): title (`type.display` on a tall cell, `type.headline` smaller), artist (`type.body`), transport controls (three 80 dp targets, 24 dp apart), cover art, progress bar, source name. Controls are never dropped before art. A cell under about 200 dp tall shows title and controls only.
+Fields in drop-out order (REQ-UX-104): title (`type.display` on a tall cell, `type.headline` smaller), artist (`type.body`), transport controls (three 80 dp targets, 24 dp apart, 288 dp wide in all; this does not fit the one-column widths of 176, 216 and 232 dp: open item 12 E), cover art, progress bar, source name. Controls are never dropped before art. A cell under about 200 dp tall shows title and controls only (the 200 dp figure is a hypothesis).
 
 | State | Shows | Action target |
 |---|---|---|
@@ -273,7 +273,7 @@ No sliders (REQ-UX-018). The panel opens with `motion.fast` fade. Nothing times 
 
 Satisfies: REQ-UX-018, 023, 026, 027, 120..123, 202.
 
-Entry: parked only, by long-press on a slot or empty cell, or Settings > Home layout > Edit (REQ-UX-120). The dock is replaced by an action bar with Done and Cancel; the selected slot shows Move, Resize, Settings, Remove (each at least 76 dp). Empty cells show a "+" target that opens the picker. Resize on the centre slot steps through its four sizes (REQ-UX-145).
+Entry: parked only, by long-press on a slot or empty cell, or Settings > Home layout > Edit (REQ-UX-120). The dock is replaced by an action bar with Done and Cancel; the selected slot shows Move, Resize, Settings, Remove (each at least 76 dp). Empty cells show a "+" target that opens the picker. Resize on the centre slot steps through its sizes: four in three zones, two (normal and full width) in the one-column regime (REQ-UX-145). Change and Expand are shown here, in edit mode only.
 
 Move: select a slot, tap Move, valid cells are outlined in accent, tap one to place. Resize: Resize steps through the sizes the widget allows. No drag, no wiggle (REQ-UX-121).
 
