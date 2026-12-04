@@ -243,6 +243,15 @@ class UnitSummaryTest {
 
     // REQ-CORE-046
     @Test
+    fun idPatternRejectsIdsWithSpaces() {
+        assertTrue(FeatureRegistry.ID_PATTERN.matches("media.player"))
+        for (id in listOf("media player", " media", "media ", "media\u00A0player", "media\u3000player", "media\tplayer")) {
+            assertFalse(id, FeatureRegistry.ID_PATTERN.matches(id))
+        }
+    }
+
+    // REQ-CORE-046
+    @Test
     fun spaceSeparatorsInsideALauncherIdDoNotDefeatTheNameChecks() {
         val protectedNames = registry.features.filter { it.source == FeatureSource.LAUNCHER }.flatMap {
             listOf(it.id, "feature_" + UnitSummary.launcherStringSuffix(it.id))
