@@ -1,6 +1,6 @@
 # Architecture
 
-Status: proposed, 2026-11-30. Owner: architect. Every ADR referenced here is `proposed`; nothing in this file is accepted until the owner accepts the ADRs (see `docs/specs/decisions-needed.md`).
+Status: proposed, 2026-11-30. Owner: architect. ADR-0001, 0004, 0005, 0007, 0009 and 0010 were accepted by the owner on 2026-12-04 (ADR-0009 with one open point, see its file); ADR-0003, 0012 and 0016 were accepted on 2026-11-30. Every other ADR referenced here is still `proposed`; those parts of this file are not accepted until the owner accepts them (see `docs/specs/decisions-needed.md`).
 
 Scope: how the launcher is split into modules and processes, how data flows, how home starts fast, how state survives sleep and power cuts, where head-unit specifics live, and how all of this is tested without a car. It is toolkit-neutral: the UI toolkit is chosen by measurement (ADR-0002). The architect's prior is Views for home and drawer, because cold start without a compiled profile is likely on sideloaded units; the ADR-0002 prototype run on R1 with no compiled profile confirms or overturns it.
 

@@ -14,7 +14,7 @@ An installer sideloads the launcher onto a radio that often has no Google Play S
 - Competitor behaviour: `agama.md` section 6 and pain points, `carwebguru.md` licensing and distribution rows, `stradaos.md` distribution and licence rows, `other-launchers-and-oem-uis.md` (Car Dashdroid, LiteDash, Dashline, StradaOS name confusion), `user-pain-points.md` Rank 6.
 - Platform: `performance-low-end-android.md` 3.6 (Baseline Profiles on non-Play installs), `android-platform-headunits.md` 6.6, 6.7 and risks (Android 13 restricted settings for sideloads).
 - Licences of reusable code: `obd2.md` 3.10 and risk 8, `canbus-and-mcu.md` risk 6 and F8, `other-launchers-and-oem-uis.md` risks.
-- Plugin SDK: `plugin-and-widget-architecture.md` sections 4.3, 4.4 and 6; NFR-EXT-001, -005, -006, -007; ADR-0001 (proposed).
+- Plugin SDK: `plugin-and-widget-architecture.md` sections 4.3, 4.4 and 6; NFR-EXT-001, -005, -006, -007; ADR-0001 (accepted).
 - Not established (`_gap-check.md` "Update and distribution", "Licensing and monetization"): self-update without Play Services, update channels, F-Droid rules, store policy for sensitive permissions, rollback on units that wipe app data, open-source licence choice, plugin marketplace economics. Nothing below depends on those; they are options for a human decision.
 
 ## Options for human decision (no option is chosen here)

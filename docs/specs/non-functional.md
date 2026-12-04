@@ -113,7 +113,7 @@ The launcher is a platform. Widgets and plugins are first-class from the first s
 
 ## Resolved and still open
 
-Resolved by proposed ADRs (accepted only when the owner accepts them): widget and plugin host (ADR-0001, ADR-0004, ADR-0005); which measurements run in CI and which on hardware (section 1 above).
+Resolved by ADRs accepted by the owner on 2026-12-04: widget and plugin host (ADR-0001, ADR-0004, ADR-0005); which measurements run in CI and which on hardware (section 1 above).
 
 Still open:
 - Reference units R1 and R2 (HD-07). One unit is measured (Reference unit above); no budget can pass until R1 is chosen and run.

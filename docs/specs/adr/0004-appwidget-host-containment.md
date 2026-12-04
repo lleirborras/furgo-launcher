@@ -1,6 +1,6 @@
 # 0004: AppWidget hosting and failure containment
 
-Status: proposed (architect, 2026-11-30). Picks the isolation option for draft D-PLUG-01 from `widgets-and-plugin-platform.md` "Isolation options". Spike D-PLUG-02 confirms or changes points 2 to 4.
+Status: accepted (owner, 2026-12-04). Proposed by the architect, 2026-11-30. Picks the isolation option for draft D-PLUG-01 from `widgets-and-plugin-platform.md` "Isolation options". Spike D-PLUG-02 confirms or changes points 2 to 4.
 
 Context: NFR-EXT-003 asks that no third-party code crash or hang home. Standard AppWidgets inflate the provider's RemoteViews, and hold their bitmaps, inside the launcher process (`plugin-and-widget-architecture.md` F2, F7, `official`). RemoteViews carry no provider code; only a fixed set of framework views is inflated (F1). The real risks are exceptions during inflation or drawing, image memory, and main-thread time. AOSP main catches widget exceptions and supports an inflation executor (F10), but that is unchecked on the Android 9 to 13 versions head units run. Out-of-process embedding (`SurfaceControlViewHost`, F12) needs API 30, so it is absent on the likely budget units. No source covers AppWidget memory or failures on head units (`android-platform-headunits.md` 5.5).
 

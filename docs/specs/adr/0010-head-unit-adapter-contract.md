@@ -1,6 +1,6 @@
 # 0010: Head-unit adapter contract
 
-Status: proposed (architect, 2026-11-30). Defines the interface that REQ-VEH-200 to -225 and NFR-EXT-008 require; draft D-VEH-40 implements it.
+Status: accepted (owner, 2026-12-04). Proposed by the architect, 2026-11-30. Defines the interface that REQ-VEH-200 to -225 and NFR-EXT-008 require; draft D-VEH-40 implements it.
 
 Context: Every vendor identifier in the research is reverse-engineered, and units with the same chipset run unrelated firmware (`canbus-and-mcu.md` F7, F10). The research lists what an adapter layer must abstract: family detection, transport, code space, signal presence, scaling, lifecycle, privilege, direction, and ignition events ("What an adapter layer must abstract" items 1 to 9). Wheel keys are events: a press must never be coalesced the way the broker coalesces samples (ADR-0005), and the v1 data-provider contract has no event channel (REQ-PLUG-233).
 

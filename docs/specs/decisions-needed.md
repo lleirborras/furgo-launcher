@@ -10,7 +10,7 @@ The owner answered HD-01 to HD-14 and HD-16. Items marked "recommendation" mean 
 |---|---|
 | HD-01 applicationId | `com.furgo.launcher`; OBD provider `com.furgo.launcher.obd`. Proposed by the orchestrator; confirmed by the owner 2026-11-30. Follows the owner's `com.furgo.nostartstop` convention. |
 | HD-02 minSdk | API 26 |
-| HD-03 stack ADRs | ADR-0003, 0012 and 0016 accepted 2026-11-30 (backlog T-002). Owner also confirmed targetSdk 35 and compileSdk 36. ADR-0011 and 0005 are still proposed (backlog T-012, T-117). |
+| HD-03 stack ADRs | ADR-0003, 0012 and 0016 accepted 2026-11-30 (backlog T-002). Owner also confirmed targetSdk 35 and compileSdk 36. ADR-0001, 0004, 0005, 0007, 0009 and 0010 accepted by the owner 2026-12-04 (backlog T-117, T-189, T-206); ADR-0009 keeps one open point, the foreground-service start from the background on targetSdk 31+, to be resolved in T-206. ADR-0011 is still proposed (backlog T-012). |
 | HD-04 visibility | Public. Licence file must exist before the first push (HD-08). |
 | HD-05 spend | Chosen by the orchestrator: $60 total per night, $6 per builder run, $2 per reviewer run, `--max-prs 25` on night one. Not enforceable until `smoke.sh` confirms the cost field. |
 | HD-06 reviewer identity | Recommendation: one identity with the verdict gate; GitHub App before wider use. |
@@ -41,8 +41,8 @@ Note: the owner's start-stop app does send a CAN command (it switches stop-start
 - Cost of being wrong: too high excludes the cheapest units, which are the hardest test of "fast on weak hardware"; too low (API 21 to 25, Android 5 to 7 units exist per `android-platform-headunits.md` 3.9 and StradaOS's Android 4 to 9 helper) adds old code paths and an emulator profile per level, and slows every issue.
 
 ### HD-03 Accept the stack ADRs needed by the bootstrap and overnight issues
-- Decide: accept, change or reject ADR-0003 (language, build, modules), ADR-0012 (dependency policy and allow-list) and ADR-0016 (benchmark module); then ADR-0011 (persistence) and ADR-0005 (broker) for the state and signal issues.
-- Recommendation: accept 0003, 0012 and 0016 before night one; accept 0011 and 0005 if you want state and broker logic built that night. ADR-0001, 0004, 0006 to 0010 and 0013 to 0015 can wait a day without blocking JVM work.
+- Decide: accept, change or reject ADR-0003 (language, build, modules), ADR-0012 (dependency policy and allow-list) and ADR-0016 (benchmark module); then ADR-0011 (persistence) for the state issues.
+- Recommendation: accept 0003, 0012 and 0016 before night one; accept 0011 if you want state logic built that night. ADR-0006, 0008 and 0013 to 0015 can wait a day without blocking JVM work. (ADR-0001, 0004, 0005, 0007, 0009 and 0010 were accepted 2026-12-04.)
 - Cost of being wrong: unaccepted, every draft marked `overnight: true` must be flipped to `needs-human` at synthesis (drafts assume JUnit, Robolectric and `:app` under an accepted ADR), and the first night builds nothing. Accepted with a mistake: a library or module change later costs a remap of verify commands and some rework, not a rewrite.
 
 ### HD-04 Repository visibility

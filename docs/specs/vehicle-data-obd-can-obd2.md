@@ -16,7 +16,7 @@ Phasing: the owner placed OBD after the launcher core. MUST here means "must shi
 
 - REQ-VEH-100 (MUST): The OBD provider runs outside the launcher process, is the only component that opens the adapter, and publishes signals only through the vehicle signal contract. A crash or hang in the provider does not restart or block home.
   - Acceptance: an instrumented test kills the provider process while home is shown; home stays interactive and OBD widgets turn `source-offline` within the offline age.
-  - Evidence: obd2 4 idea 1, 4.1 (one connection owner); plugin 4.5; NFR-EXT-003; ADR-0001 (proposed). Separate APK versus separate process is an architect decision. Hardware: none for the test.
+  - Evidence: obd2 4 idea 1, 4.1 (one connection owner); plugin 4.5; NFR-EXT-003; ADR-0001 (accepted). Separate APK versus separate process is decided by ADR-0009 decisions 1 and 2 (accepted). Hardware: none for the test.
 - REQ-VEH-101 (MUST): The provider accepts bindings only from the launcher (package and signing certificate check, using the SDK peer check of the plugin specs). No other app can read signals or send requests through it.
   - Acceptance: a test app with a different signature binds to the provider and is refused; the launcher binds and is accepted.
   - Evidence: plugin 4.6 (providers check the caller; the SDK should do it for the author); obd2 4.1 (permission gate). Hardware: none.
@@ -123,7 +123,7 @@ Phasing: the owner placed OBD after the launcher core. MUST here means "must shi
 
 ## Open questions
 
-1. Separate APK or separate process for the provider (architect; ADR-0001 and ADR-0009 proposed). Affects the memory and process budget (_gap-check "OBD provider placement") and whether REQ-VEH-125 (add-on discovery) applies.
+1. Resolved: separate APK or separate process for the provider is decided by ADR-0009 decisions 1-2 (ADR-0001 and ADR-0009 accepted 2026-12-04). Affects the memory and process budget (_gap-check "OBD provider placement") and whether REQ-VEH-125 (add-on discovery) applies.
 2. OBD-active CPU and memory budget on the weakest unit (obd2 8 question 6): architect number after the measurement spike.
 3. Source and licence for trouble-code descriptions (StradaOS claims offline descriptions in 13 languages; no licensed dataset found).
 4. Which adapter, transport, head unit and vehicle the owner uses (obd2 8 question 2, 3): needed for the hands-on spikes.

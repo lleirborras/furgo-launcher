@@ -32,4 +32,4 @@ The screen is dark at night and bright by day from whichever source the user tru
 Applying theme tokens (T-164); brightness (T-163).
 
 ## Notes
-Evidence: `docs/research/user-pain-points.md` Rank 9; `docs/research/stradaos.md` theming. Illumination is an optional injected input: this issue implements nothing from ADR-0007 (proposed) and tests the source list with and without a fake illumination provider. On stock units it is absent.
+Evidence: `docs/research/user-pain-points.md` Rank 9; `docs/research/stradaos.md` theming. Illumination is an optional injected input: this issue implements nothing from ADR-0007 (accepted) and tests the source list with and without a fake illumination provider. On stock units it is absent.
