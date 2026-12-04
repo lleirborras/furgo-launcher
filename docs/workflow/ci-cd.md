@@ -50,7 +50,7 @@ If the API refuses (private repository on a plan without branch protection), the
 | `AGENT_BOT_LOGIN` | repository variable | Login the driver's token acts as; the gate trusts only its comments |
 | (none else yet) | | CI needs no secrets for debug builds and unit tests |
 
-Later, when releases are signed: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` as repository secrets, used only by a release workflow that runs on tags and never on pull requests. Agents must never touch signing files (protected path).
+Release signing: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` as secrets of the environment `release` only, never at repository or organisation level (a repo-level secret is readable by every workflow and bypasses the environment). Also the repository variable `RELEASE_CERT_SHA256` (64 hex characters). Create the environment first (owner as required reviewer, deployment rule limited to `v*` tags) and a tag ruleset restricting `v*` to the owner; only then add secrets or push a tag. Used only by `release.yml`, which runs on tags and never on pull requests. Agents must never touch signing files (protected path).
 
 The gh token on the run machine currently lacks the `workflow` scope; pushing anything under `.github/workflows/` will be rejected until `gh auth refresh -s workflow` is run.
 
@@ -62,8 +62,8 @@ The gh token on the run machine currently lacks the `workflow` scope; pushing an
 
 ## Releases (later)
 
-- Version from a tag `vMAJOR.MINOR.PATCH`; `versionCode` from the workflow run number.
-- Release workflow on tag: build signed release APK/AAB with R8 and baseline profile, attach to a GitHub Release, include the changelog from squash commit titles.
+- Version from a tag `vMAJOR.MINOR.PATCH`; the tag must equal `versionName`. `versionCode` handling is an open decision.
+- `.github/workflows/release.yml` runs on that tag: full verify and release build with every guard asserted, APK size check, then (job `publish`, environment `release`) zipalign, apksigner with the owner key, SHA-256 and certificate-fingerprint files, and a **draft** GitHub Release with generated notes. The owner publishes the draft after checking the fingerprint. Secrets and the optional variable `RELEASE_CERT_SHA256` (expected certificate digest; the run fails on mismatch) are listed above.
 - Plugin SDK published as a separate artifact with its own semver (NFR-EXT-001).
 
 ## Cost and limits
