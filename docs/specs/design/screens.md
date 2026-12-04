@@ -1,6 +1,6 @@
 # Screens
 
-Owner: designer. Reviewer: architect. Status: draft, 2026-11-30.
+Owner: designer. Reviewer: architect. Status: draft, 2026-12-04 (sections 2 to 4 redrawn for home grid option A).
 Requirements: `docs/specs/design-language.md` (REQ-UX-001..036), `design-language-screens.md` (REQ-UX-100..153), `design-language-inclusive.md` (REQ-UX-200..224). Tokens: `docs/specs/design/tokens.md`. Reasoning: `docs/specs/design/language.md`.
 
 Landscape only. All sizes in dp; pixel-to-dp mapping assumes the density in tokens.md section 2, which is `unverified` per unit. Everything here is a design on paper: nothing was rendered or tested on a unit.
@@ -20,94 +20,164 @@ Home (L0) --tap Apps--> Drawer (L1) --tap tile--> launched app
 - Home and Back: every screen except Home shows a Home or Back target (REQ-UX-019). The dock shows on Home, Drawer and Quick settings so mute stays one tap away (driver-ux DS-30). Settings, Edit mode and Onboarding are parked-only and omit the dock (hypothesis: parked, so mute is not safety-critical; the unit's hardware volume key remains).
 - Parked-only entries are visible but dimmed with a lock glyph in the restricted state (REQ-UX-023).
 
-## 2. Layout arithmetic
+## 2. Layout arithmetic (home grid option A)
 
-Rules: REQ-UX-100, 101, 106, 110. Margins and gutters 24 dp. Strip 56 dp. Dock 120 dp (bottom when height is 520 dp or more, side rail otherwise). Grid height = window height minus strip, dock (regular only), and 24 dp top and bottom margins. Rows = 2, cell height = (grid height minus 24) / 2. Columns = clamp(floor((span + 24) / 224), 2, 6), cell width = (span minus 24 x (columns minus 1)) / columns, where span = window width minus 48 (regular) or minus 168 (compact: rail 120 plus margins). All values are derived arithmetic and rounded down.
+Source: owner approval of option A on 2026-12-04. Every number below comes from the layout formulas of the approved mock (`home-grid-publish.html`, function `layA` with the bottom dock, `dcalc` and `dgrid`); nothing is tuned by hand. Where the mock does not determine a value it is marked open.
 
-| Size (tokens.md section 2) | Class | Span | Columns | Cell (dp) | Dock slots | Drawer tiles per page (REQ-UX-110) |
-|---|---|---|---|---|---|---|
-| R-1024 (1024x600) | regular | 976 | 4 | 226 x 176 | 9 | 5 x 2 = 10 |
-| R-1280 (1280x720) | regular | 1232 | 5 | 227 x 236 | 9 (cap) | 6 x 3 = 18 |
-| R-1920 (1920x720) | regular | 1872 | 6 (cap) | 292 x 236 | 9 (cap) | 10 x 3 = 30 |
-| R-2400 (2400x900) | regular | 2352 | 6 (cap; formula gives 10) | 372 x 326 | 9 (cap) | 12 x 4 = 48 |
-| S-683 (683x400) | compact | 515 | 2 | 245 x 136 | 3 | 2 x 1 = 2 (poor) |
-| S-853 (853x480) | compact | 685 | 3 | 212 x 176 | 3 | 3 x 2 = 6 |
-| S-1280 (1280x480) | compact | 1112 | 5 | 203 x 176 | 3 | 6 x 2 = 12 |
-| S-1600 (1600x600, derived hypothesis) | regular | 1552 | 6 (cap; formula gives 7) | 238 x 176 | 9 (cap) | 8 x 2 = 16 |
-| S-1200 (1200x450, derived hypothesis) | compact | 1032 | 4 | 240 x 161 | 3 | 5 x 2 = 10 |
+Fixed values in dp (they do not depend on density): margin M = 24, gutter G = 24, status strip 56, dock bar 96, touch target 80 (76 minimum), widget cell at least 136 tall, drawer tile 160 x 120 with a 184 x 144 pitch.
 
-The 2400x900 rows are hypothetical: the vendor-table panel was wrong for the owner unit (measured 2026-12-03: 1920x720 at 240 dpi, which is the S-1280 row). Only R-2400 at 160 dpi uses the file's nominal density. The 6-column cap bites at R-2400 (formula gives 10) and S-1600 (7); the 9 dock cap applies to the regular rows. Cells stay above the 200 x 136 floor of REQ-UX-100 in all three rows (S-1200 is the tightest at 161 dp high). Drawer tiles use the 184 dp pitch of REQ-UX-110; R-2400 drawer grid height is 596 dp.
+Rules (REQ-UX-100, 101, 106, 110). `floor8(x)` means round down to a multiple of 8. All other divisions round down.
 
-The 1000 dp collapse of the glass home (REQ-UX-149) is judged on dp width, so it depends on density: 2400 px wide stays at or above 1000 dp up to 384 dpi. All three 2400x900 rows (2400, 1600, 1200 dp) stay in the multi-column home. The measured owner unit is 1280 dp wide (S-1280), also above 1000 dp, so it stays in the multi-column home with margin of 280 dp.
+1. Dock: one bar at the bottom at every window size, x = 24, y = H - 120, width W - 48, height 96 (the bottom margin of 24 stays below it). There is no side rail in option A (open item B).
+2. Main zone (everything between strip and dock): x from 24 to W - 24, so width `av = W - 48`; y from 56 to H - 144, so height `mh = H - 200`. The gap of 24 between main zone and dock is already inside H - 144. Widgets start directly under the strip (no extra top margin).
+3. Rows per widget column: `k = clamp(floor((mh + 24) / 160), 1, 2)`.
+4. Three zones when `av >= 1500` (window width 1548 dp or more): `a = av - 48`; each widget column `col = floor8(0.24 * a)`; centre slot `slot = a - 2 * col` (about 52 %); left column x = 24, slot x = 24 + col + 24, right column x = slot x + slot + 24.
+5. One column below that: `col = floor8(0.30 * (av - 24))`; `slot = av - 24 - col`; column at the start edge, slot after it (open item A: this threshold is the mock's and disagrees with REQ-UX-149).
+6. Cells in a column: k cells stacked with 24 dp between; each cell height `floor8((mh - 24 * (k - 1)) / k)`, the last cell takes the remainder. Cell width = column width. Slot height = mh.
+7. Slot size states: normal (the centre column only), over left, over right (three zones only; width `col + 24 + slot`) and full width (width av). In the one-column regime the slot is normal or full width; over left and over right do not exist there.
+8. Dock quick-link capacity at target size t (80 or 76): `free = (W - 80) - 160 - (160 + t + 24) - 48` where 160 is the left cluster item (climate in the mock), 160 + t + 24 is the right cluster (volume item, gap, Apps button), 48 is two gutters; `capacity = max(0, floor((free + 24) / (t + 24)))`. The mock draws at most 6 quick links outside edit mode: `shown = min(capacity, 6)`; edit mode shows every slot that fits.
+9. All-apps drawer: covers the whole main zone (widgets and slot), dock stays visible so its Apps button closes it. Header row 80 plus gap 24 (104) only when the zone is 560 dp tall or more. Grid area: width `r.w - 48`, height `r.h - 48 - header`. `columns = floor((gridW + 24) / 184)`, `rows = floor((gridH + 24) / 144)`.
 
-Drawer vertical layout: strip 56, header row 80, gap 24, grid, gap 24, dock 120 (regular only). Drawer grid height is window height minus 304 (regular) or minus 184 (compact).
+The height classes of REQ-UX-101 are not used by option A (no rail). The 520 dp threshold of tokens.md is therefore unused here; the number of widget rows k is the only height-dependent switch.
 
-Findings:
+### Geometry per size
 
-- All four nominal sizes give a comfortable layout: cells at least 226 x 176 dp, so every card holds a 76 dp target and 24 sp text.
-- S-683 is the worst case in the table: a 2-column Home and a 2-tile drawer page. It still satisfies every target rule. A unit at 1024x600 and 240 dpi would be usable on Home but slow to browse in the drawer. The owner should check the real density of the first units; Display size only grows targets (REQ-UX-029), so it cannot help here.
-- Windows under 400 dp tall are not supported: the rail would hold fewer than 3 targets (Apps, Mute, Quick settings). Example: 1920x720 at 320 dpi is 960x360 dp. This is a stated limit, not a tested one.
-- The 520 dp height threshold is a hypothesis: it puts 853x480 in the compact class (rail) and gives it a 176 dp cell height; with a bottom dock (regular class) its grid height would be 256 dp and the cell height 116 dp.
+Sizes are the nine rows of tokens.md section 2 plus 800x480 (REQ-UX-149 names it). Reference unit measured 2026-12-03: 1920x720 px at 240 dpi = S-1280. Rows marked hypothetical use densities that are unverified.
+
+| Size | W x H dp | Regime | Main zone av x mh | Column(s) | Centre slot (ratio) | Widget cells in normal state | Not on Home (reachable by REQ-UX-146) |
+|---|---|---|---|---|---|---|---|
+| R-1024 | 1024 x 600 | one column | 976 x 400 | 280 | 672 x 400 (1.7) | 2: 280 x 184, 280 x 192 | Weather, Custom |
+| R-1280 | 1280 x 720 | one column | 1232 x 520 | 360 | 848 x 520 (1.6) | 2: 360 x 248, 360 x 248 | Weather, Custom |
+| R-1920 | 1920 x 720 | three zones | 1872 x 520 | 432 and 432 | 960 x 520 (1.8) | 4: 432 x 248 (two per column) | none |
+| R-2400 (hypothetical) | 2400 x 900 | three zones | 2352 x 700 | 552 and 552 | 1200 x 700 (1.7) | 4: 552 x 336 and 552 x 340 (two per column) | none |
+| S-683 | 683 x 400 | one column | 635 x 200 | 176 | 435 x 200 (2.2) | 1: 176 x 200 | Vehicle, Weather, Custom |
+| S-853 | 853 x 480 | one column | 805 x 280 | 232 | 549 x 280 (2.0) | 1: 232 x 280 | Vehicle, Weather, Custom |
+| S-1280 (reference unit) | 1280 x 480 | one column | 1232 x 280 | 360 | 848 x 280 (3.0) | 1: 360 x 280 | Vehicle, Weather, Custom |
+| S-1600 (hypothetical) | 1600 x 600 | three zones | 1552 x 400 | 360 and 360 | 784 x 400 (2.0) | 4: 360 x 184 and 360 x 192 (two per column) | none |
+| S-1200 (hypothetical) | 1200 x 450 | one column | 1152 x 250 | 336 | 792 x 250 (3.2) | 1: 336 x 250 | Vehicle, Weather, Custom |
+| 800x480 (hypothetical, 160 dpi) | 800 x 480 | one column | 752 x 280 | 216 | 512 x 280 (1.8) | 1: 216 x 280 | Vehicle, Weather, Custom |
+
+Cell names follow the mock: left column Now playing then Weather, right column Vehicle then Custom (section 3). In the one-column regime the order of cells is Now playing, Vehicle, Weather, Custom and only the first k show. The 2-column cells in R-2400 and S-1600 and R-1024 differ by a few dp between the first and the last cell because the last takes the remainder.
+
+### Dock, wide slot and drawer per size
+
+| Size | Quick-link capacity at 80 / 76 | Quick links shown (cap 6) | Slot over one column (three zones) | Slot full width | Drawer grid (columns x rows) |
+|---|---|---|---|---|---|
+| R-1024 | 4 / 5 | 4 | not available (one column) | 976 x 400 | 5 x 2 = 10 |
+| R-1280 | 7 / 7 | 6 | not available | 1232 x 520 | 6 x 3 = 18 |
+| R-1920 | 13 / 13 | 6 | 1416 x 520 | 1872 x 520 | 10 x 3 = 30 |
+| R-2400 | 18 / 18 | 6 | 1776 x 700 | 2352 x 700 | 12 x 3 = 36 (header 80 shown) |
+| S-683 | 1 / 1 | 1 | not available | 635 x 200 | 3 x 1 = 3 |
+| S-853 | 3 / 3 | 3 | not available | 805 x 280 | 4 x 1 = 4 |
+| S-1280 | 7 / 7 | 6 | not available | 1232 x 280 | 6 x 1 = 6 |
+| S-1600 | 10 / 10 | 6 | 1168 x 400 | 1552 x 400 | 8 x 2 = 16 |
+| S-1200 | 6 / 6 | 6 | not available | 1152 x 250 | 6 x 1 = 6 |
+| 800x480 | 2 / 2 | 2 | not available | 752 x 280 | 3 x 1 = 3 |
+
+Drawer rows are limited by height: drawers at 250 to 280 dp zone height show one row, so they scroll (parked) or page (restricted, REQ-UX-110) after 3 to 6 tiles. Dock capacity depends on width only.
+
+### Findings
+
+- Every widget cell is at least 136 dp tall; the smallest is 184 dp (R-1024, S-1600 first cell). Cell width is not set by the mock beyond the formulas: S-683 gives 176 dp, under the old 200 dp floor of REQ-UX-100 (open item E).
+- On the measured reference unit (S-1280) option A as drawn by the mock gives one widget column with one visible cell (Now playing, 360 x 280), a centre slot of 848 x 280 (3.0:1, a 16:9 video is 498 dp wide with side bars of 175 each), 6 quick links and a one-row drawer. The three-zone composition appears only from 1548 dp window width, which the reference unit (1280 dp) does not reach. This is the most important thing for the owner to confirm (open item A).
+- The mock's own flags: slot under 300 dp tall at S-683, S-853, S-1280, S-1200 and 800x480; drawer under 2 rows at the same five sizes. No slot is flatter than 3.2:1 and every size has capacity for at least 1 quick link.
+- The 1000 dp collapse of REQ-UX-149 and the 1500 dp content-width switch of the mock (window width 1548 dp) are two different thresholds. Between 1000 and 1547 dp window width REQ-UX-149 says two columns and the mock gives one (open item A).
+- Windows under 400 dp tall are not supported (tokens.md section 2). With the bottom bar the main zone is 200 dp tall at 400 dp window height, one row of widgets and a 200 dp slot. This is a stated limit, not a tested one.
+- The densities of all rows except the measured unit are unverified. Dp values hold only if the density holds.
 
 ## 3. Default Home templates (REQ-UX-103)
 
-Columns n, 2 rows. Media sits on the driver side (REQ-UX-109), the other cells fill the remainder in reading order. "Pinned" fills cells that remain free, in dock order.
+Option A has no template by column count; the template depends on the regime and the row count k of section 2. Cells are widgets, not slot grid cells. Quick links and the all-apps button are in the dock (REQ-UX-106), not in cells.
 
-| n | Media | Navigation shortcut | Speed (only if a speed signal exists) | Remaining cells |
-|---|---|---|---|---|
-| 2 | 2 x 1 (row 1) | 1 x 1 | 1 x 1 | Pinned instead of Speed if no speed signal |
-| 3 | 2 x 2 | 1 x 1 | 1 x 1 | Pinned instead of Speed if no speed signal |
-| 4 | 2 x 2 | 1 x 1 | 1 x 1 | 2 x Pinned (3 if no speed signal) |
-| 5 | 2 x 2 | 1 x 1 | 1 x 1 | 4 x Pinned (5 if no speed signal) |
-| 6 | 2 x 2 | 1 x 1 | 1 x 1 | 6 x Pinned (7 if no speed signal) |
+| Regime | Cells | Left column | Right column |
+|---|---|---|---|
+| Three zones, k = 2 | 4 | L1 Media (Now playing), L2 open | R1 Vehicle (speed and OBD values), R2 open |
+| Three zones, k = 1 (window under about 496 dp tall) | 2 | L1 Media | R1 Vehicle |
+| One column, k = 2 | 2 | Media, Vehicle (stacked) | none |
+| One column, k = 1 | 1 | Media | none |
 
-Clock removed from the default templates on 2026-11-30 (critique): the status strip (REQ-UX-101) already shows the time, and two clocks on one screen cost up to a quarter of the cells. The clock widget stays available in the picker (WID-01). The freed cells go to Speed (now also at n = 2 and 3) and Pinned. Designer to confirm placement and redraw section 4.
+- The centre slot sits between the columns (three zones) or after the column (one column). It shows the app the user picked (REQ-UX-144, 150).
+- Media goes in the column on the driver side (REQ-UX-109). Right-hand drive mirrors the columns and the slot; sizes stay the same. In the one-column regime the kept column is the driver-side one (REQ-UX-149).
+- The mock shows Weather as L2 and a user-defined Custom widget as R2. Weather widget WID-07 was cut (`feature-catalog.md`), and what the mock's Custom cell is, is not specified: L2 and R2 content is open (open item D). Cells that do not fit (the one-column regime) stay reachable through the Widgets control of REQ-UX-146.
+- Navigation shortcut, Clock and Pinned app are no longer default cells. The clock is in the status strip (REQ-UX-101). Navigation lives in the centre slot (REQ-UX-150). Pinned apps are the dock quick links. These cards stay in the widget picker (WID-01).
+- With no speed or vehicle signal the Vehicle widget shows the no-data state of REQ-UX-148.
 
-Not in the template: weather (WID-07 cut, `feature-catalog.md`), compass, trip, OBD gauges (added by the user in edit mode from provider widgets).
+Not in the template: compass, trip, other OBD gauges (added by the user in edit mode from provider widgets).
 
 ## 4. Home
 
 Satisfies: REQ-UX-001..025, 033..036, 100..109, 144..153, 200, 201, 210..215, 220..224.
 
-Glass home (2026-12-01, issue #297, REQ-UX-033..036 and 144..153): Home is now left widget column, centre slot (normal, over left, over right, full width), right widget column, and the dock; panels follow the glass level (Blur, Translucent, Solid; default Solid until measured); one column below 1000 dp. Sections 2 to 4 below still show the older 2-row grid and are not redrawn yet (design-language-screens.md open item 5). Where they differ, the requirements win.
+Glass home option A (owner decision 2026-12-04, issue #299; composition REQ-UX-144 to 149): status strip on top; below it the left widget column, the centre slot (normal, over left, over right, full width), the right widget column; one dock bar at the bottom. Panels follow the glass level (Blur, Translucent, Solid; default Solid until measured). Options B and C of the mock were rejected.
 
-### Layout (R-1280, 5 columns, driver side left, default template)
-
-Drawing not yet updated (2026-11-30): the CLOCK 2x1 cell below is two Pinned 1x1 cells under the section 3 template, and the dock no longer has a Day/Night slot (REQ-UX-106). Redraw: designer.
+### Layout, S-1280 (reference unit, one column)
 
 ```
-+--------------------------------------------------------------------------------------------+
-| 12:34   Fri 30 Nov                                           BT   Wi-Fi   GPS   Net  (56) |
-+--------------------------------------------------------------------------------------------+
-| (24)                                                                                       |
-| +----------------------------+  +------------------------------+  +----------------------+ |
-| | MEDIA 2x2                  |  | CLOCK 2x1  12:34  (48 sp)    |  | NAV 1x1  [icon] Maps | |
-| |  [art]  Title (48 sp)      |  +------------------------------+  +----------------------+ |
-| |         Artist (24 sp)     |  +--------------+ +------------+ +-------------+            |
-| |  [ |< ]  [ > / || ]  [ >| ] |  | SPEED 1x1    | | PIN 1x1    | | PIN 1x1     |            |
-| |  progress (display only    |  | 72 sp km/h   | | [icon]     | | [icon]      |            |
-| |  while restricted)         |  +--------------+ +------------+ +-------------+            |
-| +----------------------------+                                                             |
-| (24)                                                                                       |
-+--------------------------------------------------------------------------------------------+
-| [Apps] [Voice] [pin][pin][pin] [Recent]              [Day/Night]  [Mute]  [Quick settings] | 120
-+--------------------------------------------------------------------------------------------+
++------------------------------------------------------------------------------------+
+| 12:34  Fri 30 Nov                                        LTE   BT   12.6 V   14 C   | 56
++------------------------------------------------------------------------------------+
+| +-----------------+ (24) +----------------------------------------------------------+|
+| | NOW PLAYING     |      | CENTRE SLOT  848 x 280                                   ||
+| | 360 x 280       |      | the app the user picked (map, video, player)             ||
+| | title    (32 sp)|      | [App name]                          [Change] [Expand]    || 280
+| | artist   (24 sp)|      |                                                          ||
+| | [|<] [> / ||] [>|]|    |                                                          ||
+| +-----------------+      +----------------------------------------------------------+|
+|                                                                                      | 24
+| +----------------------------------------------------------------------------------+ |
+| | [climate]  [ql][ql][ql][ql][ql][ql]                             [volume]  [Apps] | | 96
+| +----------------------------------------------------------------------------------+ |
++------------------------------------------------------------------------------------+ 24
 ```
 
-Dock order follows reading direction (REQ-UX-213 start and end; mirroring REQ-UX-216); Mute and Quick settings sit at the end. A page switcher (REQ-CORE-007) sits before Mute when Home has more than one page. Day/Night is in Quick settings only (REQ-UX-106, REQ-UX-011; changed 2026-11-30).
+### Layout, R-1920 (three zones)
+
+```
++------------------------------------------------------------------------------------+
+| 12:34  Fri 30 Nov                                        LTE   BT   12.6 V   14 C   | 56
++------------------------------------------------------------------------------------+
+| +-----------+ (24) +------------------------------------+ (24) +-----------+         |
+| | MEDIA     |      | CENTRE SLOT  960 x 520             |      | VEHICLE   |         |
+| | 432 x 248 |      |                                    |      | 432 x 248 |         |
+| +-----------+      |                                    |      +-----------+         |
+| (24)               |                                    |      (24)                  | 520
+| +-----------+      |                                    |      +-----------+         |
+| | L2 (open) |      |                                    |      | R2 (open) |         |
+| | 432 x 248 |      |                                    |      | 432 x 248 |         |
+| +-----------+      +------------------------------------+      +-----------+         |
+|                                                                                      | 24
+| +----------------------------------------------------------------------------------+ |
+| | [climate]  [ql][ql][ql][ql][ql][ql]                             [volume]  [Apps] | | 96
+| +----------------------------------------------------------------------------------+ |
++------------------------------------------------------------------------------------+ 24
+```
+
+The drawings are schematic; sizes are in section 2. The dock item set and order shown follow the mock (climate item at the start, volume item and Apps at the end, quick links between); how they map to the items of REQ-UX-106 is open (open item C). Driver side left; right-hand drive mirrors the columns and the slot.
 
 ### Regions and sizes
 
-| Region | R-1024 | R-1280 | R-1920 | Compact (S-683, S-853, S-1280) |
-|---|---|---|---|---|
-| Status strip | 56 dp, clock `type.headline`, 24 dp icons, non-interactive | same | same | same |
-| Grid | 4 x 2 cells of 226 x 176 | 5 x 2 of 227 x 236 | 6 x 2 of 292 x 236 | 2 x 2 (245 x 136), 3 x 2 (212 x 176), 5 x 2 (203 x 176) |
-| Dock | bottom, 9 slots | bottom, 9 slots | bottom, 9 slots | side rail on the driver side, 3 slots: Apps, Mute, Quick settings; page control on Home outside the rail (placement: designer, open) |
-| Pinned apps | up to 4 in dock (core items: Apps, Voice, Recent, Mute, Quick settings); 3 when the page switcher shows | up to 4 | up to 4 | no room in rail, shown as 1 x 1 cells if free |
+| Region | Rule | Notes |
+|---|---|---|
+| Status strip | 56 dp, clock `type.headline`, 24 dp icons, non-interactive | all sizes |
+| Widget column(s) | section 2 rules 4 to 6; cell at least 136 tall | glass panel per glass level; one column below 1548 dp window width (open item A) |
+| Centre slot | section 2 rules 4, 5, 7; four sizes | slot frame carries the app name and Change and Expand targets, each at least 76 dp |
+| Dock bar | 96 dp, bottom, all sizes; 80 dp targets, 24 dp gaps | quick-link capacity by width (section 2 rule 8); Apps is the only control that opens the drawer (REQ-UX-144) |
+| Drawer | covers the main zone; tiles 160 x 120, pitch 184 x 144 | counts per size in section 2; the dock stays and its Apps button closes it |
+
+### Slot sizes
+
+| Slot size | Covers | Widgets shown |
+|---|---|---|
+| Normal | the centre column | all cells of both columns (three zones) or the one column |
+| Over left | left column and centre | right column only (three zones) |
+| Over right | centre and right column | left column only (three zones) |
+| Full width | the whole main zone | none; reachable through the Widgets control (REQ-UX-146) |
+
+Slot size is set in edit mode, parked only (REQ-UX-145). In the one-column regime the slot is normal or full width. The compact transport of REQ-UX-145 shows when a wide slot hides the media widget; its position (the rail is gone, so the earlier dock or Home placements) is open (open item C). The mock draws "drag / resize" hints in edit mode; they are not adopted, REQ-UX-121 (no drag) stands.
 
 ### Media card
 
-Fields in drop-out order (REQ-UX-104): title (`type.display` on a 2 x 2, `type.headline` smaller), artist (`type.body`), transport controls (three 80 dp targets, 24 dp apart), cover art, progress bar, source name. Controls are never dropped before art. At 2 x 1 (n = 2) the card shows title and controls only.
+Fields in drop-out order (REQ-UX-104): title (`type.display` on a tall cell, `type.headline` smaller), artist (`type.body`), transport controls (three 80 dp targets, 24 dp apart), cover art, progress bar, source name. Controls are never dropped before art. A cell under about 200 dp tall shows title and controls only.
 
 | State | Shows | Action target |
 |---|---|---|
@@ -119,25 +189,24 @@ Fields in drop-out order (REQ-UX-104): title (`type.display` on a 2 x 2, `type.h
 | Provider timeout (500 ms) | last known metadata if any, else "No data" | tap opens the media app |
 | Restricted | same card; progress display-only; no drag | same |
 
-### Other cards
+### Other cards (widget picker catalogue, not default cells)
 
 | Card | Default content | Empty or error state | Note |
 |---|---|---|---|
+| Vehicle (speed and OBD values) | speed numeral and unit, values per widget size | "--" with unit and "No data" when stale, no fix, or unsupported; never 0 for missing (REQ-UX-148, 222) | default right column cell R1 |
 | Clock | hh:mm 48 sp, date 24 sp, no seconds (REQ-UX-223) | never empty | tap opens the unit's clock or alarm app if one resolves, else no action |
 | Navigation shortcut | app icon (64 dp), app name | "Choose navigation app" opens parked-only picker; restricted shows the notice | No turn guidance (NAV-02 is COULD and needs notification access) |
-| Speed | numeral 72 sp, unit 24 sp (REQ-UX-222) | "--" with unit when stale, no fix, or unsupported; never 0 for missing | Only when a speed signal exists; whether low speeds show 0 is the vehicle spec's smoothing rule |
 | Pinned app | icon 64 dp, label 24 sp | app missing: dimmed with name, tap opens the Apps setting parked | The unit's missing factory apps dim instead of crashing (other-launchers idea 7) |
 | Hosted widget | provider content | restricted without drive-safe declaration: cover tile (REQ-UX-027) | Provider timeout 500 ms: placeholder with widget name |
 
-Text roles on cards (REQ-UX-005): a card title and a text-only button label are primary (32 sp or a larger display size). The pinned-app and navigation-shortcut app names, the clock date, the speed unit, widget captions and state text are secondary (24 sp).
-
+Text roles on cards (REQ-UX-005): a card title and a text-only button label are primary (32 sp or a larger display size). App names, the clock date, the speed unit, widget captions and state text are secondary (24 sp).
 ### States
 
 | State | Behavior |
 |---|---|
-| Cold start | First frame at final slot sizes from cached layout with placeholders (REQ-UX-102); no spinner before 2 s; no modal |
+| Cold start | First frame at final cell and slot sizes from cached layout with placeholders (REQ-UX-102); no spinner before 2 s; no modal |
 | Parked | Everything available. Long-press on a slot starts edit mode. Default-home banner appears if needed (REQ-UX-143) |
-| Restricted | Same layout. Long-press shows "Available when parked". Hosted widgets covered unless drive-safe. No motion beyond touch feedback; content refresh at most once per second |
+| Restricted | Same layout and bounds (REQ-UX-025, 147). Long-press shows "Available when parked". Hosted widgets covered; slot shows a static card with no video (REQ-UX-153). No motion beyond touch feedback; content refresh at most once per second |
 | Unknown driving state | Follows the single mapping setting (REQ-SYS-121); decided in T-023, which lists both recommendations (designer: parked; system and media: moving) |
 | Stopped | Decided in T-023; until then restricted for setup, as REQ-SYS-123 and driver-ux DS-51 state (REQ-UX-024) |
 | Night, Day | Token sets of tokens.md section 1; no layout difference |
@@ -145,7 +214,7 @@ Text roles on cards (REQ-UX-005): a card title and a text-only button label are 
 
 ### Touch sizes
 
-All targets in the dock, media controls, shortcut cards: at least 76 dp, 24 dp gaps and edges. Cards are targets only where they have an action; their hit area is the whole card (at least 203 x 136).
+All targets in the dock, media controls, slot controls: at least 76 dp (80 dp drawn), 24 dp gaps and edges. Cards are targets only where they have an action; their hit area is the whole card (at least 136 dp tall).
 
 ## 5. Drawer and search
 
@@ -163,9 +232,11 @@ Satisfies: REQ-UX-003, 004, 018..022, 025, 110, 111, 112, 210..215.
 | +-------+ +-------+ +-------+ +-------+ +-------+                                   |
 | ... second row ...                                                                  |
 +-------------------------------------------------------------------------------------+
-| [Home] [Voice] ...                                                  [Mute] [Quick]   | 120
+| [quick links] ...                                                  [volume] [Apps]  | 96
 +-------------------------------------------------------------------------------------+
 ```
+
+The drawer covers the main zone of section 2; the 80 dp header row with search and the voice and paging controls is drawn only when the zone is 560 dp tall or more, which is R-2400 among the sizes in section 2. Below that height the mock draws no header and no search field, so where the parked search and the restricted-state Voice and paging controls go is open (open item G). The drawing above shows the header case.
 
 | State | Behavior |
 |---|---|
@@ -180,9 +251,9 @@ Tiles per page by size: see section 2. Tile: icon 64 dp, label 24 sp one line, e
 
 ## 6. Quick settings panel
 
-Satisfies: REQ-UX-003, 010, 011, 018, 023, 024, 108 (and the compact-window page controls of REQ-UX-106).
+Satisfies: REQ-UX-003, 010, 011, 018, 023, 024, 108 (and the page controls of REQ-UX-106).
 
-One panel from the dock, opaque `surface.2`, anchored above the dock on the end side (bottom dock) or beside the rail (compact). Content in a 2-column grid of Tier D controls (each at least 200 dp wide):
+One panel from the dock, opaque `surface.2`, anchored above the dock on the end side. Content in a 2-column grid of Tier D controls (each at least 200 dp wide):
 
 | Control | Behavior | Hidden when |
 |---|---|---|
@@ -190,7 +261,7 @@ One panel from the dock, opaque `surface.2`, anchored above the dock on the end 
 | Mute | toggles; shows the muted state with icon and text | never hidden; if mute is impossible the dock item is hidden and the gap noted in the spec's open questions |
 | Brightness down, up | steps | no brightness API or adapter |
 | Day / Night / Auto | three-way choice, selected = accent outline plus check | never |
-| Previous page, Next page | steps through Home pages; compact windows only, when Home has more than one page (REQ-UX-106) | one page, or a regular window (the dock has the page switcher) |
+| Previous page, Next page | steps through Home pages; only when Home has more than one page and the dock has no page switcher (REQ-UX-106) | one page, or a window whose dock shows the page switcher |
 | Driving | manual switch forcing the restricted state | never |
 | Wi-Fi, Bluetooth | toggles | the unit does not allow it |
 | Settings | opens Settings (parked); in the restricted state dimmed with the notice | never |
@@ -202,7 +273,7 @@ No sliders (REQ-UX-018). The panel opens with `motion.fast` fade. Nothing times 
 
 Satisfies: REQ-UX-018, 023, 026, 027, 120..123, 202.
 
-Entry: parked only, by long-press on a slot or empty cell, or Settings > Home layout > Edit (REQ-UX-120). The dock is replaced by an action bar with Done and Cancel; the selected slot shows Move, Resize, Settings, Remove (each at least 76 dp). Empty cells show a "+" target that opens the picker.
+Entry: parked only, by long-press on a slot or empty cell, or Settings > Home layout > Edit (REQ-UX-120). The dock is replaced by an action bar with Done and Cancel; the selected slot shows Move, Resize, Settings, Remove (each at least 76 dp). Empty cells show a "+" target that opens the picker. Resize on the centre slot steps through its four sizes (REQ-UX-145).
 
 Move: select a slot, tap Move, valid cells are outlined in accent, tap one to place. Resize: Resize steps through the sizes the widget allows. No drag, no wiggle (REQ-UX-121).
 
@@ -220,7 +291,7 @@ Widget picker (Tier P screen, 64 dp minimum, rows 80 dp): list by name with prev
 
 Satisfies: REQ-UX-003, 004, 005, 023, 028, 029, 109, 130..133, 215, 220, 223.
 
-Entry only from Quick settings or the drawer's Settings tile, parked only. Two levels: categories (L1), category screen (L2). Rows are 80 dp tall with a label (`type.headline`) and a one-line explanation (`type.body`) (REQ-UX-131). A category list is two columns of 80 dp rows at 1024 dp width and above, one column on compact windows.
+Entry only from Quick settings or the drawer's Settings tile, parked only. Two levels: categories (L1), category screen (L2). Rows are 80 dp tall with a label (`type.headline`) and a one-line explanation (`type.body`) (REQ-UX-131). A category list is two columns of 80 dp rows at 1024 dp width and above, one column below.
 
 | Category | Contains | Notes |
 |---|---|---|
@@ -287,14 +358,14 @@ See language.md section 6 for the full table. Screen availability:
 
 ## 11. Driver side and reading direction (REQ-UX-109, 213)
 
-| Locale direction | Driver side | Media slot (and side rail when compact) | Dock order |
+| Locale direction | Driver side | Media widget column | Dock order |
 |---|---|---|---|
-| LTR | left-hand drive | left | Apps at left |
-| LTR | right-hand drive | right | Apps at left |
-| RTL | left-hand drive | left | Apps at right |
-| RTL | right-hand drive | right | Apps at right |
+| LTR | left-hand drive | left | Apps at the end (right), quick links from the start |
+| LTR | right-hand drive | right | same |
+| RTL | left-hand drive | left | mirrored |
+| RTL | right-hand drive | right | mirrored |
 
-Driver side moves only the Media slot and the rail; reading direction decides every other order. Transport controls keep left-to-right order (REQ-UX-214).
+Driver side moves only the Media widget's column and, in the one-column regime, the column and the centre slot (sizes unchanged); reading direction decides every other order, including the dock. The dock order of the mock is climate, quick links, volume, Apps in left-to-right reading; the RTL mirror of it is a hypothesis until the dock mapping is decided (open item C). Transport controls keep left-to-right order (REQ-UX-214).
 
 ## 12. Per-screen requirement index
 

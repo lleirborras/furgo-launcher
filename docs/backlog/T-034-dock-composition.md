@@ -19,17 +19,18 @@ verify:
 ```
 
 ## Goal
-A pure function returns the dock item list for a given length, the pinned apps, the Recent app, the page count, and whether a voice assistant resolves.
+A pure function returns the dock quick-link capacity and the dock item list for a given window width, the pinned apps, the Recent app, the page count, and whether a voice assistant resolves. The dock is one 96 dp bottom bar at every size (home grid option A).
 
 ## Acceptance criteria
-- [ ] Capacity is `floor((length + 24) / 104)` capped at 9; for the six sizes in screens.md section 2 it returns 9, 9, 9, 3, 3, 3 slots (REQ-UX-106).
-- [ ] Apps, Mute and Quick settings are present in every result; the page switcher is present at regular sizes when there is more than one page, and at compact sizes the result flags the page control for Home placement, never for quick settings (REQ-UX-106).
-- [ ] No result contains a Day/Night item; at R-1024 with Voice, Recent and two pages the result holds at least 3 pinned apps (REQ-UX-106).
-- [ ] When space is short, items drop in the order pinned apps from the end, Recent, Voice (REQ-UX-106).
-- [ ] Voice is absent when no assistant resolves; dropped pinned apps are returned so home can show them as cells (REQ-UX-106).
+- [ ] Quick-link capacity at target size t is `max(0, floor((free + 24) / (t + 24)))` with `free = (W - 80) - 160 - (160 + t + 24) - 48` (REQ-UX-106).
+- [ ] Capacity at 80 dp and at 76 dp: 1024 wide 4 and 5; 1280 wide 7 and 7; 1920 wide 13 and 13; 2400 wide 18 and 18; 683 wide 1 and 1; 853 wide 3 and 3; 1600 wide 10 and 10; 1200 wide 6 and 6; 800 wide 2 and 2 (REQ-UX-106).
+- [ ] Shown quick links are `min(capacity, 6)`: 4, 6, 6, 6, 1, 3, 6, 6, 2 for the same widths in the same order; links beyond the shown count are returned as dropped, from the end, so home can show them as cells (REQ-UX-106).
+- [ ] Exactly one Apps item is present in every result; no result contains a Day/Night item; capacity is never negative (REQ-UX-106).
+- [ ] Voice is absent when no assistant resolves (REQ-UX-106).
+- [ ] Open, not asserted until the owner maps the dock items (`design-language-screens.md` open item 12 C): the presence and position of Mute, Quick settings, Recent, the page switcher and the compact transport of REQ-UX-145; the drop order of Recent and Voice; the old guarantee of at least 3 pinned apps at 1024 wide.
 
 ## Out of scope
 Drawing; the launch history behind Recent (T-041); the dock data model (T-036).
 
 ## Notes
-Order and drop rule are hypotheses from the designer (`docs/specs/design/screens.md`).
+Order and drop rule are hypotheses from the designer (`docs/specs/design/screens.md`). Capacity numbers follow the approved option A mock (2026-12-04, issue #299); the shown cap of 6 is the mock's render limit.
