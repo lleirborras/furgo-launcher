@@ -70,7 +70,7 @@ data class HomeLayout(
         return null
     }
 
-    /** Applies one operation to a copy. Only an edit session reaches this (REQ-CORE-021). */
+    /** Applies one operation to a copy. Visibility is module-wide; callers outside [EditSession] must not use it (REQ-CORE-021). */
     internal fun reduce(op: LayoutOp): LayoutResult<HomeLayout> = when (op) {
         is LayoutOp.Add -> edit(op.page) { p ->
             val bad = cellError(op.cell) ?: contentError(op.content)

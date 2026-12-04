@@ -89,7 +89,8 @@ class HomeLayoutTest {
         for ((w, h) in fixtures) {
             assertEquals(template(w, h), template(w, h))
         }
-        assertEquals(template(1920, 720).key, template(1920, 800).key.copy(rowsPerColumn = 2))
+        assertEquals(template(1920, 720).key, template(1920, 800).key)
+        assertEquals(template(1280, 720).key, template(1280, 760).key)
     }
 
     @Test
@@ -258,7 +259,9 @@ class HomeLayoutTest {
             assertEquals(rect.width, rp[id]!!.width)
             assertEquals(rect.height, rp[id]!!.height)
         }
-        assertEquals(r.template.dockBar, l.template.dockBar)
+        val dock = DpRect(24, 720 - 120, 1920 - 24, 720 - 24)
+        assertEquals(dock, l.template.dockBar)
+        assertEquals(dock, r.template.dockBar)
     }
 
     @Test
@@ -275,5 +278,50 @@ class HomeLayoutTest {
         assertEquals(app, s.working.pages[0].slots[left0])
         assertEquals(DriverSide.RIGHT, s.working.driverSide)
         assertNull(s.working.validate())
+    }
+
+    private fun cell(zone: HomeZone, row: Int, rect: DpRect) = TemplateCell(CellId(zone, row), rect)
+
+    private fun custom(vararg cells: TemplateCell) = t.copy(cells = cells.toList())
+
+    private fun assertInvalid(tpl: LayoutTemplate) {
+        assertEquals(false, tpl.isConsistent())
+        assertEquals(LayoutError.InvalidLayout, HomeLayout(tpl, DriverSide.LEFT, listOf(HomePage())).validate())
+    }
+
+    @Test
+    fun inconsistentTemplateOverlappingCellsIsInvalid() = assertInvalid(
+        custom(
+            cell(HomeZone.LEADING_COLUMN, 0, DpRect(24, 56, 300, 300)),
+            cell(HomeZone.CENTRE, 0, DpRect(200, 100, 600, 400)),
+        ),
+    )
+
+    @Test
+    fun inconsistentTemplateCellOutsideMainZoneIsInvalid() = assertInvalid(
+        custom(cell(HomeZone.LEADING_COLUMN, 0, DpRect(0, 56, 300, 300))),
+    )
+
+    @Test
+    fun inconsistentTemplateDuplicateCellIdIsInvalid() = assertInvalid(
+        custom(
+            cell(HomeZone.LEADING_COLUMN, 0, DpRect(24, 56, 300, 300)),
+            cell(HomeZone.LEADING_COLUMN, 0, DpRect(400, 56, 700, 300)),
+        ),
+    )
+
+    @Test
+    fun validateFlagsInvalidContent() {
+        val bad = SlotContent.LauncherAction("")
+        assertEquals(
+            LayoutError.InvalidContent(bad),
+            HomeLayout(t, DriverSide.LEFT, listOf(HomePage(mapOf(left0 to bad)))).validate(),
+        )
+    }
+
+    @Test
+    fun removeRejectsUnknownCell() {
+        val unknown = CellId(HomeZone.CENTRE, 5)
+        assertEquals(LayoutError.UnknownCell(unknown), session().err(LayoutOp.Remove(0, unknown)))
     }
 }

@@ -47,6 +47,9 @@ object HomeGrid {
     /** Largest window side in dp accepted; larger values would overflow the integer arithmetic. */
     const val MAX_WINDOW_DP = 16_384
 
+    /** Smallest width at which every region and column has a positive width. Not a cell-width floor. */
+    const val MIN_WINDOW_WIDTH = 99
+
     /** Main zone width at and above which home shows two widget columns (REQ-UX-100, 149). */
     const val THREE_ZONE_MIN_CONTENT_WIDTH = 1500
 
@@ -59,7 +62,7 @@ object HomeGrid {
     fun compute(windowWidthDp: Int, windowHeightDp: Int): HomeGridResult {
         val window = DpSize(windowWidthDp, windowHeightDp)
         if (windowHeightDp < MIN_WINDOW_HEIGHT || windowHeightDp > MAX_WINDOW_DP ||
-            windowWidthDp !in 1..MAX_WINDOW_DP
+            windowWidthDp !in MIN_WINDOW_WIDTH..MAX_WINDOW_DP
         ) {
             return HomeGridResult.Unsupported(window)
         }
