@@ -102,11 +102,15 @@ jobs:
           "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD \
             --key-pass env:KEY_PASSWORD --out "$out" aligned.apk
           "$bt/apksigner" verify --verbose "$out"
-          "$bt/apksigner" verify --print-certs "$out" | grep 'SHA-256 digest' > "$out.cert-sha256.txt"
-          cat "$out.cert-sha256.txt"
+          # apksigner words this line differently across build-tools versions ("Signer #1 ..." or "V3.0 Signer: ..."),
+          # so take the digest itself and require exactly one signer.
+          digests=$("$bt/apksigner" verify --print-certs "$out" | grep -oE 'certificate SHA-256 digest: [0-9a-fA-F]{64}' | sed 's/.*: //' | tr 'A-F' 'a-f' | sort -u)
+          test "$(printf '%s\n' "$digests" | grep -c .)" -eq 1 || { echo "expected exactly one signing certificate digest, got: $digests"; exit 1; }
+          echo "signing certificate SHA-256: $digests" | tee "$out.cert-sha256.txt"
           if [ -n "$EXPECTED_CERT_SHA256" ]; then
             printf '%s' "$EXPECTED_CERT_SHA256" | grep -qE '^[0-9a-fA-F]{64}$' || { echo "RELEASE_CERT_SHA256 is not 64 hex characters"; exit 1; }
-            grep -qixF "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT_SHA256" "$out.cert-sha256.txt" || { echo "signing certificate does not match RELEASE_CERT_SHA256"; exit 1; }
+            expected=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr 'A-F' 'a-f')
+            test "$digests" = "$expected" || { echo "signing certificate does not match RELEASE_CERT_SHA256"; exit 1; }
           else
             echo "::warning::repository variable RELEASE_CERT_SHA256 is not set; the certificate was not checked"
           fi
