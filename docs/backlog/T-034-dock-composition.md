@@ -35,4 +35,4 @@ Drawing; the launch history behind Recent (T-041); the dock data model (T-036).
 ## Notes
 Order and drop rule are hypotheses from the designer (`docs/specs/design/screens.md`). Capacity numbers follow the approved option A mock (2026-12-04, issue #299); the shown cap of 6 is the mock's render limit.
 
-Blocked in part: the narrow-size cases (683, 800 and 853 wide) wait for open item 12 I of `docs/specs/design-language-screens.md`. Do not assert dock composition there beyond the Apps, Mute and Quick settings presence until the owner decides it.
+Blocked in part: the narrow-size cases (683, 800 and 853 wide) wait for open item 12 I of `docs/specs/design-language-screens.md`. The capacity and shown-link numbers stay asserted (formula values); only the composition there, beyond the Apps, Mute and Quick settings presence, and any claim of support wait until the owner decides it.
