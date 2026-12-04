@@ -27,7 +27,7 @@ The dock and the one-level quick settings panel, with steps instead of sliders, 
 - [ ] The Recent slot shows the latest non-pinned launched app, does not change while restricted, and no string claims system recents (REQ-UX-107).
 - [ ] The panel opens with one tap, has no slider, hides controls the unit cannot perform, and every control is at least 76 dp with 24 dp gaps (REQ-UX-108).
 - [ ] The Day/Night override is a quick-settings control and the dock has no Day/Night item; from Home it takes two taps while restricted (verifies REQ-UX-011 of `docs/specs/design-language.md`).
-- [ ] On a compact window with two pages the page control is on Home outside the rail and not in the panel (REQ-UX-106).
+- [ ] With two pages the page control is visible on Home and not only in the panel (REQ-UX-106).
 - [ ] Open navigation, play or pause, next, previous, Apps, Mute and Quick settings are each one tap from home (REQ-UX-106; rule REQ-UX-021).
 
 ## Out of scope

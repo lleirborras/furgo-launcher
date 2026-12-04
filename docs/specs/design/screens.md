@@ -28,17 +28,17 @@ Fixed values in dp (they do not depend on density): margin M = 24, gutter G = 24
 
 Rules (REQ-UX-100, 101, 106, 110). `floor8(x)` means round down to a multiple of 8. All other divisions round down.
 
-1. Dock: one bar at the bottom at every window size, x = 24, y = H - 120, width W - 48, height 96 (the bottom margin of 24 stays below it). There is no side rail in option A (open item B).
+1. Dock: one bar at the bottom at every window size, x = 24, y = H - 120, width W - 48, height 96 (the bottom margin of 24 stays below it). There is no side rail (owner decision 2026-12-04, open item B closed).
 2. Main zone (everything between strip and dock): x from 24 to W - 24, so width `av = W - 48`; y from 56 to H - 144, so height `mh = H - 200`. The gap of 24 between main zone and dock is already inside H - 144. Widgets start directly under the strip (no extra top margin).
 3. Rows per widget column: `k = clamp(floor((mh + 24) / 160), 1, 2)`.
 4. Three zones when `av >= 1500` (window width 1548 dp or more): `a = av - 48`; each widget column `col = floor8(0.24 * a)`; centre slot `slot = a - 2 * col` (about 52 %); left column x = 24, slot x = 24 + col + 24, right column x = slot x + slot + 24.
-5. One column below that: `col = floor8(0.30 * (av - 24))`; `slot = av - 24 - col`; column at the start edge, slot after it (open item A: this threshold is the mock's and disagrees with REQ-UX-149).
+5. One column below that: `col = floor8(0.30 * (av - 24))`; `slot = av - 24 - col`; column at the start edge, slot after it (the mock's threshold; owner decision 2026-12-04, open item A closed; REQ-UX-149 uses the same one).
 6. Cells in a column: k cells stacked with 24 dp between; each cell height `floor8((mh - 24 * (k - 1)) / k)`, the last cell takes the remainder. Cell width = column width. Slot height = mh.
 7. Slot size states: normal (the centre column only), over left, over right (three zones only; width `col + 24 + slot`) and full width (width av). In the one-column regime the slot is normal or full width; over left and over right do not exist there.
 8. Dock quick-link capacity at target size t (80 or 76): `free = (W - 80) - 160 - (160 + t + 24) - 48` where 160 is the left cluster item (climate in the mock), 160 + t + 24 is the right cluster (volume item, gap, Apps button), 48 is two gutters; `capacity = max(0, floor((free + 24) / (t + 24)))`. The mock draws at most 6 quick links outside edit mode: `shown = min(capacity, 6)`; edit mode shows every slot that fits.
 9. All-apps drawer: covers the whole main zone (widgets and slot), dock stays visible so its Apps button closes it. Header row 80 plus gap 24 (104) only when the zone is 560 dp tall or more. Grid area: width `r.w - 48`, height `r.h - 48 - header`. `columns = floor((gridW + 24) / 184)`, `rows = floor((gridH + 24) / 144)`.
 
-The height classes of REQ-UX-101 are not used by option A (no rail). The 520 dp threshold of tokens.md is therefore unused here; the number of widget rows k is the only height-dependent switch.
+Option A has no height class and no side rail (REQ-UX-101); the 520 dp threshold of earlier drafts is gone. The number of widget rows k is the only height-dependent switch.
 
 ### Geometry per size
 
@@ -79,9 +79,9 @@ Drawer rows are limited by height: drawers at 250 to 280 dp zone height show one
 ### Findings
 
 - Every widget cell is at least 136 dp tall; the smallest is 184 dp (R-1024, S-1600 first cell). Cell width is not set by the mock beyond the formulas: S-683 gives 176 dp, under the old 200 dp floor of REQ-UX-100 (open item E).
-- On the measured reference unit (S-1280) option A as drawn by the mock gives one widget column with one visible cell (Now playing, 360 x 280), a centre slot of 848 x 280 (3.0:1, a 16:9 video is 498 dp wide with side bars of 175 each), 6 quick links and a one-row drawer. The three-zone composition appears only from 1548 dp window width, which the reference unit (1280 dp) does not reach. This is the most important thing for the owner to confirm (open item A).
+- On the measured reference unit (S-1280) option A as drawn by the mock gives one widget column with one visible cell (Now playing, 360 x 280), a centre slot of 848 x 280 (3.0:1, a 16:9 video is 498 dp wide with side bars of 175 each), 6 quick links and a one-row drawer. The three-zone composition appears only from 1548 dp window width, which the reference unit (1280 dp) does not reach. The owner confirmed this on 2026-12-04 (open item A, closed).
 - The mock's own flags: slot under 300 dp tall at S-683, S-853, S-1280, S-1200 and 800x480; drawer under 2 rows at the same five sizes. No slot is flatter than 3.2:1 and every size has capacity for at least 1 quick link.
-- The 1000 dp collapse of REQ-UX-149 and the 1500 dp content-width switch of the mock (window width 1548 dp) are two different thresholds. Between 1000 and 1547 dp window width REQ-UX-149 says two columns and the mock gives one (open item A).
+- One threshold decides the regime: `av >= 1500` (window width 1548 dp), in REQ-UX-100 and REQ-UX-149. The earlier 1000 dp collapse is dropped (owner decision 2026-12-04, open item A, closed).
 - Windows under 400 dp tall are not supported (tokens.md section 2). With the bottom bar the main zone is 200 dp tall at 400 dp window height, one row of widgets and a 200 dp slot. This is a stated limit, not a tested one.
 - The densities of all rows except the measured unit are unverified. Dp values hold only if the density holds.
 
@@ -159,7 +159,7 @@ The drawings are schematic; sizes are in section 2. The dock item set and order 
 | Region | Rule | Notes |
 |---|---|---|
 | Status strip | 56 dp, clock `type.headline`, 24 dp icons, non-interactive | all sizes |
-| Widget column(s) | section 2 rules 4 to 6; cell at least 136 tall | glass panel per glass level; one column below 1548 dp window width (open item A) |
+| Widget column(s) | section 2 rules 4 to 6; cell at least 136 tall | glass panel per glass level; one column below 1548 dp window width, two from it (REQ-UX-149) |
 | Centre slot | section 2 rules 4, 5, 7; four sizes | slot frame carries the app name and Change and Expand targets, each at least 76 dp |
 | Dock bar | 96 dp, bottom, all sizes; 80 dp targets, 24 dp gaps | quick-link capacity by width (section 2 rule 8); Apps is the only control that opens the drawer (REQ-UX-144) |
 | Drawer | covers the main zone; tiles 160 x 120, pitch 184 x 144 | counts per size in section 2; the dock stays and its Apps button closes it |
@@ -173,7 +173,7 @@ The drawings are schematic; sizes are in section 2. The dock item set and order 
 | Over right | centre and right column | left column only (three zones) |
 | Full width | the whole main zone | none; reachable through the Widgets control (REQ-UX-146) |
 
-Slot size is set in edit mode, parked only (REQ-UX-145). In the one-column regime the slot is normal or full width. The compact transport of REQ-UX-145 shows when a wide slot hides the media widget; its position (the rail is gone, so the earlier dock or Home placements) is open (open item C). The mock draws "drag / resize" hints in edit mode; they are not adopted, REQ-UX-121 (no drag) stands.
+Slot size is set in edit mode, parked only (REQ-UX-145). In the one-column regime the slot is normal or full width. The compact transport of REQ-UX-145 shows when a wide slot hides the media widget; it sits in the dock bar and its position there is open (open item C). The mock draws "drag / resize" hints in edit mode; they are not adopted, REQ-UX-121 (no drag) stands.
 
 ### Media card
 

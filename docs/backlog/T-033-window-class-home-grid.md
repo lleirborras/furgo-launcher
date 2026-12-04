@@ -35,4 +35,4 @@ A pure function turns a window size in dp into the home regime (three zones or o
 Rendering; slot data model and templates (T-036).
 
 ## Notes
-Window sizes and density are assumptions; the real density of units is unverified (`docs/research/driver-ux-and-safety.md` 3.7). T-036 and T-057 consume this function. Numbers follow the approved option A mock (2026-12-04, issue #299). The 1500 dp content-width switch against REQ-UX-149 (1000 dp) is open: keep the switch as a named constant.
+Window sizes and density are assumptions; the real density of units is unverified (`docs/research/driver-ux-and-safety.md` 3.7). T-036 and T-057 consume this function. Numbers follow the approved option A mock (2026-12-04, issue #299). The 1500 dp content-width switch (`av >= 1500`, window width 1548 dp) is the single rule for REQ-UX-100 and REQ-UX-149, closed by the owner on 2026-12-04 (open item 12 A); keep it as a named constant.
