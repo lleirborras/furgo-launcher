@@ -44,8 +44,8 @@ dp values assume the unit reports density correctly; `unverified` per unit. Layo
 | R-1280 | 1280x720 | 160 dpi | 1280x720 | regular | nominal |
 | R-1920 | 1920x720 | 160 dpi | 1920x720 | regular | nominal |
 | R-2400 | 2400x900 | 160 dpi | 2400x900 | regular | nominal; hypothetical class, no known unit has this panel (the vendor-table 2400x900 was wrong for the owner unit, measured 2026-12-03) |
-| S-683 | 1024x600 | 240 dpi | 683x400 | compact | stress; derived |
-| S-853 | 1280x720 | 240 dpi | 853x480 | compact | stress; derived |
+| S-683 | 1024x600 | 240 dpi | 683x400 | compact | stress; derived; unsupported for now (owner decision 2026-12-04) |
+| S-853 | 1280x720 | 240 dpi | 853x480 | compact | stress; derived; unsupported for now (owner decision 2026-12-04) |
 | S-1280 | 1920x720 | 240 dpi | 1280x480 | compact | reference (measured). Matches the owner unit, measured 2026-12-03 (1920x720 at 240 dpi): the only real unit sits in this compact row, not a nominal one |
 | S-1600 | 2400x900 | 240 dpi | 1600x600 | regular | stress; derived hypothesis, no known unit |
 | S-1200 | 2400x900 | 320 dpi | 1200x450 | compact | stress; derived hypothesis, no known unit |
@@ -74,7 +74,7 @@ Grid unit 8 dp (REQ-UX-002). Exceptions, the complete list: the 76 dp hit area, 
 | `size.strip` | 56 dp | Status strip height |
 | `size.dock` | 96 dp | Bottom dock bar height at every window size: 80 dp component + 16 dp inner padding (the 24 dp bottom margin lies below the bar) |
 | `size.pitch` | 104 dp | Component 80 dp + gap 24 dp |
-| `size.cell.min` | 136 dp tall; width open (item 12 E) | Smallest Home cell (REQ-UX-100) |
+| `size.cell.min` | 136 dp tall; width open from 1024 dp wide (item 12 E) | Smallest Home cell (REQ-UX-100) |
 | `size.tile.drawer` | 160 x 120 dp | Drawer tile (REQ-UX-110) |
 
 Icons (driver-ux 3.3 for the first three): primary 44 dp, secondary 36 dp, tertiary 24 dp; app icon 64 dp (hypothesis, derived from the tile); status icons in the strip 24 dp. An icon sits centred in its target. App icons are decoded and cached at their display size only (performance 3.4).

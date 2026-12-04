@@ -33,4 +33,4 @@ Rendering; media session access; cover-art decode.
 ## Notes
 Narrowed from draft D-UX-13: media card state itself is T-089; this issue only adds drop-out by size and the generic placeholder model. The drop-out order is a hypothesis to tune on real sources.
 
-Blocked: the drop-out by card size class waits for open item 12 E of `docs/specs/design-language-screens.md` (minimum widget cell width; transport fit in narrow cells). Do not start the first criterion until the owner decides it.
+Blocked: the drop-out by card size class waits for open item 12 E of `docs/specs/design-language-screens.md`, now only for R-1024 (column 280 dp, transport fit) and the minimum cell width from 1024 dp wide. Sizes under 1024 dp wide are unsupported (owner decision 2026-12-04) and need no answer. Do not start the first criterion until the owner decides it.
