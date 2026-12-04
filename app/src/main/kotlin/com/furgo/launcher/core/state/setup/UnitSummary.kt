@@ -83,18 +83,26 @@ sealed interface FeatureLabel {
 
             /**
              * Code points that render as nothing yet are marks, not format characters, so the format check misses
-             * them: combining grapheme joiner, Khmer inherent vowels, variation selectors and Mongolian free variation selectors.
+             * them: combining grapheme joiner, Khmer inherent vowels, Khitan small script filler (U+16FE4), variation selectors and
+             * Mongolian free variation selectors. Also the near-blank U+1D159 and U+FFFC, which only matter for comparison.
              * Every other default-ignorable code point is a format character or one of [FILLERS], already rejected.
              */
             private fun isInvisibleMark(cp: Int) =
-                cp == 0x034F || cp == 0x17B4 || cp == 0x17B5 || cp in 0xFE00..0xFE0F || cp in 0x180B..0x180F || cp in 0xE0100..0xE01EF
+                cp == 0x034F || cp == 0x17B4 || cp == 0x17B5 || cp == 0x16FE4 || cp == 0x1D159 || cp == 0xFFFC || cp in 0xFE00..0xFE0F || cp in 0x180B..0x180F || cp in 0xE0100..0xE01EF
 
-            /** The text with [isInvisibleMark] code points removed, then NFKC and lower case, for comparison only; the label keeps them. */
+            /**
+             * The text with [isInvisibleMark] code points and space separators other than U+0020 removed, then NFKC and
+             * lower case, for comparison only; the label keeps them. Spaces go first because NFKC would turn U+00A0,
+             * U+2009, U+200A, U+205F and U+3000 into a plain space and a near-identical label would pass.
+             * Every protected comparand is space-free (launcher ids [a-z0-9._-], feature_ names, unit_reason_ names), so
+             * dropping these spaces never hides a real match; keep it so (UnitSummaryTest checks it).
+             */
             private fun comparisonKey(t: String): String = buildString {
                 var i = 0
                 while (i < t.length) {
                     val cp = t.codePointAt(i)
-                    if (!isInvisibleMark(cp)) appendCodePoint(cp)
+                    val spaceSeparator = cp != 0x20 && Character.getType(cp).toByte() == Character.SPACE_SEPARATOR
+                    if (!isInvisibleMark(cp) && !spaceSeparator) appendCodePoint(cp)
                     i += Character.charCount(cp)
                 }
             }.let { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT) }
@@ -125,8 +133,10 @@ sealed interface FeatureLabel {
 
             /**
              * Rejects blank, over-long text, text with control, format, line or paragraph separator, private use or unassigned
-             * code points (same rule as feature reasons, by code point) or invisible filler characters, text with no letter or digit or with combining marks that lack a base or stack past [MAX_MARK_RUN], and text that equals (ignoring invisible marks such as variation selectors and U+034F) the raw id, a launcher
-             * feature id, a launcher label name or a launcher-owned string name, so it cannot imitate launcher wording.
+             * code points (same rule as feature reasons, by code point) or invisible filler characters, text with no letter or digit or with combining marks that lack a base or stack past [MAX_MARK_RUN], and text that equals the raw id, a launcher
+             * feature id, a launcher label name or a launcher-owned string name, so it cannot imitate launcher wording. The comparison is on a key: invisible marks (variation
+             * selectors, U+034F, U+16FE4 and others) and space separators other than U+0020 removed, then NFKC normalised and case folded
+             * (lower case, root locale), so full-width, compatibility and upper-case forms of a launcher name match too.
              */
             fun accepts(text: String, featureId: String, launcherIds: Set<String>, launcherLabelNames: Set<String>): Boolean {
                 val t = text.trim()

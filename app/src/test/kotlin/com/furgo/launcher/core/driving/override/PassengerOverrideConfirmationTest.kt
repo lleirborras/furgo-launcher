@@ -366,4 +366,90 @@ class PassengerOverrideConfirmationTest {
         f.leave()
         assertEquals(OverrideUiState.Idle, f.state())
     }
+
+    /** A source that, when armed, calls [nested] once from inside a read and lets any exception propagate. */
+    private inner class PropagatingSource {
+        lateinit var f: OverrideConfirmation
+        var armed = false
+        var nested: (() -> Unit)? = null
+        var thrown: Throwable? = null
+        val inputs = DrivingInputs(object : DrivingStateSource {
+            override fun state(): DrivingState {
+                if (armed) {
+                    armed = false
+                    try {
+                        nested?.invoke()
+                    } catch (t: Throwable) {
+                        thrown = t
+                        throw t
+                    }
+                }
+                return MOVING
+            }
+
+            override fun parkedEpoch(): Long = 1L
+        })
+
+        fun build(): PropagatingSource {
+            f = OverrideConfirmation(clock, inputs, PassengerOverride(clock, inputs))
+            return this
+        }
+    }
+
+    @Test
+    fun polledReentrantFirstReadFailureDropsTheConfirmation() { // REQ-UX-032
+        val s = PropagatingSource().build()
+        s.nested = { s.f.onInput(NOT_DRIVING, TAP) }
+        s.armed = true
+        assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
+        assertTrue(s.thrown is IllegalStateException)
+        clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
+        // The first read failed (epoch -1), so the next poll sees a changed epoch and drops the confirmation.
+        assertEquals(OverrideUiState.Idle, s.f.state())
+        val second = s.f.onInput(UNLOCK, TAP)
+        assertEquals(OverrideOutcome.Ignored, second)
+        s.f.leave()
+        assertEquals(OverrideUiState.Idle, s.f.state())
+    }
+
+    /**
+     * Documents current behaviour, not a wanted guarantee: the wrapper's failed first read (epoch -1) is only acted on
+     * by a [OverrideConfirmation.state] poll. With no poll, [PassengerOverride]'s own two reads both succeed and the
+     * grant equals a normal one. A follow-up may reject it.
+     */
+    @Test
+    fun unpolledNestedFirstReadFailureStillLiftsOnTwoGoodReads() { // REQ-UX-032
+        val s = PropagatingSource().build()
+        s.nested = { s.f.onInput(NOT_DRIVING, TAP) }
+        s.armed = true
+        assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
+        assertTrue(s.thrown is IllegalStateException)
+        clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
+        assertEquals(OverrideOutcome.Lifted, s.f.onInput(UNLOCK, TAP))
+    }
+
+    @Test
+    fun reentranceDuringSecondStateAndRemainingMillisFailsClosed() { // REQ-UX-032
+        val calls = listOf<Pair<String, (OverrideConfirmation) -> Any?>>(
+            "second" to { it.onInput(UNLOCK, TAP) },
+            "state" to { it.state() },
+            "remainingMillis" to { it.remainingMillis() },
+        )
+        for ((name, nestedCall) in calls) {
+            for ((outer, outerCall) in calls) {
+                val s = PropagatingSource().build()
+                s.nested = { nestedCall(s.f) }
+                assertEquals(OverrideOutcome.ConfirmationRequested, s.f.onInput(NOT_DRIVING, TAP))
+                clock.advanceMillis(OverrideConfig().minConfirmDelayMillis + 1)
+                s.armed = true
+                val result = outerCall(s.f)
+                val label = "$outer then nested $name -> $result"
+                assertFalse(label, result == OverrideOutcome.Lifted)
+                assertTrue(label, s.thrown is IllegalStateException)
+                s.f.leave()
+                assertEquals(label, OverrideUiState.Idle, s.f.state())
+                assertEquals(label, null, s.f.remainingMillis())
+            }
+        }
+    }
 }

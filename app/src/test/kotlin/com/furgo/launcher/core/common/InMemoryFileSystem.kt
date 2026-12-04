@@ -22,7 +22,9 @@ import java.io.IOException
  *
  * Fault injection:
  * - [cutWriteAt]: the write with the given index (0-based count of write calls) lands only its first `offset`
- *   bytes (0..size) over the target, then throws [WriteCutException]. Rename never tears.
+ *   bytes (0..size) over the target, then throws [WriteCutException]. Rename never tears. An offset equal to the full
+ *   size lands every byte, still unsynced and still reported as a cut, so a power cut keeps the whole content (unlike a
+ *   normal unsynced write, which comes back empty).
  * - `deadAfterCut = true`: every later call throws [IOException] until [reboot].
  * - [crashBeforeOp]: the rename, sync or syncDirectory call with the given index throws [CrashException]
  *   before it changes anything, then the fake behaves as after [powerCut].

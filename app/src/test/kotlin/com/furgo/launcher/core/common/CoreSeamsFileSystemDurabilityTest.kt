@@ -97,10 +97,39 @@ class CoreSeamsFileSystemDurabilityTest {
         assertThrows(InMemoryFileSystem.WriteCutException::class.java) { fs.write(path = "f", bytes = new) }
         fs.reboot()
         assertArrayEquals(new.copyOf(3), fs.read(path = "f"))
-        fs.cutWriteAt(writeIndex = fs.nextWriteIndex, offset = 3, deadAfterCut = true)
-        assertThrows(InMemoryFileSystem.WriteCutException::class.java) { fs.write(path = "g", bytes = new) }
+
+        // Unsynced state of other files goes at once: f was rewritten in place and not synced, g has no durable name.
+        val other = strictWithOld()
+        other.write(path = "f", bytes = new)
+        other.cutWriteAt(writeIndex = other.nextWriteIndex, offset = 3, deadAfterCut = true)
+        assertThrows(InMemoryFileSystem.WriteCutException::class.java) { other.write(path = "g", bytes = new) }
+        other.reboot()
+        assertArrayEquals(ByteArray(0), other.read(path = "f"))
+        assertNull(other.read(path = "g"))
+    }
+
+    @Test
+    fun cutWriteAtTheFullSizeKeepsTheWholeUnsyncedContentThroughAPowerCut() {
+        val fs = strictWithOld()
+        fs.cutWriteAt(writeIndex = fs.nextWriteIndex, offset = new.size)
+        assertThrows(InMemoryFileSystem.WriteCutException::class.java) { fs.write(path = "f", bytes = new) }
+        fs.powerCut()
         fs.reboot()
-        assertNull(fs.read(path = "g"))
+        assertArrayEquals(new, fs.read(path = "f"))
+    }
+
+    @Test
+    fun directoryStaysAfterItsFileIsDeletedAndSyncedAcrossAPowerCut() {
+        val fs = InMemoryFileSystem(strictDurability = true)
+        fs.write(path = "d/x", bytes = old)
+        fs.sync(path = "d/x")
+        fs.syncDirectory()
+        assertTrue(fs.delete(path = "d/x"))
+        fs.syncDirectory()
+        fs.powerCut()
+        fs.reboot()
+        assertTrue(fs.exists(path = "d"))
+        assertThrows(IOException::class.java) { fs.write(path = "d", bytes = new) }
     }
 
     @Test
