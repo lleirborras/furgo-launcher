@@ -52,7 +52,7 @@ dp values assume the unit reports density correctly; `unverified` per unit. Layo
 
 dp = pixels x 160 / dpi. 2400x900 at 300 dpi is 1280x480 dp (compact, same window as S-1280), so it adds no row.
 
-The regular and compact labels in the table are descriptive only; Home layout does not use a height class (the dock is a bottom bar at every size, REQ-UX-101, and the regime follows window width, REQ-UX-100). Every screen must pass the REQ-UX-003 test at all nine sizes. Windows under 400 dp tall are not supported (the main zone would be under 200 dp tall; example: 1920x720 at 320 dpi is 960x360 dp).
+The regular and compact labels in the table are descriptive only; Home layout does not use a height class (the dock is a bottom bar at every size, REQ-UX-101, and the regime follows window width, REQ-UX-100). Every screen must pass the REQ-UX-003 test at the supported reference sizes (the rows of this section not marked unsupported). Windows under 400 dp tall are not supported (the main zone would be under 200 dp tall; example: 1920x720 at 320 dpi is 960x360 dp).
 
 ## 3. Spacing and sizes
 
