@@ -559,11 +559,11 @@ class ManifestHygieneChecker(
         val COMPONENT_TAGS = listOf("activity", "activity-alias", "service", "receiver", "provider")
 
         /**
-         * Components architecture section 13 lets be exported or system-bound; none exists yet.
-         * Add the home activity and, when ADR-0006 lands, the notification listener, each with the
+         * Components architecture section 13 lets be exported or system-bound: the home activity.
+         * Add, when ADR-0006 lands, the notification listener, each with the
          * permission it must carry.
          */
-        val ALLOWED_COMPONENTS: Set<AllowedComponent> = emptySet()
+        val ALLOWED_COMPONENTS: Set<AllowedComponent> = setOf(AllowedComponent("activity:com.furgo.launcher.ui.home.HomeActivity", null))
         val PRIVILEGED_BINDINGS = setOf("android.permission.BIND_ACCESSIBILITY_SERVICE", "android.permission.BIND_DEVICE_ADMIN")
         val PRIVILEGED_ACTIONS = setOf("android.accessibilityservice.AccessibilityService", "android.app.action.DEVICE_ADMIN_ENABLED")
         val PRIVILEGED_META = setOf("android.accessibilityservice", "android.app.device_admin")
