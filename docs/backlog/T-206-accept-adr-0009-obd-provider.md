@@ -15,7 +15,7 @@ files_hint:
   - docs/specs/adr/0009-obd-provider-process.md
 verify:
   - grep -q '^Status:.accepted' docs/specs/adr/0009-obd-provider-process.md
-  - ! grep -q 'STILL OPEN' docs/specs/adr/0009-obd-provider-process.md
+  - "! grep -q 'STILL OPEN' docs/specs/adr/0009-obd-provider-process.md"
 ```
 
 ## Goal
