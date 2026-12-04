@@ -52,7 +52,7 @@ dp values assume the unit reports density correctly; `unverified` per unit. Layo
 
 dp = pixels x 160 / dpi. 2400x900 at 300 dpi is 1280x480 dp (compact, same window as S-1280), so it adds no row.
 
-Height class: regular when window height is 520 dp or more (bottom dock); compact below 520 dp (side rail). 520 is a hypothesis chosen so S-853 (480) is compact and gets a usable grid (screens.md section 2). Every screen must pass the REQ-UX-003 test at all nine sizes. Windows under 400 dp tall are not supported (the rail cannot hold Apps, Mute and Quick settings; example: 1920x720 at 320 dpi is 960x360 dp).
+The regular and compact labels in the table are descriptive only; Home layout does not use a height class (the dock is a bottom bar at every size, REQ-UX-101, and the regime follows window width, REQ-UX-100). Every screen must pass the REQ-UX-003 test at all nine sizes. Windows under 400 dp tall are not supported (the main zone would be under 200 dp tall; example: 1920x720 at 320 dpi is 960x360 dp).
 
 ## 3. Spacing and sizes
 
@@ -72,9 +72,9 @@ Grid unit 8 dp (REQ-UX-002). Exceptions, the complete list: the 76 dp hit area, 
 | `size.target.floor` | 48 dp | Absolute floor in tests, never a design value |
 | `size.row.settings` | 80 dp | Settings and list row height |
 | `size.strip` | 56 dp | Status strip height |
-| `size.dock` | 120 dp | Bottom dock height or side rail width: 80 dp component + 24 dp edge + 16 dp inner padding |
+| `size.dock` | 96 dp | Bottom dock bar height at every window size: 80 dp component + 16 dp inner padding (the 24 dp bottom margin lies below the bar) |
 | `size.pitch` | 104 dp | Component 80 dp + gap 24 dp |
-| `size.cell.min` | 200 x 136 dp | Smallest Home cell (REQ-UX-100) |
+| `size.cell.min` | 136 dp tall; width open (item 12 E) | Smallest Home cell (REQ-UX-100) |
 | `size.tile.drawer` | 160 x 120 dp | Drawer tile (REQ-UX-110) |
 
 Icons (driver-ux 3.3 for the first three): primary 44 dp, secondary 36 dp, tertiary 24 dp; app icon 64 dp (hypothesis, derived from the tile); status icons in the strip 24 dp. An icon sits centred in its target. App icons are decoded and cached at their display size only (performance 3.4).
@@ -171,6 +171,6 @@ Thermal reduction and automatic downgrade are system-spec topics: the registry i
 ## 10. Evidence and open decisions
 
 - Sources: driver-ux 3.3 (sizes, text, contrast, night polarity, 96% white), performance 3.2 to 3.4 (costs), NFR-UX-001..008.
-- Hypotheses: all hex values except the 96% white, the 8-grid component sizes, radius values, motion values below 200 ms, the 520 dp threshold, 64 dp app icon.
+- Hypotheses: all hex values except the 96% white, the 8-grid component sizes, radius values, motion values below 200 ms, 64 dp app icon.
 - Open for the architect: token source format; whether the toolkit can enforce REQ-UX-001 by lint; whether the hand-computed contrast needs different values (the test decides).
 - Open for the owner: accent hue (blue is a placeholder; any hue that passes the test can replace it).

@@ -22,11 +22,11 @@ verify:
 A pure, immutable model of the home layout that the rest of the shell builds on: pages, dock, slots, templates by window size, and the edit operations.
 
 ## Acceptance criteria
-- [ ] A template is data: grid size, dock size and dock side, keyed by the window class of T-033; fixtures exist for 1024x600, 1280x720, 1920x720, 2400x900 and 1280x480 class windows; selection uses measured window size only (REQ-CORE-005).
+- [ ] A template is data: regime, rows per column, cell sizes and dock size (a bottom bar at every size), keyed by the regime and k of T-033; fixtures exist for 1024x600, 1280x720, 1920x720, 2400x900 and 1280x480 class windows; selection uses measured window size only (REQ-CORE-005).
 - [ ] Operations add, replace, remove and reorder return a new layout and never produce overlapping slots or slots outside the template; invalid operations return an error value, not an exception (REQ-CORE-020).
 - [ ] An edit session supports begin, apply, cancel (returns the exact original layout) and commit (REQ-CORE-020).
 - [ ] Layout holds 1 to N pages, N a named constant (proposed 3, spec open question 4) (REQ-CORE-007).
-- [ ] Driver side (left or right) mirrors dock side and slot order (REQ-CORE-008).
+- [ ] Driver side (left or right) mirrors the widget columns and the centre slot; the dock is unchanged (REQ-CORE-008).
 - [ ] JVM tests cover each operation, cancel equality and each template fixture.
 
 ## Out of scope
