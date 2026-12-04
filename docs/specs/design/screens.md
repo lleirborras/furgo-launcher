@@ -42,22 +42,22 @@ Option A has no height class and no side rail (REQ-UX-101); the 520 dp threshold
 
 ### Geometry per size
 
-Sizes are the nine rows of tokens.md section 2 plus 800x480 (REQ-UX-149 names it). Reference unit measured 2026-12-03: 1920x720 px at 240 dpi = S-1280. Rows marked hypothetical use densities that are unverified.
+Sizes are the nine rows of tokens.md section 2 plus 800x480. Supported sizes start at R-1024 (1024 dp wide). S-683, S-853 and 800x480 are unsupported for now (owner decision 2026-12-04, open item 12 I closed); their rows stay so the numbers stay checkable, as formula values only. Reference unit measured 2026-12-03: 1920x720 px at 240 dpi = S-1280. Rows marked hypothetical use densities that are unverified.
 
 | Size | W x H dp | Regime | Main zone av x mh | Column(s) | Centre slot (ratio) | Widget cells in normal state | Not on Home (reachable by REQ-UX-146) |
 |---|---|---|---|---|---|---|---|
-| R-1024 | 1024 x 600 | one column | 976 x 400 | 280 | 672 x 400 (1.7) | 2: 280 x 184, 280 x 192 | Weather, Custom |
-| R-1280 | 1280 x 720 | one column | 1232 x 520 | 360 | 848 x 520 (1.6) | 2: 360 x 248, 360 x 248 | Weather, Custom |
+| R-1024 | 1024 x 600 | one column | 976 x 400 | 280 | 672 x 400 (1.7) | 2: 280 x 184, 280 x 192 | user-picked cells |
+| R-1280 | 1280 x 720 | one column | 1232 x 520 | 360 | 848 x 520 (1.6) | 2: 360 x 248, 360 x 248 | user-picked cells |
 | R-1920 | 1920 x 720 | three zones | 1872 x 520 | 432 and 432 | 960 x 520 (1.8) | 4: 432 x 248 (two per column) | none |
 | R-2400 (hypothetical) | 2400 x 900 | three zones | 2352 x 700 | 552 and 552 | 1200 x 700 (1.7) | 4: 552 x 336 and 552 x 340 (two per column) | none |
-| S-683 | 683 x 400 | one column | 635 x 200 | 176 | 435 x 200 (2.2) | 1: 176 x 200 | Vehicle, Weather, Custom |
-| S-853 | 853 x 480 | one column | 805 x 280 | 232 | 549 x 280 (2.0) | 1: 232 x 280 | Vehicle, Weather, Custom |
-| S-1280 (reference unit) | 1280 x 480 | one column | 1232 x 280 | 360 | 848 x 280 (3.0) | 1: 360 x 280 | Vehicle, Weather, Custom |
+| S-683 (unsupported) | 683 x 400 | one column | 635 x 200 | 176 | 435 x 200 (2.2) | 1: 176 x 200 | Vehicle, user-picked cells |
+| S-853 (unsupported) | 853 x 480 | one column | 805 x 280 | 232 | 549 x 280 (2.0) | 1: 232 x 280 | Vehicle, user-picked cells |
+| S-1280 (reference unit) | 1280 x 480 | one column | 1232 x 280 | 360 | 848 x 280 (3.0) | 1: 360 x 280 | Vehicle, user-picked cells |
 | S-1600 (hypothetical) | 1600 x 600 | three zones | 1552 x 400 | 360 and 360 | 784 x 400 (2.0) | 4: 360 x 184 and 360 x 192 (two per column) | none |
-| S-1200 (hypothetical) | 1200 x 450 | one column | 1152 x 250 | 336 | 792 x 250 (3.2) | 1: 336 x 250 | Vehicle, Weather, Custom |
-| 800x480 (hypothetical, 160 dpi) | 800 x 480 | one column | 752 x 280 | 216 | 512 x 280 (1.8) | 1: 216 x 280 | Vehicle, Weather, Custom |
+| S-1200 (hypothetical) | 1200 x 450 | one column | 1152 x 250 | 336 | 792 x 250 (3.2) | 1: 336 x 250 | Vehicle, user-picked cells |
+| 800x480 (unsupported, hypothetical, 160 dpi) | 800 x 480 | one column | 752 x 280 | 216 | 512 x 280 (1.8) | 1: 216 x 280 | Vehicle, user-picked cells |
 
-Cell names follow the mock: left column Now playing then Weather, right column Vehicle then Custom (section 3). In the one-column regime the order of cells is Now playing, Vehicle, Weather, Custom and only the first k show. The 2-column cells in R-2400 and S-1600 and R-1024 differ by a few dp between the first and the last cell because the last takes the remainder.
+Cell names: left column Now playing then a user-picked cell, right column Vehicle then a user-picked cell (section 3; the user-picked cells are empty by default). In the one-column regime the order of cells is Now playing, Vehicle, then the two user-picked cells, and only the first k show. The 2-column cells in R-2400 and S-1600 and R-1024 differ by a few dp between the first and the last cell because the last takes the remainder.
 
 ### Dock, wide slot and drawer per size
 
@@ -67,19 +67,20 @@ Cell names follow the mock: left column Now playing then Weather, right column V
 | R-1280 | 7 / 7 | 6 | not available | 1232 x 520 | 6 x 3 = 18 |
 | R-1920 | 13 / 13 | 6 | 1416 x 520 | 1872 x 520 | 10 x 3 = 30 |
 | R-2400 | 18 / 18 | 6 | 1776 x 700 | 2352 x 700 | 12 x 3 = 36 (header 80 shown) |
-| S-683 | 1 / 1 | 1 | not available | 635 x 200 | 3 x 1 = 3 |
-| S-853 | 3 / 3 | 3 | not available | 805 x 280 | 4 x 1 = 4 |
+| S-683 (unsupported) | 1 / 1 | 1 | not available | 635 x 200 | 3 x 1 = 3 |
+| S-853 (unsupported) | 3 / 3 | 3 | not available | 805 x 280 | 4 x 1 = 4 |
 | S-1280 | 7 / 7 | 6 | not available | 1232 x 280 | 6 x 1 = 6 |
 | S-1600 | 10 / 10 | 6 | 1168 x 400 | 1552 x 400 | 8 x 2 = 16 |
 | S-1200 | 6 / 6 | 6 | not available | 1152 x 250 | 6 x 1 = 6 |
-| 800x480 | 2 / 2 | 2 | not available | 752 x 280 | 3 x 1 = 3 |
+| 800x480 (unsupported) | 2 / 2 | 2 | not available | 752 x 280 | 3 x 1 = 3 |
 
 Drawer rows are limited by height: drawers at 250 to 280 dp zone height show one row, so they scroll (parked) or page (restricted, REQ-UX-110) after 3 to 6 tiles. Dock capacity depends on width only.
 
 ### Findings
 
-- Every widget cell is at least 136 dp tall; the smallest is 184 dp (R-1024, S-1600 first cell). Cell width is not set by the mock beyond the formulas: S-683 gives 176 dp, under the old 200 dp floor of REQ-UX-100 (open item E).
+- Every widget cell is at least 136 dp tall; the smallest is 184 dp (R-1024, S-1600 first cell). Cell width is not set by the mock beyond the formulas; the minimum width from 1024 dp wide is open (open item E). S-683 gives 176 dp, but that size is unsupported.
 - On the measured reference unit (S-1280) option A as drawn by the mock gives one widget column with one visible cell (Now playing, 360 x 280), a centre slot of 848 x 280 (3.0:1; a 16:9 video would be 498 dp wide with side bars of 175 each, hypothetical until spike #296 reports), 6 quick links and a one-row drawer. The three-zone composition appears only from 1548 dp window width, which the reference unit (1280 dp) does not reach. The owner confirmed this on 2026-12-04 (open item A, closed).
+- Sizes under 1024 dp wide (S-683, S-853, 800x480) are unsupported for now (owner decision 2026-12-04, open item I closed). Nothing in this file claims support for them.
 - The mock's own flags: slot under 300 dp tall at S-683, S-853, S-1280, S-1200 and 800x480; drawer under 2 rows at the same five sizes. No slot is flatter than 3.2:1 and every size has capacity for at least 1 quick link.
 - One threshold decides the regime: `av >= 1500` (window width 1548 dp), in REQ-UX-100 and REQ-UX-149. The earlier 1000 dp collapse is dropped (owner decision 2026-12-04, open item A, closed).
 - Windows under 400 dp tall are not supported (tokens.md section 2). With the bottom bar the main zone is 200 dp tall at 400 dp window height, one row of widgets and a 200 dp slot. This is a stated limit, not a tested one.
@@ -91,14 +92,14 @@ Option A has no template by column count; the template depends on the regime and
 
 | Regime | Cells | Left column | Right column |
 |---|---|---|---|
-| Three zones, k = 2 | 4 | L1 Media (Now playing), L2 open | R1 Vehicle (speed and OBD values), R2 open |
+| Three zones, k = 2 | 4 | L1 Media (Now playing), L2 empty, user-picked | R1 Vehicle (speed and OBD values), R2 empty, user-picked |
 | Three zones, k = 1 (window under about 496 dp tall) | 2 | L1 Media | R1 Vehicle |
 | One column, k = 2 | 2 | Media, Vehicle (stacked) | none |
 | One column, k = 1 | 1 | Media | none |
 
 - The centre slot sits between the columns (three zones) or after the column (one column). It shows the app the user picked (REQ-UX-144, 150).
 - Media goes in the column on the driver side (REQ-UX-109). Right-hand drive mirrors the columns and the slot; sizes stay the same. In the one-column regime the kept column is the driver-side one (REQ-UX-149).
-- The mock shows Weather as L2 and a user-defined Custom widget as R2. Weather widget WID-07 was cut (`feature-catalog.md`), and what the mock's Custom cell is, is not specified: L2 and R2 content is open (open item D). Cells that do not fit (the one-column regime) stay reachable through the Widgets control of REQ-UX-146.
+- The mock shows Weather as L2 and a user-defined Custom widget as R2. Weather widget WID-07 was cut (`feature-catalog.md`). The second cell of each column is picked by the user and is empty by default, a "+" target in edit mode (owner decision 2026-12-04, open item D closed); there is no Weather default. Cells that do not fit (the one-column regime) stay reachable through the Widgets control of REQ-UX-146.
 - Navigation shortcut, Clock and Pinned app are no longer default cells. The clock is in the status strip (REQ-UX-101). Navigation lives in the centre slot (REQ-UX-150). Pinned apps are the dock quick links. These cards stay in the widget picker (WID-01).
 - With no speed or vehicle signal the Vehicle widget shows the no-data state of REQ-UX-148.
 
@@ -142,7 +143,7 @@ Glass home option A (owner decision 2026-12-04, issue #299; composition REQ-UX-1
 | +-----------+      |                                    |      +-----------+         |
 | (24)               |                                    |      (24)                  | 520
 | +-----------+      |                                    |      +-----------+         |
-| | L2 (open) |      |                                    |      | R2 (open) |         |
+| | L2 (+)    |      |                                    |      | R2 (+)    |         |
 | | 432 x 248 |      |                                    |      | 432 x 248 |         |
 | +-----------+      +------------------------------------+      +-----------+         |
 |                                                                                      | 24
@@ -152,7 +153,7 @@ Glass home option A (owner decision 2026-12-04, issue #299; composition REQ-UX-1
 +------------------------------------------------------------------------------------+ 24
 ```
 
-The drawings are schematic; sizes are in section 2. The dock item set and order shown follow the mock (climate item at the start, volume item and Apps at the end, quick links between); how they map to the items of REQ-UX-106 is open (open item C). Driver side left; right-hand drive mirrors the columns and the slot.
+The drawings are schematic; sizes are in section 2. The dock item set and order shown follow the mock (climate item at the start, volume item and Apps at the end, quick links between); the climate and volume items are the required Mute and Quick settings buttons (owner decision 2026-12-04; which is which, and the positions of the other items, are open, item C). Driver side left; right-hand drive mirrors the columns and the slot.
 
 ### Regions and sizes
 
@@ -173,11 +174,11 @@ The drawings are schematic; sizes are in section 2. The dock item set and order 
 | Over right | centre and right column | left column only (three zones) |
 | Full width | the whole main zone | none; reachable through the Widgets control (REQ-UX-146) |
 
-Slot size is set in edit mode, parked only (REQ-UX-145). In the one-column regime the slot is normal or full width. The compact transport of REQ-UX-145 shows when a wide slot hides the media widget; it sits in the dock bar where there is room (S-683 and 800x480 have none: open item I) and its position there is open (open item C). The mock draws "drag / resize" hints in edit mode; they are not adopted, REQ-UX-121 (no drag) stands.
+Slot size is set in edit mode, parked only (REQ-UX-145). In the one-column regime the slot is normal or full width. The compact transport of REQ-UX-145 shows when a wide slot hides the media widget; it sits in the dock bar where there is room and its position there is open (open item C). Sizes under 1024 dp wide are unsupported (open item I, closed). The mock draws "drag / resize" hints in edit mode; they are not adopted, REQ-UX-121 (no drag) stands (owner decision 2026-12-04, open item H closed).
 
 ### Media card
 
-Fields in drop-out order (REQ-UX-104): title (`type.display` on a tall cell, `type.headline` smaller), artist (`type.body`), transport controls (three 80 dp targets, 24 dp apart, 288 dp wide in all; this does not fit the one-column widths of 176, 216 and 232 dp: open item 12 E), cover art, progress bar, source name. Controls are never dropped before art. A cell under about 200 dp tall shows title and controls only (the 200 dp figure is a hypothesis).
+Fields in drop-out order (REQ-UX-104): title (`type.display` on a tall cell, `type.headline` smaller), artist (`type.body`), transport controls (three 80 dp targets, 24 dp apart, 288 dp wide in all; at R-1024 the column is 280 dp, so the fit is open: open item 12 E; the narrower widths belong to unsupported sizes), cover art, progress bar, source name. Controls are never dropped before art. A cell under about 200 dp tall shows title and controls only (the 200 dp figure is a hypothesis).
 
 | State | Shows | Action target |
 |---|---|---|

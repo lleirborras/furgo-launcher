@@ -112,7 +112,7 @@ Rows say what is allowed in each state. "Restricted" is the single UI value of R
 | Characters per text item | 120 | Google | label test |
 | Contrast | 4.5:1 text; 3:1 controls | Google; WCAG 2.1 | token test |
 | Notice display time | 4 s for non-critical notices; none for drive-critical state (they persist) | hypothesis (Google: auto-advance content visible at least 8 s; heads-up 8 s for call, message, navigation) | timed test; the 8 s figure may be preferred for notices |
-| Widget cells per Home | option A: one column below av 1500 and two from it, 1 or 2 rows per column (1 to 4 cells), plus the centre slot; no cell under 136 dp tall, width floor open (item 12 E) | derived from REQ-UX-100 and REQ-UX-103 | layout test |
+| Widget cells per Home | option A: one column below av 1500 and two from it, 1 or 2 rows per column (1 to 4 cells), plus the centre slot; no cell under 136 dp tall, width floor open from 1024 dp wide (item 12 E) | derived from REQ-UX-100 and REQ-UX-103 | layout test |
 | Distance travelled in a 2 s glance | 28 m at 50 km/h, 50 m at 90 km/h, 67 m at 120 km/h | derived | motivates every row above |
 
 None of these shows the launcher "meets" NHTSA. The criteria are participant tests with 24 participants (driver-ux 3.1). Until that test is run, only the proxy checks above are claimed.
